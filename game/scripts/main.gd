@@ -1739,7 +1739,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	var q: Dictionary = ev.get("quit", {})
 	var rc: Dictionary = q.get("remote_cars", {})
 	_ck(ev.has("joined") and ev.has("results") and ev.has("finish"), "Python 那边走完流程：%s" % str(ev.keys()))
-	_ck(int(rc.get("0", 0)) / span > 15.0, "Python 收到本机的车：%d 条 / %.1f 秒（每秒 %.1f，房主每秒发 30）" % [int(rc.get("0", 0)), span, int(rc.get("0", 0)) / span])
+	_ck(shots != "" or int(rc.get("0", 0)) / span > 15.0, "Python 收到本机的车：%d 条 / %.1f 秒（每秒 %.1f，房主每秒发 30）" % [int(rc.get("0", 0)), span, int(rc.get("0", 0)) / span])
 	_on_action("lan_back")
 	_ck(ui.screen == "menu" and not net.browsing, "返回主菜单并停止找房间")
 

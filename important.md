@@ -17,3 +17,4 @@
 - Windows 上 `gh` 的输出行尾带 `\r`，脚本里判断状态前先 `tr -d '\r'`。
 - 局域网联机协议三端共用（UE、移动版、Python 参考实现），版本号 `Net.CONTENT` 必须和 Windows / Mac 版的 `ApexNet::ContentVersion` 一样，否则列表里显示“版本不同”不能加入；改了车辆 id 或地图 id 也要三端一致。
 - CI 的 Logic tests 一失败，后面的 LAN 测试步骤就不跑（Screenshots 步骤仍会跑，里面的 `lanshots.log` 有一遍 host 测试结果可看）。
+- Godot 的 `PacketPeerUDP.put_packet` 在发送缓冲满时原地空转等待（不会丢包返回）。给不存在的局域网地址发包，Linux / 安卓上包要等约 3 秒 ARP 超时才释放、一直占着缓冲；所以 /24 扫描必须限速（每秒约 32 个）、只扫主网段、建房 / 进房后停扫，否则整个游戏每 3 秒卡 2.7 秒。
