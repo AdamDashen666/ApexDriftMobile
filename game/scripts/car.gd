@@ -67,7 +67,7 @@ var boost := 0.0
 var track: Track
 var wall_lat := 0.0          # 0 表示没有护墙
 var free_roam := false
-var bound_half := 0.0
+var bounds := Rect2()        # 自由场地能开到的范围（Godot x / z），空 = 不限
 var hint := -1
 var wall_hit_cd := 0.0
 var last_hit := 0.0
@@ -137,34 +137,13 @@ func set_car(i: int, paint: int) -> void:
 	wheels.clear()
 	wheel_pivots.clear()
 	mats = Mats.car_mats(paint, info["id"])
-	var scn: PackedScene = load("res://assets/cars/%s.glb" % info["id"])
-	var root := scn.instantiate()
-	var src := {}
-	for m in root.find_children("*", "MeshInstance3D", true, false):
-		src[String(m.name)] = m.mesh
-	root.free()
-	body_mesh = MeshInstance3D.new()
-	body_mesh.mesh = src["Body"]
-	_apply(body_mesh)
-	vis.add_child(body_mesh)
-	var ws: Array = info["wheels"]
+	var v := build_vis(vis, info, mats)
+	body_mesh = v["body"]
+	wheel_pivots.assign(v["pivots"])
+	wheels.assign(v["wheels"])
 	for w in 4:
-		var pos := Vector3(ws[w][0], ws[w][1], ws[w][2])
+		var pos: Vector3 = wheel_pivots[w].position
 		_wl[w] = Vector3(pos.x, 0.0, pos.z)
-		var pivot := Node3D.new()
-		pivot.position = pos
-		vis.add_child(pivot)
-		var mi := MeshInstance3D.new()
-		mi.mesh = src["WheelF"] if w < 2 else src["WheelR"]
-		_apply(mi)
-		# 模型外侧朝 +Z（右轮）；左轮绕 Y 转 180
-		var spin := Node3D.new()
-		pivot.add_child(spin)
-		if w % 2 == 0:
-			mi.rotation.y = PI
-		spin.add_child(mi)
-		wheel_pivots.append(pivot)
-		wheels.append(spin)
 	if blob == null:
 		blob = MeshInstance3D.new()
 		var q := PlaneMesh.new()
@@ -187,6 +166,49 @@ func set_car(i: int, paint: int) -> void:
 		head_l.top_level = true
 		head_l.visible = false
 		add_child(head_l)
+
+# 车的外观（车身 + 四个轮子），本地车和联机傀儡车共用。返回 {body, pivots, wheels}
+static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Dictionary:
+	var scn: PackedScene = load("res://assets/cars/%s.glb" % inf["id"])
+	var root := scn.instantiate()
+	var src := {}
+	for n in root.find_children("*", "MeshInstance3D", true, false):
+		src[String(n.name)] = n.mesh
+	root.free()
+	var body := MeshInstance3D.new()
+	body.mesh = src["Body"]
+	apply_mats(body, m)
+	parent.add_child(body)
+	var pivots: Array[Node3D] = []
+	var spins: Array[Node3D] = []
+	var ws: Array = inf["wheels"]
+	for w in 4:
+		var pivot := Node3D.new()
+		pivot.position = Vector3(ws[w][0], ws[w][1], ws[w][2])
+		parent.add_child(pivot)
+		var mi := MeshInstance3D.new()
+		mi.mesh = src["WheelF"] if w < 2 else src["WheelR"]
+		apply_mats(mi, m)
+		# 模型外侧朝 +Z（右轮）；左轮绕 Y 转 180
+		var spin := Node3D.new()
+		pivot.add_child(spin)
+		if w % 2 == 0:
+			mi.rotation.y = PI
+		spin.add_child(mi)
+		pivots.append(pivot)
+		spins.append(spin)
+	return {"body": body, "pivots": pivots, "wheels": spins}
+
+static func apply_mats(mi: MeshInstance3D, m: Dictionary) -> void:
+	for s in mi.mesh.get_surface_count():
+		var nm := ""
+		var mt: Material = mi.mesh.surface_get_material(s)
+		if mt:
+			nm = mt.resource_name
+		nm = nm.replace("X_", "")
+		if nm.begins_with("Tex_"):
+			nm = "Tex_" + nm.substr(4).to_lower()
+		mi.set_surface_override_material(s, m[nm] if m.has(nm) else m["Dark"])
 
 func _apply(mi: MeshInstance3D) -> void:
 	for s in mi.mesh.get_surface_count():
@@ -661,16 +683,23 @@ func _walls(st: PhysicsDirectBodyState3D) -> void:
 	var xf := st.transform
 	if free_roam:
 		# 训练场四周
-		var lim := bound_half
-		if lim <= 0.0:
+		if bounds.size.x <= 0.0:
 			return
+		var lo := bounds.position
+		var hi := bounds.end
 		var n := Vector3.ZERO
-		if absf(xf.origin.x) > lim:
-			n.x = -signf(xf.origin.x)
-			xf.origin.x = signf(xf.origin.x) * lim
-		if absf(xf.origin.z) > lim:
-			n.z = -signf(xf.origin.z)
-			xf.origin.z = signf(xf.origin.z) * lim
+		if xf.origin.x < lo.x:
+			n.x = 1.0
+			xf.origin.x = lo.x
+		elif xf.origin.x > hi.x:
+			n.x = -1.0
+			xf.origin.x = hi.x
+		if xf.origin.z < lo.y:
+			n.z = 1.0
+			xf.origin.z = lo.y
+		elif xf.origin.z > hi.y:
+			n.z = -1.0
+			xf.origin.z = hi.y
 		if n != Vector3.ZERO:
 			st.transform = xf
 			_wall_response(st, n.normalized(), xf.origin)

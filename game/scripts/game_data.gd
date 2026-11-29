@@ -12,7 +12,7 @@ const MAPS := [
 	{"id": "FujiSakura", "name": "富士樱湖", "en": "FUJI SAKURA LAKE", "tag": "满开樱花大道与湖面上的富士山", "km": "4.1", "diff": 2, "accent": Color(1.0, 0.56, 0.69), "weathers": ["春日晴空", "金色黄昏", "雨后初霁"]},
 	{"id": "MomijiTouge", "name": "红枫峠", "en": "MOMIJI TOUGE", "tag": "层林尽染的连续发夹弯", "km": "4.3", "diff": 4, "accent": Color(1.0, 0.48, 0.18), "weathers": ["秋日暖阳", "山谷晨雾", "夕照红叶"]},
 	{"id": "KuroshioCircuit", "name": "黑潮港湾", "en": "KUROSHIO HARBOR", "tag": "海岸环道与码头集装箱", "km": "2.8", "diff": 3, "accent": Color(0.25, 0.75, 1.0), "weathers": ["黄金日落", "午夜霓虹", "海岸晴日"]},
-	{"id": "TrainingPark", "name": "湖畔训练场", "en": "TRAINING PARK", "tag": "超平坦场地：跳台、碗池、螺旋塔和能撞飞的道具", "km": "3.5", "diff": 1, "accent": Color(0.47, 0.88, 0.35), "weathers": ["晴空万里", "湖畔日落", "夜间灯光"]},
+	{"id": "TrainingPark", "name": "湖畔游乐场", "en": "LAKESIDE PLAYGROUND", "tag": "倾角椭圆、巨型跳台、翻滚环、半管和能撞飞的道具", "km": "3.5", "diff": 1, "accent": Color(0.47, 0.88, 0.35), "weathers": ["晴空万里", "湖畔日落", "夜间灯光"]},
 ]
 
 # 名称, 线性颜色, 金属感, 粗糙度, 色块

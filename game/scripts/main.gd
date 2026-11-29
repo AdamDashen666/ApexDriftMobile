@@ -41,7 +41,10 @@ func _ready() -> void:
 	perf.setup(Save.quality)
 	perf.step_changed.connect(_perf_step)
 	car = Car.new()
+	car.collision_mask |= Puppet.LAYER    # 联机时和别人的车（碰撞盒）相撞
 	add_child(car)
+	net = Net.new()
+	add_child(net)
 	cam = Cam.new()
 	cam.car = car
 	cam.near = 0.15
@@ -75,6 +78,9 @@ func _ready() -> void:
 			return
 		if a.begins_with("--shots="):
 			_shots(a.substr(8))
+			return
+		if a.begins_with("--lantest="):
+			_lantest(a.substr(10), args)
 			return
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -119,7 +125,9 @@ func load_map(i: int) -> void:
 	car.track = world.track
 	car.wall_lat = float(world.meta.get("wall", 0.0))
 	car.free_roam = free_map()
-	car.bound_half = 484.0 if free_map() else 0.0
+	# 游乐场边界：水泥墩在边界内 12m，车中心再往里 4m
+	var bd: Array = world.meta.get("bounds", [-500.0, 500.0, -500.0, 500.0])
+	car.bounds = Rect2(float(bd[0]) + 16.0, float(bd[2]) + 16.0, float(bd[1]) - float(bd[0]) - 32.0, float(bd[3]) - float(bd[2]) - 32.0) if free_map() else Rect2()
 	ui.set_map(world.track, world.meta)
 	ui.accent = GameData.MAPS[i]["accent"]
 	_light_fx()
@@ -204,6 +212,8 @@ func begin_auto() -> void:
 func _physics_process(dt: float) -> void:
 	if world == null:
 		return
+	if net != null:
+		_tick_net(dt)
 	match st:
 		St.COUNT:
 			count -= dt
@@ -226,7 +236,10 @@ func _physics_process(dt: float) -> void:
 			score.update(dt, car, world.track, free_map())
 			if car.auto != null and car.auto.done:
 				_auto_finished()
-			if Save.mode == 1 and car.auto == null and score.time >= 180.0 and not testing:
+			if net_on():
+				if score.finished and not net_done:
+					_net_finish()
+			elif Save.mode == 1 and car.auto == null and score.time >= 180.0 and not testing:
 				_finish()
 			if car.flip_t > 2.2 and not external:
 				reset_car()
@@ -289,10 +302,15 @@ func reset_car() -> void:
 		car.stop_auto(false)
 		cam.director = false
 	score.bank()
+	if net_on():
+		ghost_until = Net.now() + 3.0
 	if free_map():
 		if now - last_reset < 1.2:
 			last_reset = -10.0
-			place_at_start()
+			if net_on():
+				_net_place(net.slot)
+			else:
+				place_at_start()
 			_reset_props()
 			return
 		last_reset = now
@@ -328,6 +346,23 @@ func _process(_dt: float) -> void:
 		world.follow(car.visual_xf().origin)
 
 func _set_paused(p: bool) -> void:
+	if net_on():
+		# 联机不能停世界：只开菜单，车松油门踩刹车（计时照走），这期间算幽灵
+		if p:
+			st = St.PAUSE
+			ui.screen = "pause"
+			car.in_throttle = 0.0
+			car.in_steer = 0.0
+			car.in_hand = false
+			car.in_brake = 1.0
+		else:
+			car.in_brake = 0.0
+			st = St.COUNT if count > 0.0 else St.PLAY
+			if st == St.PLAY:
+				car.locked = false
+			ui.screen = "play"
+			ui.touches.clear()
+		return
 	if p:
 		st = St.PAUSE
 		ui.screen = "pause"
@@ -376,6 +411,8 @@ func go_back() -> void:
 			_on_action("back2")
 		"result":
 			_on_action("menu")
+		"lan":
+			_on_action("lan_back")
 		"menu":
 			var now := Time.get_ticks_msec()
 			if now - back_t < 2000:
@@ -433,8 +470,16 @@ func _on_action(id: String) -> void:
 		"back2": ui.screen = "settings"
 		"pause": _set_paused(true)
 		"resume": _set_paused(false)
-		"restart": start_race(false)
-		"menu": goto_menu()
+		"restart":
+			if not net_on():
+				start_race(false)
+			elif net.is_host():
+				net.host_return_lobby()
+		"menu":
+			if net_on():
+				net_leave()
+			else:
+				goto_menu()
 		"reset":
 			if st == St.PLAY:
 				reset_car()
@@ -464,9 +509,376 @@ func _on_action(id: String) -> void:
 			if st == St.PLAY or st == St.COUNT:
 				sfx.set_engine(Save.sound)
 			Save.store()
+		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_return", "lan_join_cancel":
+			_lan_action(p[0], v)
 		"set_hap":
 			Save.haptics = v == 1
 			Save.store()
+
+# ------------------------------------------------------------------ 局域网联机（协议见 UE 工程 Tools/net/LAN_PROTOCOL.md，和 Windows / Mac 互通）
+var net: Net
+var puppets := {}
+var net_was := false
+var net_placed := false
+var net_run := false
+var net_done := false
+var net_race := -1
+var net_seen := ""
+var net_loading := false
+var ghost_until := 0.0
+
+func net_on() -> bool:
+	return net != null and net.active()
+
+func _net_profile() -> void:
+	if Save.net_name == "":
+		Save.net_name = "车手%03d" % randi_range(100, 999)
+		Save.store()
+	net.set_profile(Save.net_name, String(GameData.cars[Save.car]["id"]), int(Save.paints[Save.car]))
+
+func _lan_action(id: String, v: int) -> void:
+	match id:
+		"lan":
+			_net_profile()
+			if not net.active():
+				net.start_browse()
+			ui.lan_modal = ""
+			ui.screen = "lan"
+		"lan_back":
+			if ui.lan_modal != "":
+				ui.lan_close_modal()
+			elif net.joining():
+				net.leave()
+				net.start_browse()
+			elif net.active():
+				net_leave()
+			else:
+				net.stop_browse()
+				ui.screen = "menu"
+		"lan_join":
+			if v >= 0 and v < net.rooms.size():
+				var r: Dictionary = net.rooms[v]
+				if String(r.get("c", "")) != Net.CONTENT:
+					ui.lan_show("对方的游戏版本不同，不能一起玩（两边更新到同一版本）")
+				elif int(r.get("players", 0)) >= int(r.get("max", 8)):
+					ui.lan_show("房间已满（最多 8 人）")
+				elif String(r.get("phase", "")) != "lobby" and String(r.get("phase", "")) != "free":
+					ui.lan_show("房间正在比赛，等这一局结束再加入")
+				else:
+					_net_profile()
+					net.join(r)
+		"lan_join_cancel":
+			net.leave()
+			net.start_browse()
+		"lan_create":
+			ui.lan_c = {"map": Save.map, "free": GameData.MAPS[Save.map]["id"] == "TrainingPark", "weather": int(Save.weather[Save.map])}
+			ui.lan_modal = "create"
+		"lan_c_mode":
+			ui.lan_c["free"] = v == 1
+			if v == 0 and GameData.MAPS[int(ui.lan_c["map"])]["id"] == "TrainingPark":
+				ui.lan_c["map"] = 0
+		"lan_c_map":
+			ui.lan_c["map"] = v
+			if GameData.MAPS[v]["id"] == "TrainingPark":
+				ui.lan_c["free"] = true
+		"lan_c_weather":
+			ui.lan_c["weather"] = v
+		"lan_c_cancel":
+			ui.lan_modal = ""
+		"lan_c_ok":
+			ui.lan_modal = ""
+			_net_profile()
+			if not net.host("", String(GameData.MAPS[int(ui.lan_c["map"])]["id"]), "free" if ui.lan_c["free"] else "race", int(ui.lan_c["weather"])):
+				ui.lan_show(net.take_end_reason())
+		"lan_name":
+			ui.lan_text("name", Save.net_name)
+		"lan_ip":
+			ui.lan_text("ip", "")
+		"lan_text_cancel":
+			ui.lan_close_modal()
+		"lan_text_ok":
+			var txt := ui.lan_text_value().strip_edges()
+			var kind := ui.lan_text_kind
+			ui.lan_close_modal()
+			if kind == "name":
+				if txt != "":
+					Save.net_name = txt.substr(0, 16)
+					Save.store()
+					_net_profile()
+			elif txt != "":
+				if not net.add_manual(txt):
+					ui.lan_show("地址格式不对：例如 192.168.1.23")
+				else:
+					ui.lan_pending = txt.get_slice(":", 0)
+					ui.lan_pending_t = Net.now()
+		"lan_msg_ok":
+			ui.lan_modal = ""
+		"lan_start":
+			if net.is_host():
+				net.host_start()
+			else:
+				net.set_ready(not bool(net.local["ready"]))
+		"lan_leave":
+			net_leave()
+		"lan_map", "lan_mode", "lan_weather":
+			if net.is_host():
+				var free: bool = net.room["mode"] == "free"
+				var mi := GameData.map_index(String(net.room["map"]))
+				var w := int(net.room["weather"])
+				if id == "lan_mode":
+					free = not free
+				elif id == "lan_weather":
+					w = v
+				else:
+					for _k in GameData.MAPS.size():
+						mi = posmod(mi + (1 if v >= 0 else -1), GameData.MAPS.size())
+						if free or GameData.MAPS[mi]["id"] != "TrainingPark":
+							break
+				if not free and GameData.MAPS[mi]["id"] == "TrainingPark":
+					mi = 0
+				net.host_config(String(GameData.MAPS[mi]["id"]), "free" if free else "race", w)
+		"lan_return":
+			if net.is_host():
+				net.host_return_lobby()
+
+# 离开房间（房主 = 关房），回联机列表
+func net_leave() -> void:
+	net.leave()
+	_net_cleanup()
+	goto_menu()
+	net.start_browse()
+	ui.screen = "lan"
+
+func _net_cleanup() -> void:
+	for s in puppets:
+		puppets[s].queue_free()
+	puppets.clear()
+	net_was = false
+	net_placed = false
+	net_run = false
+	net_done = false
+	net_race = -1
+	net_seen = ""
+	Engine.time_scale = 1.0
+
+func _tick_net(dt: float) -> void:
+	var why := net.take_end_reason()
+	if why != "":
+		_net_cleanup()
+		goto_menu()
+		ui.screen = "lan"
+		ui.lan_show(why)
+		net.start_browse()
+		return
+	if not net.active():
+		if puppets.size() > 0:
+			_net_cleanup()
+		return
+	if not net_was:
+		net_was = true
+		net_seen = ""
+		net_race = -1
+	_net_profile()
+	var ph := net.phase()
+	var room: Dictionary = net.room
+	if ph != "lobby" and net.race_id != net_race:
+		net_race = net.race_id
+		net_placed = false
+		net_run = false
+		net_done = false
+		net.clear_result()
+		net.set_loaded("")
+	if ph == "lobby":
+		if net_seen != "lobby" and net_seen != "":
+			_net_enter_room()
+	elif not net_loading:
+		var mi := GameData.map_index(String(room["map"]))
+		if mi != loaded_map or String(GameData.MAPS[mi]["id"]) != String(room["map"]):
+			_net_load(mi)
+			net_seen = ph
+			return
+		if not net_placed:
+			var w := clampi(int(room.get("weather", 0)), 0, 2)
+			if int(Save.weather[mi]) != w:
+				Save.weather[mi] = w
+				world.set_weather(w)
+				_light_fx()
+			goto_menu()
+			_net_place(net.slot)
+			net_placed = true
+			net.set_loaded(String(room["map"]))
+			ui.screen = "lanwait"
+		match ph:
+			"countdown", "race":
+				if not net_run:
+					_net_begin(true)
+				if (st == St.COUNT or st == St.PAUSE) and count > 0.0:
+					count = maxf(0.0, net.go_time - Net.now())
+			"free":
+				if not net_run:
+					_net_begin(false)
+			"results":
+				if net_run and not net_done:
+					net_done = true
+					st = St.RESULT
+					car.locked = true
+					ui.screen = "lanwait"
+	net_seen = ph
+	# 本地车上报
+	var ghost := st == St.COUNT or st == St.PAUSE or st == St.MENU or Net.now() < ghost_until or net_done
+	if net_placed and ph != "lobby":
+		var fl := 0
+		if ghost:
+			fl |= Net.F_GHOST
+		if world.wx["night"]:
+			fl |= Net.F_LIGHTS
+		if car.in_brake > 0.1 or car.in_hand:
+			fl |= Net.F_BRAKE
+		if car.in_hand:
+			fl |= Net.F_HAND
+		if car.skid > 0.25 and car.kmh > 12.0:
+			fl |= Net.F_SMOKE
+		if car.reverse:
+			fl |= Net.F_REVERSE
+		if net_done:
+			fl |= Net.F_FINISHED
+		if car.grounded >= 2:
+			fl |= Net.F_GROUNDED
+		var racing: bool = String(room.get("mode", "")) == "race" and net_run
+		net.submit_car(car.global_position, car.global_transform.basis, car.visual_vel(), car.angular_velocity.y, {"flags": fl, "steer": rad_to_deg(car.steer_vis),
+			"thr": car.in_throttle, "rpm": car.rpm, "gear": -1 if car.reverse else car.gear, "lap": score.lap if racing else 0,
+			"dist": score.progress_m(world.track) if racing else 0.0, "skid": car.skid})
+	_update_puppets(dt, ph != "lobby" and net_placed, ghost)
+
+func _net_load(mi: int) -> void:
+	net_loading = true
+	net.set_loaded("")
+	for s in puppets:
+		puppets[s].queue_free()
+	puppets.clear()
+	ui.accent = GameData.MAPS[mi]["accent"]
+	ui.msg = "正在载入 " + String(GameData.MAPS[mi]["name"])
+	ui.screen = "loading"
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Save.map = mi
+	load_map(mi)
+	net_loading = false
+
+func _net_enter_room() -> void:
+	# 一局结束（房主返回房间）：车回展示位，界面回房间
+	for s in puppets:
+		puppets[s].queue_free()
+	puppets.clear()
+	net_placed = false
+	net_run = false
+	net_done = false
+	goto_menu()
+	net.set_ready(false)
+	net.set_loaded("")
+	ui.screen = "lan"
+
+# 发车位（和 UE 的 NetGridTransform 同一规则，见协议“发车位”）
+func _net_place(slot_i: int) -> void:
+	slot_i = clampi(slot_i, 0, Net.MAX_PLAYERS - 1)
+	var s: Array = world.meta["start"]
+	var start := Vector3(s[0], s[1], s[2])
+	var yaw := float(world.meta["start_yaw"])
+	var pos: Vector3
+	if not free_map():
+		var tr := world.track
+		tr.query(start, -1)
+		var row := slot_i / 2
+		var side := -1.0 if slot_i % 2 == 0 else 1.0
+		var back := 6.0 + row * 8.0 + (slot_i % 2) * 4.0
+		var ss := fposmod(tr.q_s - back, tr.length)
+		pos = tr.point(ss, side * 2.4)
+		tr.query(pos, -1)
+		yaw = atan2(tr.q_dir.y, tr.q_dir.x)
+	else:
+		var fwd := Vector3(cos(yaw), 0, sin(yaw))
+		var right := Vector3(-sin(yaw), 0, cos(yaw))
+		pos = start + right * ((slot_i % 4) - 1.5) * 5.0 - fwd * (slot_i / 4) * 9.0
+	var q := PhysicsRayQueryParameters3D.create(pos + Vector3(0, 30, 0), pos - Vector3(0, 60, 0), 1)
+	var h := get_world_3d().direct_space_state.intersect_ray(q)
+	if not h.is_empty():
+		pos.y = h.position.y
+	car.teleport(pos + Vector3(0, 0.06, 0), yaw)
+	cam.snap()
+	ghost_until = Net.now() + 3.0
+
+func _net_begin(race: bool) -> void:
+	net_run = true
+	net_done = false
+	ui.screen = "play"
+	cam.orbit = false
+	cam.director = false
+	Engine.time_scale = 1.0
+	if world.dyn_bodies.size() > 0:
+		_reset_props()
+	fx.clear()
+	score.reset()
+	score.laps_total = 3 if race else 0
+	car.assist = Save.assist
+	ui.touches.clear()
+	ui.hint_t = 0.0
+	sfx.set_engine(Save.sound)
+	var c := maxf(0.0, net.go_time - Net.now()) if race else 0.0
+	if c > 0.0:
+		st = St.COUNT
+		count = c
+		last_count = 4
+		car.locked = true
+	else:
+		st = St.PLAY
+		count = 0.0
+		car.locked = false
+		ghost_until = Net.now() + 3.0
+
+func _net_finish() -> void:
+	net_done = true
+	score.bank()
+	st = St.RESULT
+	car.locked = true
+	# 名次按真实经过的时间（暂停也算在内）
+	net.set_finish(maxi(0, roundi((Net.now() - net.go_time) * 1000.0)), roundi(score.best_lap * 1000.0) if score.best_lap > 0.0 else -1, score.total)
+	ui.screen = "lanwait"
+
+func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
+	var want := {}
+	if show:
+		for p in net.room.get("players", []):
+			if int(p["slot"]) != net.slot and String(p.get("loaded", "")) == String(net.room.get("map", "")):
+				want[int(p["slot"])] = p
+	for s in puppets.keys():
+		if not want.has(s):
+			puppets[s].queue_free()
+			puppets.erase(s)
+	var t := Net.now()
+	for s in want:
+		var smp := net.sample(s, t)
+		if smp.is_empty():
+			if puppets.has(s):
+				puppets[s].visible = false
+			continue
+		if not puppets.has(s):
+			var pp := Puppet.new()
+			pp.slot = s
+			add_child(pp)
+			pp.bumped.connect(_on_bump)
+			puppets[s] = pp
+		var pz: Puppet = puppets[s]
+		pz.set_car(String(want[s].get("car", "HeroCar")), int(want[s].get("paint", 0)))
+		pz.name_tag = String(want[s].get("name", ""))
+		pz.apply(smp, dt, not local_ghost and (int(smp["rec"]["flags"]) & Net.F_GHOST) == 0)
+
+func _on_bump(strength: float, pos: Vector3) -> void:
+	sfx.play("SFX_Impact_Heavy" if strength > 6.0 else "SFX_Impact_Graze", clampf(-14.0 + strength, -14.0, 0.0))
+	if strength > 4.0:
+		fx.burst(pos, strength * 0.5)
+		cam.kick(clampf(strength * 0.05, 0.0, 0.6))
+	if Save.haptics and strength > 2.0 and not testing:
+		Input.vibrate_handheld(int(clampf(15.0 + strength * 4.0, 15.0, 60.0)))
 
 # ------------------------------------------------------------------ 自动测试（CI，无界面）
 var fails := 0
@@ -947,6 +1359,306 @@ func _autotest() -> void:
 	_ck(st == St.MENU and ui.toast != "" and not get_tree().quit_on_go_back, "返回键：主菜单只提示不退出")
 	print("AUTOTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
 	get_tree().quit(0 if fails == 0 else 1)
+
+# ------------------------------------------------------------------ 局域网联机测试（CI）：对面是 tools/net/apex_lan_peer.py
+# --lantest=host：本机当房主开竞速，Python 加入、准备、跑完；--lantest=join：Python 当房主开游乐场自由驾驶，本机找到房间加入。
+# --peer=<apex_lan_peer.py 的路径>；--lanshots=<目录>：沿途截图（软件 Vulkan 下跑，检查结果只看不算）
+var lan_peer_pid := -1
+
+func _lan_arg(args: PackedStringArray, k: String) -> String:
+	for a in args:
+		if a.begins_with(k + "="):
+			return a.substr(k.length() + 1)
+	return ""
+
+func _lan_py(peer: String, extra: Array) -> void:
+	var argv := PackedStringArray([peer])
+	for e in extra:
+		argv.append(String(e))
+	lan_peer_pid = OS.create_process("python" if OS.get_name() == "Windows" else "python3", argv)
+	print("[LAN] python 对端 pid=%d %s" % [lan_peer_pid, " ".join(argv)])
+
+func _lan_until(cond: Callable, sec: float, what: String) -> bool:
+	var t0 := Net.now()
+	while not cond.call():
+		if Net.now() - t0 > sec:
+			_ck(false, "等待超时（%.0f 秒）：%s" % [sec, what])
+			return false
+		await get_tree().process_frame
+	print("  ...  %s（%.1f 秒）" % [what, Net.now() - t0])
+	return true
+
+func _lan_events(path: String) -> Dictionary:
+	var out := {}
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return out
+	while not f.eof_reached():
+		var line := f.get_line().strip_edges()
+		if line == "":
+			continue
+		var j = JSON.parse_string(line)
+		if j is Dictionary:
+			out[String(j.get("ev", ""))] = j
+	return out
+
+func _lan_wait_sec(sec: float) -> void:
+	var t0 := Net.now()
+	while Net.now() - t0 < sec:
+		await get_tree().process_frame
+
+func _lantest(role: String, args: PackedStringArray) -> void:
+	external = true
+	Save.sound = false
+	sfx.enabled = false
+	var peer := _lan_arg(args, "--peer")
+	var shots := _lan_arg(args, "--lanshots")
+	var plog := OS.get_user_data_dir() + "/lan_peer_%s.jsonl" % role
+	if FileAccess.file_exists(plog):
+		DirAccess.remove_absolute(plog)
+	if shots != "":
+		perf.fixed_scale = 1.0
+		perf.apply()
+	await ticks(3)
+	if role == "host":
+		await _lantest_host(peer, plog, shots)
+	else:
+		await _lantest_join(peer, plog)
+	if lan_peer_pid > 0 and OS.is_process_running(lan_peer_pid):
+		OS.kill(lan_peer_pid)
+	net.leave()
+	print("LANTEST %s %s fails=%d" % [role, "PASS" if fails == 0 else "FAIL", fails])
+	get_tree().quit(0 if fails == 0 else 1)
+
+# 撞车：前方 30 m 停一辆别人的车（傀儡碰撞盒），60 km/h 滑行撞上去：两车等质量，不该把车撞飞
+func _lantest_bump() -> void:
+	st = St.PLAY
+	ui.screen = "play"
+	car.locked = false
+	var b := car.global_transform.basis
+	var p0 := car.global_position
+	var pz := Puppet.new()
+	add_child(pz)
+	pz.set_car(String(GameData.cars[2]["id"]), 1)
+	var at := p0 + b.x * 30.0
+	var smp := {"pos": at, "basis": b, "vel": Vector3.ZERO, "rec": {"steer": 0.0, "flags": 0}, "tele": false}
+	pz.apply(smp, 1.0 / 120.0, true)
+	car.teleport(p0 + Vector3(0, 0.06, 0), atan2(b.x.z, b.x.x), b.x * 16.7)
+	car.in_throttle = 0.0
+	car.in_brake = 0.0
+	car.in_steer = 0.0
+	car.in_hand = false
+	var v0 := 0.0
+	var vmin := 99.0
+	var vy := 0.0
+	var lift := 0.0
+	for i in 420:
+		await get_tree().physics_frame
+		pz.apply(smp, 1.0 / 120.0, true)
+		var v := car.linear_velocity.length()
+		if i == 30:
+			v0 = v
+		if i > 30:
+			vmin = minf(vmin, v)
+			vy = maxf(vy, absf(car.linear_velocity.y))
+			lift = maxf(lift, car.global_position.y - p0.y)
+	var back := pz.box.global_position.distance_to(at + b.y * (0.22 + pz.box_h * 0.5))
+	_ck(pz.bumps >= 1, "撞上别人的车：检测到 %d 次碰撞" % pz.bumps)
+	_ck(v0 > 12.0 and vmin < v0 * 0.75, "撞后减速：%.1f → %.1f m/s" % [v0, vmin])
+	_ck(vy < 4.0 and lift < 1.2, "没被撞飞：最大竖直速度 %.2f m/s，最高抬起 %.2f m" % [vy, lift])
+	_ck(back < 0.6, "别人的车被撞开后拉回网络位置：差 %.2f m" % back)
+	pz.queue_free()
+	car.in_brake = 1.0
+	await ticks(60)
+	car.in_brake = 0.0
+
+func _lantest_host(peer: String, plog: String, shots: String) -> void:
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	Save.car = 0
+	car.set_car(Save.car, int(Save.paints[Save.car]))
+	load_map(mi)
+	goto_menu()
+	await ticks(30)
+	await _lantest_bump()
+	# 先算好自己的发车位：Python 的假车倒计时时停在本机前方 16 m、偏右 3 m（拍名牌），开跑后绕 60 m 的圆
+	_net_place(0)
+	await ticks(6)
+	var b := car.global_transform.basis
+	var tgt := car.global_position + b.x * 16.0 + b.z * 3.0
+	var c := Net.to_ue(tgt) + Vector3(60, 0, 0)     # Python 客户端的假车从圆上 180° 处出发
+	goto_menu()
+	await ticks(10)
+	if shots != "":
+		await _cap(shots, "lan_menu", 8)
+	_on_action("lan")
+	_ck(ui.screen == "lan" and net.browsing, "进联机列表并开始找房间")
+	_on_action("lan_name")
+	_ck(ui.lan_modal == "text" and ui.lan_edit != null, "改车手名的输入框")
+	if ui.lan_edit != null:
+		ui.lan_edit.text = "测试车手"
+	_on_action("lan_text_ok")
+	_ck(Save.net_name == "测试车手" and String(net.local["name"]) == "测试车手" and ui.lan_edit == null, "车手名改好：%s" % String(net.local["name"]))
+	await ticks(20)
+	if shots != "":
+		await _cap(shots, "lan_browse", 4)
+	_on_action("lan_create")
+	_on_action("lan_c_map:%d" % GameData.map_index("TrainingPark"))
+	_ck(bool(ui.lan_c["free"]), "选游乐场自动换成自由驾驶")
+	_on_action("lan_c_map:%d" % mi)
+	_on_action("lan_c_mode:0")
+	if shots != "":
+		await _cap(shots, "lan_create", 4)
+	_on_action("lan_c_ok")
+	_ck(net.is_host() and net.active() and String(net.room["map"]) == "KuroshioCircuit" and String(net.room["mode"]) == "race", "创建竞速房间")
+	await ticks(4)
+	_lan_py(peer, ["join", "auto", "--name", "PyBot", "--car", String(GameData.cars[1]["id"]), "--ready", "--finish-after", "14", "--leave-after-results",
+		"--center=%.2f,%.2f,%.2f" % [c.x, c.y, c.z], "--log", plog, "--quit-after", "150", "--find-timeout", "40"])
+	var ok: bool = await _lan_until(func(): return net.room["players"].size() == 2, 40.0, "Python 加入房间")
+	if not ok:
+		return
+	var py: Dictionary = net.room["players"][1]
+	_ck(String(py.get("plat", "")) == "py" and String(py.get("name", "")) == "PyBot", "房间里是 Python 客户端：%s" % str(py))
+	ok = await _lan_until(func(): return bool(net.room["players"][1].get("ready", false)), 10.0, "Python 准备好")
+	if not ok:
+		return
+	_on_action("car:1")
+	await ticks(4)
+	_ck(String(net.local["car"]) == String(GameData.cars[Save.car]["id"]), "房间里换车同步：%s" % String(net.local["car"]))
+	if shots != "":
+		await _cap(shots, "lan_room", 6)
+	_on_action("lan_start")
+	_ck(net.phase() == "loading", "开始比赛 → 加载")
+	ok = await _lan_until(func(): return net.phase() == "countdown", 40.0, "两边加载完 → 倒计时")
+	if not ok:
+		return
+	await ticks(2)
+	_ck(ui.screen == "play" and st == St.COUNT and count > 1.0, "倒计时：screen=%s st=%d count=%.1f" % [ui.screen, st, count])
+	ok = await _lan_until(func(): return puppets.has(1) and puppets[1].visible, 3.0, "看到 Python 的车")
+	if not ok:
+		return
+	var pz: Puppet = puppets[1]
+	await ticks(20)
+	_ck(pz.global_position.distance_to(tgt) < 0.6, "Python 的车停在约定位置：差 %.2f m" % pz.global_position.distance_to(tgt))
+	_ck(pz.name_tag == "PyBot" and pz.car_id == String(GameData.cars[1]["id"]), "名牌 %s、车型 %s" % [pz.name_tag, pz.car_id])
+	if shots != "":
+		await _cap(shots, "lan_countdown", 6)
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 6.0, "GO")
+	if not ok:
+		return
+	car.in_throttle = 0.45
+	await _lan_wait_sec(1.0)
+	var p1 := pz.global_position
+	await _lan_wait_sec(1.0)
+	var moved := pz.global_position.distance_to(p1)
+	var cg := Net.to_g(c)
+	var rad := Vector2(pz.global_position.x - cg.x, pz.global_position.z - cg.z).length()
+	_ck(moved > 22.0 and moved < 38.0, "Python 的车在跑：1 秒 %.1f m（应约 30）" % moved)
+	_ck(absf(rad - 60.0) < 2.5, "Python 的车在 60 m 的圆上：半径 %.1f m（坐标换算对）" % rad)
+	var me: Dictionary = net._player(0)
+	_ck(int(me.get("rank", 0)) > 0, "有名次：%d" % int(me.get("rank", 0)))
+	if shots != "":
+		await _cap(shots, "lan_race", 4)
+	_on_action("pause")
+	_ck(st == St.PAUSE and ui.screen == "pause" and net.phase() == "race", "联机暂停：只开菜单，比赛不停")
+	if shots != "":
+		await _cap(shots, "lan_pause", 3)
+	_on_action("resume")
+	_ck(st == St.PLAY and ui.screen == "play", "继续")
+	await _lan_wait_sec(1.5)
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	_net_finish()
+	_ck(ui.screen == "lanwait" and int(net.local["finish_ms"]) > 2500, "本机冲线（%d ms）→ 等其他人" % int(net.local["finish_ms"]))
+	await ticks(10)
+	if shots != "":
+		await _cap(shots, "lan_finish_wait", 4)
+	ok = await _lan_until(func(): return net.phase() == "results", 25.0, "Python 冲线 → 结算")
+	if not ok:
+		return
+	await ticks(10)
+	var r0: Dictionary = net._player(0)
+	var r1: Dictionary = net._player(1)
+	_ck(int(r0.get("rank", 0)) == 1 and int(r1.get("rank", 0)) == 2 and int(r1.get("finish_ms", -1)) > int(r0.get("finish_ms", -1)), "名次：本机 %d（%d ms），Python %d（%d ms）" % [int(r0.get("rank", 0)), int(r0.get("finish_ms", -1)), int(r1.get("rank", 0)), int(r1.get("finish_ms", -1))])
+	_ck(ui.screen == "lanwait", "结算界面")
+	if shots != "":
+		await _cap(shots, "lan_results", 4)
+	_on_action("lan_return")
+	ok = await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 3.0, "房主返回房间")
+	if not ok:
+		return
+	_ck(puppets.is_empty() and st == St.MENU, "回房间后清掉别人的车")
+	ok = await _lan_until(func(): return net.room["players"].size() == 1, 12.0, "Python 结算后离开")
+	if shots != "":
+		await _cap(shots, "lan_room_after", 4)
+	_on_action("lan_leave")
+	_ck(not net.active() and ui.screen == "lan" and net.browsing, "关房间回联机列表")
+	await _lan_wait_sec(1.0)
+	var ev := _lan_events(plog)
+	var q: Dictionary = ev.get("quit", {})
+	var rc: Dictionary = q.get("remote_cars", {})
+	_ck(ev.has("joined") and ev.has("results") and ev.has("finish"), "Python 那边走完流程：%s" % str(ev.keys()))
+	_ck(int(rc.get("0", 0)) > 60, "Python 收到本机的车：%d 条" % int(rc.get("0", 0)))
+	_on_action("lan_back")
+	_ck(ui.screen == "menu" and not net.browsing, "返回主菜单并停止找房间")
+
+func _lantest_join(peer: String, plog: String) -> void:
+	Save.map = 0
+	load_map(0)
+	goto_menu()
+	await ticks(10)
+	_lan_py(peer, ["host", "--name", "PyHost", "--room", "Py 的游乐场", "--map", "TrainingPark", "--mode", "free", "--autostart", "2", "--free-secs", "14",
+		"--rounds", "1", "--center=0,0,0", "--log", plog, "--quit-after", "150"])
+	_on_action("lan")
+	var ok: bool = await _lan_until(func(): return net.rooms.size() > 0, 20.0, "找到 Python 的房间")
+	if not ok:
+		return
+	var r: Dictionary = net.rooms[0]
+	_ck(String(r.get("name", "")) == "Py 的游乐场" and String(r.get("map", "")) == "TrainingPark" and String(r.get("mode", "")) == "free" and String(r.get("plat", "")) == "py" and String(r.get("c", "")) == Net.CONTENT, "房间信息：%s" % str(r))
+	await _lan_wait_sec(2.0)     # 广播回包都到齐，房间地址不再变
+	# 手动输入地址：找到这个地址上的房间就自动加入
+	var ip := String(r.get("ip", ""))
+	_on_action("lan_ip")
+	_ck(ui.lan_modal == "text" and ui.lan_edit != null, "输入地址的输入框")
+	if ui.lan_edit != null:
+		ui.lan_edit.text = ip
+	_on_action("lan_text_ok")
+	_ck(ui.lan_pending == ip, "等这个地址的房间：%s" % ip)
+	ok = await _lan_until(func(): return net.active(), 10.0, "按地址自动加入")
+	if not ok:
+		return
+	_ck(net.slot == 1 and ui.lan_pending == "" and ui.screen == "lan", "加入房间：槽 %d" % net.slot)
+	ok = await _lan_until(func(): return net.phase() == "free" and ui.screen == "play" and st == St.PLAY, 50.0, "房主开始 → 加载游乐场 → 自由驾驶")
+	if not ok:
+		return
+	_ck(free_map() and String(GameData.MAPS[loaded_map]["id"]) == "TrainingPark", "载入的是游乐场")
+	ok = await _lan_until(func(): return puppets.has(0) and puppets[0].visible, 3.0, "看到房主的车")
+	if not ok:
+		return
+	var pz: Puppet = puppets[0]
+	car.in_throttle = 0.4
+	await _lan_wait_sec(1.0)
+	var p1 := pz.global_position
+	await _lan_wait_sec(1.0)
+	var moved := pz.global_position.distance_to(p1)
+	var rad := Vector2(pz.global_position.x, pz.global_position.z).length()
+	_ck(moved > 22.0 and moved < 38.0 and absf(rad - 60.0) < 2.5, "房主的车在跑：1 秒 %.1f m，半径 %.1f m" % [moved, rad])
+	_ck(pz.name_tag == "PyHost", "名牌 %s" % pz.name_tag)
+	_on_action("reset")
+	_ck(Net.now() < ghost_until, "复位后 3 秒幽灵")
+	car.in_throttle = 0.0
+	ok = await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 25.0, "房主结束自由驾驶 → 回房间")
+	if not ok:
+		return
+	_ck(puppets.is_empty(), "回房间后清掉别人的车")
+	ok = await _lan_until(func(): return not net.active() and ui.screen == "lan" and ui.lan_modal == "msg", 15.0, "房主关房间 → 提示")
+	print("  提示：", ui.lan_msg)
+	await _lan_wait_sec(1.0)
+	var ev := _lan_events(plog)
+	var q: Dictionary = ev.get("quit", {})
+	var rc: Dictionary = q.get("remote_cars", {})
+	_ck(ev.has("join") and ev.has("loaded"), "Python 房主那边看到加入和加载：%s" % str(ev.keys()))
+	_ck(int(rc.get("1", 0)) > 60, "Python 房主收到本机的车：%d 条" % int(rc.get("1", 0)))
 
 # ------------------------------------------------------------------ 截图（CI，软件 Vulkan）
 func _cap(dir: String, name: String, frames := 6) -> void:

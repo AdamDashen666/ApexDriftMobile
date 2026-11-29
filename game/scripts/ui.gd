@@ -10,7 +10,7 @@ var f_num: Font
 var f_num2: Font
 var f_body: Font
 var credits := PackedStringArray()
-var screen := "loading"      # loading menu play settings pause result help
+var screen := "loading"      # loading menu play settings pause result help lan lanwait
 var back_to := "menu"
 var accent := Color(1, 0.5, 0.2)
 var msg := "正在载入"
@@ -118,6 +118,10 @@ func _process(dt: float) -> void:
 		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	if screen == "play":
 		_read_controls(dt)
+	if screen == "lan":
+		_lan_tick()
+	elif lan_edit != null or lan_modal != "":
+		lan_close_modal()
 	mm.visible = screen == "play"
 	# 触控每帧读，画面 60Hz 重画就够
 	redraw_acc += dt
@@ -316,6 +320,8 @@ func _draw() -> void:
 		"result": _draw_result()
 		"help": _draw_help()
 		"credits": _draw_credits()
+		"lan": _draw_lan()
+		"lanwait": _draw_lan_wait()
 	if toast != "" and toast_t < 1.8 and screen != "play":
 		var a := clampf((1.8 - toast_t) / 0.3, 0.0, 1.0)
 		var tw := f_zh.get_string_size(toast, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
@@ -338,6 +344,7 @@ func _draw_hud() -> void:
 	var car: Car = main.car
 	var sc: Score = main.score
 	var rx := w - safe_r
+	_draw_net_tags()
 	# 顶部按钮
 	var bx := safe_l
 	for b in [["pause", "pause"], ["reset", "reset"], ["cam", "cam"]]:
@@ -348,11 +355,20 @@ func _draw_hud() -> void:
 		bx += 68
 	# 模式与总分
 	var auto_on: bool = car.auto != null
-	_txt(f_zh, "自动漂移" if auto_on else GameData.MODES[Save.mode], Vector2(bx + 14, 32), 18, Color(PAPER, 0.8))
+	var net_on: bool = main.net_on()
+	var net_race: bool = net_on and main.net.room.get("mode", "") == "race"
+	var label: String = "自动漂移" if auto_on else GameData.MODES[Save.mode]
+	if net_on:
+		label = ("联机竞速 · 第 %d / 3 圈" % clampi(sc.lap, 1, 3)) if net_race else "联机 · 自由驾驶"
+	_txt(f_zh, label, Vector2(bx + 14, 32), 18, Color(PAPER, 0.8))
 	_txt(f_num, Score.fmt_num(sc.total), Vector2(bx + 14, 64), 34, PAPER)
-	if Save.mode == 1 and not auto_on and not main.free_map():
-		pass
-	if Save.mode == 1 and not auto_on:
+	if net_race:
+		var rk: Array = net_rank_text()
+		if rk[0] > 0 and rk[1] > 1:
+			var rs := "第 %d 名" % rk[0]
+			_txt(f_zh, rs, Vector2(bx + 190, 64), 32, Color(1, 0.8, 0.3) if rk[0] == 1 else PAPER)
+			_txt(f_num2, "/ %d" % rk[1], Vector2(bx + 198 + f_zh.get_string_size(rs, HORIZONTAL_ALIGNMENT_LEFT, -1, 32).x, 64), 22, Color(PAPER, 0.75))
+	elif Save.mode == 1 and not auto_on and not net_on:
 		var left := maxf(0.0, 180.0 - sc.time)
 		_txt(f_num, "%d:%02d" % [int(left) / 60, int(left) % 60], Vector2(bx + 190, 64), 34, Color(1, 0.4, 0.3) if left < 15.0 else PAPER)
 	# 当前漂移
@@ -492,6 +508,15 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 	if map_pts.is_empty():
 		return
 	var k := r * 1.62 * map_scale
+	if main.net_on():
+		for s in main.puppets:
+			var pp: Node3D = main.puppets[s]
+			if pp.visible:
+				var q := pp.global_position
+				var mp := c + (Vector2(q.z, -q.x) - map_min) * k
+				if mp.distance_to(c) < r + 6.0:
+					draw_circle(mp, 4.4, INK)
+					draw_circle(mp, 3.2, PAPER)
 	var pos := car.global_position
 	var m := c + (Vector2(pos.z, -pos.x) - map_min) * k
 	if m.distance_to(c) < r + 6.0:
@@ -543,6 +568,10 @@ func _draw_menu() -> void:
 	var rh := Rect2(rx - 222, 16, 96, 40)
 	_skew(rh, Color(1, 1, 1, 0.28 if _b("help", rh) else 0.12))
 	_txt(f_zh, "操作", rh.get_center() + Vector2(4, 8), 21, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	var rl := Rect2(rx - 360, 16, 124, 40)
+	_skew(rl, accent if _b("lan", rl) else Color(accent, 0.30))
+	_skew_line(rl, accent, 1.5)
+	_txt(f_zh, "局域网联机", rl.get_center() + Vector2(4, 8), 21, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	# 车
 	var c: Dictionary = GameData.cars[Save.car]
 	var px := rx - 300
@@ -665,8 +694,16 @@ func _draw_pause() -> void:
 	var c := size * 0.5
 	_txt(f_zh, "暂停", c + Vector2(0, -170), 64, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	var ids := [["resume", "继续"], ["restart", "重新开始"], ["auto", "自动漂移一圈"], ["settings", "设置"], ["menu", "返回菜单"]]
+	if main.net_on():
+		ids = [["resume", "继续"], ["restart", "结束本局，回房间" if main.net.is_host() else ""], ["settings", "设置"], ["menu", "离开房间"]]
+		_txt(f_body, "联机时比赛不会停：车原地刹住，这时别人能穿过你", c + Vector2(0, 150), 15, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
 	for i in ids.size():
-		_big(ids[i][0], ids[i][1], Rect2(c.x - 170, c.y - 130 + i * 62, 330, 52), i == 0)
+		var r := Rect2(c.x - 170, c.y - 130 + i * 62, 330, 52)
+		if ids[i][1] == "":
+			_skew(r, Color(1, 1, 1, 0.05))
+			_txt(f_zh, "联机中不能重开", r.get_center() + Vector2(4, 10), 25, Color(PAPER, 0.4), HORIZONTAL_ALIGNMENT_CENTER)
+			continue
+		_big(ids[i][0], ids[i][1], r, i == 0)
 
 func _draw_result() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.02, 0.03, 0.78))
@@ -721,3 +758,348 @@ func _draw_help() -> void:
 	var br := Rect2(x, h - 62 - safe_b, 160, 46)
 	_skew(br, accent if _b("back", br) else PAPER)
 	_txt(f_zh, "返回", br.get_center() + Vector2(4, 9), 24, INK, HORIZONTAL_ALIGNMENT_CENTER)
+
+# ------------------------------------------------------------------ 局域网联机界面（和 Windows / Mac 版同一套流程）
+var lan_modal := ""             # "" create msg text
+var lan_msg := ""
+var lan_c := {"map": 0, "free": false, "weather": 0}
+var lan_text_kind := ""
+var lan_edit: LineEdit = null
+var lan_pending := ""           # 手动输入的地址：找到这个地址的房间就自动加入
+var lan_pending_t := 0.0
+var lan_addr := ""             # 本机地址（每 2 秒刷新一次，不要每帧查网卡）
+var lan_addr_t := -9.0
+
+func lan_show(s: String) -> void:
+	if s == "":
+		return
+	lan_close_modal()
+	lan_msg = s
+	lan_modal = "msg"
+
+func lan_close_modal() -> void:
+	lan_modal = ""
+	if lan_edit != null:
+		lan_edit.queue_free()
+		lan_edit = null
+		DisplayServer.virtual_keyboard_hide()
+
+func lan_text(kind: String, init: String) -> void:
+	lan_close_modal()
+	lan_text_kind = kind
+	lan_modal = "text"
+	lan_edit = LineEdit.new()
+	lan_edit.text = init
+	lan_edit.max_length = 21 if kind == "ip" else 16
+	lan_edit.placeholder_text = "例如 192.168.1.23" if kind == "ip" else "车手名"
+	lan_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL if kind == "ip" else LineEdit.KEYBOARD_TYPE_DEFAULT
+	lan_edit.add_theme_font_override("font", f_zh)
+	lan_edit.add_theme_font_size_override("font_size", 28)
+	lan_edit.size = Vector2(520, 54)
+	lan_edit.position = Vector2(size.x * 0.5 - 260, size.y * 0.5 - 70)
+	lan_edit.text_submitted.connect(func(_t): action.emit("lan_text_ok"))
+	add_child(lan_edit)
+	lan_edit.grab_focus()
+	lan_edit.caret_column = lan_edit.text.length()
+
+func lan_text_value() -> String:
+	return lan_edit.text if lan_edit != null else ""
+
+func _lan_tick() -> void:
+	var net: Net = main.net
+	if net == null:
+		return
+	if t - lan_addr_t > 2.0:
+		lan_addr_t = t
+		var ips := Net.local_ipv4()
+		lan_addr = net.local_address() if net.active() else (String(ips[0]) if ips.size() > 0 else "")
+	if lan_pending != "" and not net.active() and not net.joining():
+		for i in net.rooms.size():
+			if String(net.rooms[i].get("ip", "")) == lan_pending:
+				lan_pending = ""
+				action.emit("lan_join:%d" % i)
+				return
+		if Net.now() - lan_pending_t > 6.0:
+			lan_pending = ""
+			lan_show("这个地址上没找到房间：确认房主已经创建房间、两边在同一个 Wi-Fi，并允许了“查找本地网络设备”")
+
+static func _plat_name(p: String) -> String:
+	match p:
+		"win":
+			return "Windows"
+		"mac":
+			return "Mac"
+		"ios":
+			return "iPhone"
+		"android":
+			return "安卓"
+	return p
+
+static func _car_name(id: String) -> String:
+	for c in GameData.cars:
+		if c["id"] == id:
+			return String(c["name"])
+	return id
+
+static func _ms(v: int) -> String:
+	if v < 0:
+		return "—"
+	var cs := v / 10
+	return "%d:%02d.%02d" % [cs / 6000, (cs / 100) % 60, cs % 100]
+
+func _btn(id: String, label: String, r: Rect2, hot := false, sz := 22) -> void:
+	var dn := _b(id, r)
+	_skew(r, accent if (hot or dn) else Color(1, 1, 1, 0.14))
+	_txt(f_zh, label, r.get_center() + Vector2(4, sz * 0.36), sz, INK if (hot or dn) else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+
+func _draw_lan() -> void:
+	var net: Net = main.net
+	var w := size.x
+	var h := size.y
+	draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.82))
+	var x := safe_l + 6
+	var room_view := net.active() and net.phase() == "lobby"
+	var title := String(net.room.get("name", "")) if room_view else "局域网联机"
+	_skew(Rect2(x, 26, 7, 34), accent, 0.34)
+	_txt(f_zh, title, Vector2(x + 22, 58), 38, PAPER)
+	var sub := ""
+	if room_view:
+		sub = ("你是房主 · 别人找不到房间时，让对方输入：%s" % lan_addr) if net.is_host() else ("已加入 · 延迟 %dms · 等房主开始" % int(net.rtt_ms))
+	else:
+		sub = "同一个 Wi-Fi 下的房间会自动出现，电脑、Mac、iPhone 可以同房间"
+	_txt(f_body, sub, Vector2(x + 22, 86), 14, Color(PAPER, 0.75))
+	var lw := w - safe_l - safe_r - 330.0
+	var rx := w - safe_r - 300.0
+	if room_view:
+		_draw_lan_players(Rect2(x, 104, lw, 0), false)
+		_draw_lan_room_side(rx)
+	else:
+		_draw_lan_rooms(Rect2(x, 104, lw, 0))
+		_btn("lan_create", "创建房间", Rect2(rx, 104, 288, 60), true, 28)
+		_btn("lan_ip", "输入 IP 加入", Rect2(rx, 176, 288, 46))
+		_btn("lan_name", "车手名：%s" % Save.net_name, Rect2(rx, 232, 288, 46), false, 20)
+		_btn("lan_back", "返回", Rect2(rx, 288, 288, 46))
+		_txt(f_zh, "车辆：%s" % GameData.cars[Save.car]["name"], Vector2(rx + 4, 376), 20, PAPER)
+		_txt(f_body, ("本机地址：" + lan_addr) if lan_addr != "" else "本机地址：没连 Wi-Fi", Vector2(rx + 4, 404), 14, Color(PAPER, 0.65))
+		_txt(f_body, "第一次会问“查找本地网络设备”，请选允许", Vector2(rx + 4, 428), 13, Color(PAPER, 0.55))
+	if net.joining():
+		btns.clear()
+		draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.6))
+		_txt(f_zh, "正在加入房间" + ".".repeat(1 + int(t * 2.0) % 3), size * 0.5 + Vector2(0, -10), 34, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+		_btn("lan_join_cancel", "取消", Rect2(w * 0.5 - 110, h * 0.5 + 30, 220, 48))
+	_draw_lan_modal()
+
+func _draw_lan_rooms(r: Rect2) -> void:
+	var net: Net = main.net
+	if net.rooms.is_empty():
+		var box := Rect2(r.position.x, r.position.y, r.size.x, 250)
+		draw_rect(box, Color(1, 1, 1, 0.05))
+		_txt(f_zh, "正在搜索房间" + ".".repeat(1 + int(t * 2.0) % 3), box.position + Vector2(28, 50), 28, PAPER)
+		var lines := ["没有房间就点“创建房间”，让朋友在他那边加入", "iPhone 第一次会问“查找本地网络设备”：选允许", "电脑上第一次会弹防火墙提示：勾选“专用网络”并允许", "找不到？用右边“输入 IP 加入”，房主的房间界面上有地址"]
+		for i in lines.size():
+			_txt(f_body, lines[i], box.position + Vector2(28, 96 + i * 32), 15, Color(PAPER, 0.75))
+		return
+	for i in mini(net.rooms.size(), 7):
+		var rm: Dictionary = net.rooms[i]
+		var q := Rect2(r.position.x, r.position.y + i * 64.0, r.size.x, 56)
+		var dn := _b("lan_join:%d" % i, q)
+		draw_rect(q, Color(1, 1, 1, 0.16 if dn else 0.07))
+		var mi := GameData.map_index(String(rm.get("map", "")))
+		draw_rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
+		_txt(f_zh, String(rm.get("name", "")), q.position + Vector2(20, 26), 22, PAPER)
+		var mode := "自由驾驶" if rm.get("mode", "") == "free" else "竞速 3 圈"
+		_txt(f_body, "%s · %s · %s · %s" % [rm.get("host_name", ""), _plat_name(String(rm.get("plat", ""))), GameData.MAPS[mi]["name"], mode], q.position + Vector2(20, 47), 13, Color(PAPER, 0.7))
+		var ph := String(rm.get("phase", ""))
+		var bad := String(rm.get("c", "")) != Net.CONTENT
+		var badge := "版本不同" if bad else ("等待中" if ph == "lobby" else ("自由驾驶中" if ph == "free" else "比赛中"))
+		var bc := Color(1, 0.3, 0.3) if bad else (Color(0.4, 0.9, 0.6) if ph == "lobby" or ph == "free" else Color(1, 0.6, 0.25))
+		_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, bc, HORIZONTAL_ALIGNMENT_RIGHT)
+		_txt(f_num, "%d/%d" % [int(rm.get("players", 0)), int(rm.get("max", 8))], Vector2(q.end.x - 16, q.position.y + 38), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+
+func _draw_lan_players(r: Rect2, results: bool) -> void:
+	var net: Net = main.net
+	var list: Array = net.room.get("players", []).duplicate()
+	if results:
+		list.sort_custom(func(a, b): return (int(a.get("rank", 0)) if int(a.get("rank", 0)) > 0 else 99) < (int(b.get("rank", 0)) if int(b.get("rank", 0)) > 0 else 99))
+	var rh := 40.0 if results else 50.0
+	var n := Net.MAX_PLAYERS if not results else list.size()
+	for i in n:
+		var q := Rect2(r.position.x, r.position.y + i * (rh + 6.0), r.size.x, rh)
+		if i >= list.size():
+			draw_rect(q, Color(1, 1, 1, 0.025))
+			_txt(f_body, "空位", q.position + Vector2(20, 30), 14, Color(PAPER, 0.4))
+			continue
+		var p: Dictionary = list[i]
+		var me := int(p["slot"]) == net.slot
+		draw_rect(q, Color(accent, 0.30) if me else Color(1, 1, 1, 0.07))
+		var xx := q.position.x + 16
+		if results:
+			var rk := int(p.get("rank", 0))
+			_txt(f_num, str(rk) if rk > 0 else "—", Vector2(xx + 12, q.position.y + 30), 28, Color(1, 0.8, 0.3) if rk == 1 else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+			xx += 46
+		_txt(f_zh, String(p.get("name", "")), Vector2(xx, q.position.y + (18 if results else 22)), 19 if results else 21, PAPER)
+		var tag := _plat_name(String(p.get("plat", "")))
+		if int(p["slot"]) == 0:
+			tag += " · 房主"
+		if me:
+			tag += " · 你"
+		_txt(f_body, "%s · %s" % [_car_name(String(p.get("car", ""))), tag], Vector2(xx, q.position.y + (34 if results else 41)), 12, Color(PAPER, 0.7))
+		if results:
+			var fin := int(p.get("finish_ms", -1))
+			var txt := _ms(fin) if fin >= 0 else ("未完成" if net.phase() == "results" else "比赛中")
+			_txt(f_num, txt, Vector2(q.end.x - 150, q.position.y + 29), 24, PAPER if fin >= 0 else Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+			_txt(f_body, "最快圈 %s" % _ms(int(p.get("best_ms", -1))), Vector2(q.end.x - 12, q.position.y + 17), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_RIGHT)
+			_txt(f_body, "漂移 %d" % int(p.get("drift", 0)), Vector2(q.end.x - 12, q.position.y + 33), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_RIGHT)
+		else:
+			var stt := "房主" if int(p["slot"]) == 0 else ("已准备" if p.get("ready", false) else "未准备")
+			_txt(f_zh, stt, Vector2(q.end.x - 84, q.position.y + 32), 18, Color(0.4, 0.9, 0.6) if (int(p["slot"]) == 0 or p.get("ready", false)) else Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+			if int(p["slot"]) != 0:
+				_txt(f_num2, "%dms" % int(p.get("ping", 0)), Vector2(q.end.x - 12, q.position.y + 32), 17, Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+
+func _draw_lan_room_side(rx: float) -> void:
+	var net: Net = main.net
+	var room: Dictionary = net.room
+	var mi := GameData.map_index(String(room.get("map", "")))
+	var m: Dictionary = GameData.MAPS[mi]
+	var tr := Rect2(rx, 104, 288, 110)
+	if thumbs[mi]:
+		var tx: Texture2D = thumbs[mi]
+		var ts := tx.get_size()
+		var sw := ts.y * tr.size.x / tr.size.y
+		draw_texture_rect_region(tx, tr, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y))
+	draw_rect(Rect2(tr.position.x, tr.end.y - 40, tr.size.x, 40), Color(INK, 0.75))
+	_txt(f_zh, m["name"], Vector2(tr.position.x + 12, tr.end.y - 12), 24, PAPER)
+	var mode_free: bool = room.get("mode", "") == "free"
+	var wi := clampi(int(room.get("weather", 0)), 0, 2)
+	if net.is_host():
+		_btn("lan_map:-1", "‹", Rect2(rx, 222, 52, 40), false, 26)
+		_btn("lan_map:1", "›", Rect2(rx + 236, 222, 52, 40), false, 26)
+		_txt(f_body, "换地图", Vector2(rx + 144, 248), 14, Color(PAPER, 0.75), HORIZONTAL_ALIGNMENT_CENTER)
+		_btn("lan_mode", "模式：%s（点击切换）" % ("自由驾驶" if mode_free else "竞速 3 圈"), Rect2(rx, 270, 288, 40), false, 18)
+		_seg("lan_weather", m["weathers"], wi, Rect2(rx, 318, 288, 38))
+	else:
+		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 3 圈"), Vector2(rx + 4, 250), 20, PAPER)
+		_txt(f_zh, "天气：%s" % m["weathers"][wi], Vector2(rx + 4, 282), 20, PAPER)
+		_txt(f_body, "地图和模式由房主选", Vector2(rx + 4, 310), 14, Color(PAPER, 0.6))
+	_btn("car:-1", "‹", Rect2(rx, 368, 52, 40), false, 26)
+	_btn("car:1", "›", Rect2(rx + 236, 368, 52, 40), false, 26)
+	_txt(f_num, GameData.cars[Save.car]["name"], Vector2(rx + 144, 396), 26, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	var label := ("开始自由驾驶" if mode_free else "开始比赛") if net.is_host() else ("取消准备" if net.local["ready"] else "准备")
+	_btn("lan_start", label, Rect2(rx, 420, 288, 58), net.is_host() or not net.local["ready"], 28)
+	_btn("lan_leave", "关闭房间" if net.is_host() else "离开房间", Rect2(rx, 488, 288, 44))
+
+func _draw_lan_modal() -> void:
+	var w := size.x
+	var h := size.y
+	if lan_modal != "":
+		btns.clear()
+	match lan_modal:
+		"msg":
+			draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
+			var pr := Rect2(w * 0.5 - 330, h * 0.5 - 120, 660, 230)
+			draw_rect(pr, Color(0.06, 0.06, 0.075, 0.97))
+			_txt(f_zh, "提示", pr.position + Vector2(30, 44), 28, accent)
+			draw_multiline_string(f_body, pr.position + Vector2(30, 84), lan_msg, HORIZONTAL_ALIGNMENT_LEFT, pr.size.x - 60, 17, 4, PAPER)
+			_btn("lan_msg_ok", "知道了", Rect2(w * 0.5 - 100, pr.end.y - 62, 200, 46), true)
+		"text":
+			draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
+			var pr2 := Rect2(w * 0.5 - 300, h * 0.5 - 140, 600, 250)
+			draw_rect(pr2, Color(0.06, 0.06, 0.075, 0.97))
+			_txt(f_zh, "修改车手名" if lan_text_kind == "name" else "输入房主地址", pr2.position + Vector2(30, 44), 28, PAPER)
+			_txt(f_body, "最多 16 个字" if lan_text_kind == "name" else "房主的房间界面上有显示，例如 192.168.1.23", pr2.position + Vector2(30, 150), 14, Color(PAPER, 0.65))
+			_btn("lan_text_cancel", "取消", Rect2(w * 0.5 - 230, pr2.end.y - 62, 200, 46))
+			_btn("lan_text_ok", "确定" if lan_text_kind == "name" else "连接", Rect2(w * 0.5 + 30, pr2.end.y - 62, 200, 46), true)
+		"create":
+			draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.75))
+			var pr3 := Rect2(w * 0.5 - 450, h * 0.5 - 250, 900, 500)
+			draw_rect(pr3, Color(0.06, 0.06, 0.075, 0.97))
+			var x0 := pr3.position.x + 30
+			_txt(f_zh, "创建房间", Vector2(x0, pr3.position.y + 50), 32, PAPER)
+			_txt(f_body, "模式", Vector2(x0, pr3.position.y + 86), 14, Color(PAPER, 0.75))
+			_seg("lan_c_mode", ["竞速 3 圈", "自由驾驶"], 1 if lan_c["free"] else 0, Rect2(x0, pr3.position.y + 96, 420, 42))
+			_txt(f_body, "地图（游乐场只能自由驾驶）", Vector2(x0, pr3.position.y + 168), 14, Color(PAPER, 0.75))
+			var cw := (840.0 - 36.0) / 4.0
+			for i in GameData.MAPS.size():
+				var q := Rect2(x0 + i * (cw + 12), pr3.position.y + 178, cw, 120)
+				var ok: bool = lan_c["free"] or GameData.MAPS[i]["id"] != "TrainingPark"
+				var dn := _b("lan_c_map:%d" % i, q)
+				if thumbs[i]:
+					var tx: Texture2D = thumbs[i]
+					var ts := tx.get_size()
+					var sw := ts.y * q.size.x / q.size.y
+					draw_texture_rect_region(tx, q, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y), Color(1, 1, 1, 1.0 if ok else 0.35))
+				draw_rect(Rect2(q.position.x, q.end.y - 36, q.size.x, 36), Color(INK, 0.8))
+				_txt(f_zh, GameData.MAPS[i]["name"], Vector2(q.position.x + 10, q.end.y - 10), 20, Color(PAPER, 1.0 if ok else 0.5))
+				var sel := int(lan_c["map"]) == i
+				draw_rect(q, GameData.MAPS[i]["accent"] if sel else Color(1, 1, 1, 0.3 if dn else 0.12), false, 3.5 if sel else 1.5)
+			_txt(f_body, "天气", Vector2(x0, pr3.position.y + 330), 14, Color(PAPER, 0.75))
+			_seg("lan_c_weather", GameData.MAPS[int(lan_c["map"])]["weathers"], int(lan_c["weather"]), Rect2(x0, pr3.position.y + 340, 520, 42))
+			_btn("lan_c_cancel", "取消", Rect2(pr3.end.x - 470, pr3.end.y - 70, 200, 50))
+			_btn("lan_c_ok", "创建", Rect2(pr3.end.x - 250, pr3.end.y - 70, 220, 50), true, 26)
+
+# 比赛中：等其他人加载 / 冲线后等其他人 / 结算
+func _draw_lan_wait() -> void:
+	var net: Net = main.net
+	if net == null or not net.active():
+		return
+	var w := size.x
+	var h := size.y
+	var ph := net.phase()
+	if ph == "loading":
+		var box := Rect2(w * 0.5 - 380, h - 160 - safe_b, 760, 120)
+		draw_rect(box, Color(INK, 0.8))
+		var n_ready := 0
+		for p in net.room.get("players", []):
+			if String(p.get("loaded", "")) == String(net.room.get("map", "")):
+				n_ready += 1
+		_txt(f_zh, "等待其他玩家加载地图", box.position + Vector2(28, 46), 28, PAPER)
+		_txt(f_body, "%d / %d 已就位" % [n_ready, net.room.get("players", []).size()], box.position + Vector2(28, 80), 15, Color(PAPER, 0.75))
+		_btn("lan_leave", "离开房间", Rect2(box.end.x - 200, box.position.y + 36, 180, 46))
+		return
+	draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.55))
+	var pr := Rect2(w * 0.5 - 470, 40, 940, h - 80)
+	draw_rect(pr, Color(0.05, 0.05, 0.065, 0.92))
+	var results := ph == "results"
+	_txt(f_zh, "比赛结果" if results else "完成！等其他车手冲线", pr.position + Vector2(30, 52), 32, PAPER)
+	if not results and net.end_time > 0.0:
+		_txt(f_body, "%d 秒后结算" % maxi(0, ceili(net.end_time - Net.now())), Vector2(pr.end.x - 30, pr.position.y + 48), 16, Color(PAPER, 0.75), HORIZONTAL_ALIGNMENT_RIGHT)
+	elif results and not net.is_host():
+		_txt(f_body, "等房主返回房间", Vector2(pr.end.x - 30, pr.position.y + 48), 16, Color(PAPER, 0.75), HORIZONTAL_ALIGNMENT_RIGHT)
+	_draw_lan_players(Rect2(pr.position.x + 24, pr.position.y + 76, pr.size.x - 48, 0), true)
+	if results and net.is_host():
+		_btn("lan_return", "返回房间", Rect2(pr.end.x - 250, pr.end.y - 66, 226, 50), true, 26)
+	_btn("lan_leave", "离开房间", Rect2(pr.position.x + 24, pr.end.y - 62, 190, 46))
+
+# HUD：联机竞速名次（画在总分右边，原来限时模式倒计时的位置）
+func net_rank_text() -> Array:
+	var net: Net = main.net
+	var me := {}
+	for p in net.room.get("players", []):
+		if int(p["slot"]) == net.slot:
+			me = p
+	return [int(me.get("rank", 0)), net.room.get("players", []).size()]
+
+# 别人车顶的名牌：最先画，HUD 盖在上面
+func _draw_net_tags() -> void:
+	var net: Net = main.net
+	if net == null or not net.active() or main.puppets.is_empty():
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	for s in main.puppets:
+		var pp: Puppet = main.puppets[s]
+		if not pp.visible or pp.name_tag == "":
+			continue
+		var wp := pp.global_position + Vector3(0, 1.75, 0)
+		if cam.is_position_behind(wp):
+			continue
+		var d := cam.global_position.distance_to(wp)
+		if d > 260.0 or d < 2.0:
+			continue
+		var sp := cam.unproject_position(wp)
+		var a := clampf(1.0 - (d - 160.0) / 100.0, 0.25, 1.0)
+		var sz := int(lerpf(20.0, 13.0, clampf(d / 200.0, 0.0, 1.0)))
+		var tw := f_zh.get_string_size(pp.name_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+		draw_rect(Rect2(sp.x - tw * 0.5 - 10, sp.y - sz, tw + 20, sz * 1.4), Color(INK, 0.6 * a))
+		_txt(f_zh, pp.name_tag, sp + Vector2(0, sz * 0.25), sz, Color(PAPER, a), HORIZONTAL_ALIGNMENT_CENTER)

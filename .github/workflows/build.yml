@@ -67,6 +67,19 @@ jobs:
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/test.log"; then echo "::error::脚本报错"; exit 1; fi
           grep -q "AUTOTEST PASS" "$OUT/test.log" || { echo "::error::测试没通过（退出码 $code）"; exit 1; }
 
+      # 局域网联机：本机 Godot 和 tools/net/apex_lan_peer.py（协议的 Python 参考实现，Windows / Mac 版也拿它测）互联，
+      # host = Godot 开竞速房、Python 加入跑完；join = Python 开游乐场自由驾驶、Godot 按地址加入
+      - name: LAN multiplayer tests
+        run: |
+          set +e
+          for role in host join; do
+            timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" > "$OUT/lan_$role.log" 2>&1
+            code=$?
+            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|LANTEST|\[LAN\]|提示|SCRIPT ERROR|ERROR|\"ev\"" | tail -90
+            if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; exit 1; fi
+            grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; exit 1; }
+          done
+
       # 不带任何测试参数，走真正的启动流程（读写存档、载图、进菜单），连开两次：第二次会读到第一次的存档
       - name: Normal startup
         run: |
@@ -84,6 +97,8 @@ jobs:
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/shots" > "$OUT/shots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/shots.log" | head -60 || true
+          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 -- --lantest=host --peer="$PWD/tools/net/apex_lan_peer.py" --lanshots="$OUT/shots" > "$OUT/lanshots.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|  FAIL|LANTEST|\[APEX\] shot" "$OUT/lanshots.log" | head -40 || true
           ls "$OUT/shots"
 
       - uses: actions/upload-artifact@v6
@@ -172,6 +187,9 @@ jobs:
           [ "$V" = "true" ] || { echo "::error::没有解除 60fps 限制"; exit 1; }
           grep -q 'window/ios/allow_high_refresh_rate=false' game/project.godot && { echo "::error::工程关掉了高刷新率"; exit 1; } || true
           lipo -archs "$DEVICE_APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$P")"
+          # 局域网联机要“本地网络”权限的说明文字，没有它 iOS 直接不让发局域网包
+          L=$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$P") || { echo "::error::Info.plist 缺 NSLocalNetworkUsageDescription"; exit 1; }
+          echo "NSLocalNetworkUsageDescription=$L"
 
       - name: Package unsigned IPA
         run: |
@@ -358,7 +376,8 @@ jobs:
           grep -q "^application-label:'APEX DRIFT'" "$L/badging.txt" || { echo "::error::显示名不对"; exit 1; }
           perms=$(grep -oP "^uses-permission: name='\K[^']+" "$L/badging.txt" | sort -u)
           echo "$perms" | grep -qx android.permission.VIBRATE || { echo "::error::缺震动权限"; exit 1; }
-          extra=$(echo "$perms" | grep -v -x -e android.permission.VIBRATE -e "$PKG.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" || true)
+          echo "$perms" | grep -qx android.permission.INTERNET || { echo "::error::缺网络权限（局域网联机要用）"; exit 1; }
+          extra=$(echo "$perms" | grep -v -x -e android.permission.VIBRATE -e android.permission.INTERNET -e "$PKG.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" || true)
           [ -z "$extra" ] || { echo "::error::多了用不到的权限: $extra"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$A" > "$L/manifest.txt"
           grep -E "screenOrientation|isGame|appCategory|extractNativeLibs" "$L/manifest.txt" || true

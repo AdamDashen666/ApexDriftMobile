@@ -22,6 +22,9 @@ var half_passed := false
 var last_s := 0.0
 var wrong := false
 var wall_cd := 0.0
+var lap := 1                  # 当前第几圈（1 起）
+var laps_total := 0           # 联机竞速 3；0 = 不按圈数结束
+var finished := false
 const GRACE := 2.2
 
 func reset() -> void:
@@ -38,6 +41,17 @@ func reset() -> void:
 	best_lap = 0.0
 	half_passed = false
 	wrong = false
+	lap = 1
+	finished = false
+
+# 比赛进度（米）=（圈 − 1）× 赛道长 + 沿赛道距离；发车位在起点线后面时为负（联机排名用，同 UE 的 GetRaceProgressM）
+func progress_m(track: Track) -> float:
+	if track == null or track.length <= 0.0:
+		return 0.0
+	var d := last_s
+	if not half_passed and d > track.length * 0.75:
+		d -= track.length
+	return (lap - 1) * track.length + d
 
 func update(dt: float, car: Car, track: Track, free: bool) -> void:
 	time += dt
@@ -62,6 +76,11 @@ func update(dt: float, car: Car, track: Track, free: bool) -> void:
 					best_lap = lap_t
 					callout.emit("最快圈 %s" % fmt_time(lap_t), 1)
 				lap_t = 0.0
+				if laps_total > 0 and not finished:
+					if lap >= laps_total:
+						finished = true
+					else:
+						lap += 1
 		last_s = track.q_s
 		if not off:
 			var z := track.zone_at(track.q_s)

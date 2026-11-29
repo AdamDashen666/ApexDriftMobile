@@ -5,7 +5,7 @@ type="CompressedTexture2D"
 
 [deps]
 
-source_file="res://assets/tex/car_rustbelt_top.jpg"
+source_file="res://assets/tex/car_falco_detail.jpg"
 
 [params]
 

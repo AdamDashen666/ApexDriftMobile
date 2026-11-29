@@ -326,7 +326,7 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 	t.emission = Color(1.0, 0.05, 0.03)
 	t.emission_energy_multiplier = 0.5
 	d["Tail"] = t
-	for s in ["bake", "notbake", "chassis", "motor", "top", "wheels"]:
+	for s in ["bake", "notbake", "chassis", "motor", "top", "wheels", "trim", "mech", "detail", "wheel"]:   # 车模 manifest 里 Tex_xxx 槽的贴图（build_misc.py 导出）
 		var f := "res://assets/tex/car_%s_%s.jpg" % [car_id.to_lower(), s]
 		if ResourceLoader.exists(f):
 			var m := std(Color(1, 1, 1), 0.25, 0.5, 0.5)

@@ -17,6 +17,7 @@ static var sound := true
 static var haptics := true
 static var director := true
 static var best: Dictionary = {}
+static var net_name := ""       # 局域网联机显示的名字（第一次进联机时自动起一个）
 static var path := "user://apex.cfg"
 static var persist := true
 
@@ -43,6 +44,7 @@ static func load_cfg() -> void:
 	haptics = c.get_value("s", "haptics", haptics)
 	director = c.get_value("s", "director", director)
 	best = c.get_value("g", "best", best)
+	net_name = String(c.get_value("n", "name", net_name)).substr(0, 16)
 
 static func store() -> void:
 	if not persist:
@@ -63,6 +65,7 @@ static func store() -> void:
 	c.set_value("s", "haptics", haptics)
 	c.set_value("s", "director", director)
 	c.set_value("g", "best", best)
+	c.set_value("n", "name", net_name)
 	c.save(path)
 
 static func record(key: String, v: float, lower_better := false) -> bool:

@@ -56,11 +56,17 @@ func load_map(id: String) -> void:
 			road_faces.append_array(mi.mesh.get_faces())
 		elif nm.begins_with("Solid_"):
 			solids.append(mi)
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			# 越野土路是地面，不投影
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if nm.begins_with("Solid_Dirt") else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		elif nm.begins_with("Rail_"):
 			mi.visibility_range_end = 420.0
 		elif nm.begins_with("Marks_"):
 			mi.sorting_offset = 1.0
+		if nm.contains("__c"):
+			# 游乐场里切成 250m 一块的重网格：650m 外不画
+			mi.visibility_range_end = 650.0
+			mi.visibility_range_end_margin = 60.0
+			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED   # 渐隐要走透明管线，手机上不划算
 		mi.owner = null
 		mi.get_parent().remove_child(mi)
 		add_child(mi)
@@ -108,10 +114,12 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 		body.add_child(cs)
 	if meta.get("free", false):
 		var cs2 := CollisionShape3D.new()
+		# 游乐场整片地面（v2.11 起不止中间 1km，按 map.json 的 bounds：UE 米 [x0, x1, y0, y1] = Godot x / z）
+		var b: Array = meta.get("bounds", [-500.0, 500.0, -500.0, 500.0])
 		var bx := BoxShape3D.new()
-		bx.size = Vector3(1004, 4, 1004)
+		bx.size = Vector3(float(b[1]) - float(b[0]) + 4.0, 4, float(b[3]) - float(b[2]) + 4.0)
 		cs2.shape = bx
-		cs2.position = Vector3(0, -2, 0)
+		cs2.position = Vector3((float(b[0]) + float(b[1])) * 0.5, -2, (float(b[2]) + float(b[3])) * 0.5)
 		body.add_child(cs2)
 		for mi in solids:
 			var cs3 := CollisionShape3D.new()
@@ -119,6 +127,7 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 			sh3.backface_collision = true
 			sh3.set_faces(mi.mesh.get_faces())
 			cs3.shape = sh3
+			cs3.transform = mi.transform   # 切块的网格节点不在原点
 			body.add_child(cs3)
 
 # ------------------------------------------------------------------ 植被
