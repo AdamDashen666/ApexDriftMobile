@@ -1623,7 +1623,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	if shots != "":
 		await _cap(shots, "lan_create", 4)
 	_on_action("lan_c_ok")
-	_ck(net.is_host() and net.active() and String(net.room["map"]) == "KuroshioCircuit" and String(net.room["mode"]) == "race", "创建竞速房间")
+	_ck(net.is_host() and net.active() and String(net.room["map"]) == "KuroshioCircuit" and String(net.room["mode"]) == "race" and not net.browsing, "创建竞速房间（房主不再扫描）")
 	await ticks(4)
 	_lan_py(peer, ["join", "auto", "--name", "PyBot", "--car", String(GameData.cars[1]["id"]), "--ready", "--finish-after", "14", "--leave-after-results",
 		"--center=%.2f,%.2f,%.2f" % [c.x, c.y, c.z], "--log", plog, "--quit-after", "150", "--find-timeout", "40"])
@@ -1745,7 +1745,7 @@ func _lantest_join(peer: String, plog: String) -> void:
 	ok = await _lan_until(func(): return net.active(), 10.0, "按地址自动加入")
 	if not ok:
 		return
-	_ck(net.slot == 1 and ui.lan_pending == "" and ui.screen == "lan", "加入房间：槽 %d" % net.slot)
+	_ck(net.slot == 1 and ui.lan_pending == "" and not net.browsing, "加入房间：槽 %d，停止扫描" % net.slot)
 	ok = await _lan_until(func(): return net.phase() == "free" and ui.screen == "play" and st == St.PLAY, 50.0, "房主开始 → 加载游乐场 → 自由驾驶")
 	if not ok:
 		return

@@ -77,6 +77,10 @@ var bcast: Array = []          # [ip, port]
 var sweep: Array = []
 var manual: Array = []
 var sweep_i := 0
+var sweep_t := -100.0          # 这一轮扫描开始的时刻
+var sweep_last := 0.0
+var sweep_acc := 0.0
+const SWEEP_RATE := 32.0       # 每秒最多扫多少个地址（见 _tick_browse）
 var last_bcast := -100.0
 var last_targets := -100.0
 # 远端车
@@ -330,6 +334,9 @@ func start_browse() -> void:
 	rooms.clear()
 	last_targets = -100.0
 	last_bcast = -100.0
+	sweep_t = -100.0
+	sweep_last = now()
+	sweep_acc = 0.0
 	if sock == null:
 		_open(role == Role.HOST)
 
@@ -380,7 +387,7 @@ func _build_targets() -> void:
 		for ip in mine:
 			var q: PackedStringArray = ip.split(".")
 			bcast.append(["%s.%s.%s.255" % [q[0], q[1], q[2]], pp])
-	for k in mini(2, mine.size()):
+	for k in mini(1, mine.size()):
 		var q: PackedStringArray = mine[k].split(".")
 		for h in range(1, 255):
 			var ip := "%s.%s.%s.%d" % [q[0], q[1], q[2], h]
@@ -416,14 +423,20 @@ func _tick_browse(t: float) -> void:
 	var pl := JSON.stringify({"c": CONTENT}).to_utf8_buffer()
 	if t - last_bcast >= 1.5:
 		last_bcast = t
-		sweep_i = 0
 		for a in bcast + manual:
 			_send(a[0], a[1], DISCOVER, pl)
-	var k := 0
-	while k < 8 and sweep_i < sweep.size():
+	# /24 单播扫描（iOS 没有多播权限，收发不了广播，只能靠它找到别人 / 被别人找到）：只扫主网段，每秒最多 SWEEP_RATE 个，
+	# 一轮约 8 秒。不能快：发给不存在的地址时，包要在系统里等约 3 秒 ARP 超时才释放、一直占着套接字发送缓冲；
+	# 缓冲满了 Godot 的 put_packet 会原地空转等（CI 实测整个游戏每 3 秒卡 2.7 秒，安卓同样是 Linux 内核）
+	if sweep_i >= sweep.size() and t - sweep_t >= 8.0:
+		sweep_i = 0
+		sweep_t = t
+	sweep_acc = minf(sweep_acc + (t - sweep_last) * SWEEP_RATE, 4.0)
+	sweep_last = t
+	while sweep_acc >= 1.0 and sweep_i < sweep.size():
 		_send(sweep[sweep_i][0], sweep[sweep_i][1], DISCOVER, pl)
 		sweep_i += 1
-		k += 1
+		sweep_acc -= 1.0
 	rooms = rooms.filter(func(r): return t - float(r["seen"]) <= 3.5)
 
 func _on_room(j: Dictionary, ip: String, p: int) -> void:
@@ -458,6 +471,7 @@ func host(room_name: String, map_id: String, mode: String, weather: int) -> bool
 	var free := mode == "free" or map_id == "TrainingPark"
 	room = {"room": (randi() & 0x7FFFFFFF) | 1, "rev": 1, "race": 0, "name": room_name if room_name != "" else "%s 的房间" % local["name"],
 		"map": map_id, "mode": "free" if free else "race", "laps": 3, "weather": clampi(weather, 0, 2), "phase": "lobby", "go_ms": 0, "end_ms": -1, "max": MAX_PLAYERS, "players": []}
+	browsing = false
 	race_id = 0
 	slot = 0
 	token = randi() | 1
