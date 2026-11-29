@@ -1274,6 +1274,10 @@ func _autotest() -> void:
 					air += 1.0 / 120.0
 				minup = minf(minup, car.global_transform.basis.y.y)
 			top = maxf(top, car.global_position.y)
+			if r[0] == "大碗池" and i % 15 == 0:
+				var gp := car.global_position
+				var lv := car.linear_velocity
+				print("    碗 %5.2f (%.0f,%.1f,%.0f) 速 %.1f 竖速 %.1f 地面速 %.0fkm/h 竖直 %.2f 轮 %d 油 %.2f" % [t, gp.x, gp.y, gp.z, lv.length(), lv.y, car.kmh, car.global_transform.basis.y.y, car.grounded, car.in_throttle])
 		var upn := car.global_transform.basis.y.y
 		var ok: bool = car.global_position.is_finite() and upn > 0.8 and car.global_position.y > -0.6
 		if r[6] == "j":
