@@ -1258,7 +1258,9 @@ func _autotest() -> void:
 		var t := 0.0
 		for i in int(float(r[5]) * 120.0):
 			t += 1.0 / 120.0
-			car.in_throttle = 1.0 if car.kmh < tgt else 0.25
+			# 定速开：移动版给油时不算风阻，UE 那样“到速后 0.25 油门”会一路加速（大碗池 13 秒从 90 加到 153km/h，冲出碗沿飞到 82m），
+			# 和 Windows 测试里的车速（到速后稳在目标附近）对不上
+			car.in_throttle = clampf((tgt - car.kmh) / 8.0, 0.0, 1.0)
 			if r[6] == "w" and t > 1.2:
 				var d := Vector2(car.global_position.x - 260.0, car.global_position.z - 960.0)
 				var tn := Vector2(-d.y, d.x).normalized()
@@ -1274,17 +1276,27 @@ func _autotest() -> void:
 					air += 1.0 / 120.0
 				minup = minf(minup, car.global_transform.basis.y.y)
 			top = maxf(top, car.global_position.y)
-			if r[0] == "大碗池" and i % 15 == 0:
-				var gp := car.global_position
-				var lv := car.linear_velocity
-				print("    碗 %5.2f (%.0f,%.1f,%.0f) 速 %.1f 竖速 %.1f 地面速 %.0fkm/h 竖直 %.2f 轮 %d 油 %.2f" % [t, gp.x, gp.y, gp.z, lv.length(), lv.y, car.kmh, car.global_transform.basis.y.y, car.grounded, car.in_throttle])
+		var v_end := car.kmh
+		# 时间到了还在空中（巨跳、高台、冲出碗沿）：松开油门方向，等落地稳住 0.5 秒再看有没有翻
+		car.in_throttle = 0.0
+		car.in_steer = 0.0
+		var extra := 0.0
+		var settle := 0.0
+		while extra < 12.0 and settle < 0.5:
+			await get_tree().physics_frame
+			extra += 1.0 / 120.0
+			settle = settle + 1.0 / 120.0 if car.grounded >= 2 else 0.0
+			if car.grounded < 2:
+				air += 1.0 / 120.0
+			minup = minf(minup, car.global_transform.basis.y.y)
+			top = maxf(top, car.global_position.y)
 		var upn := car.global_transform.basis.y.y
-		var ok: bool = car.global_position.is_finite() and upn > 0.8 and car.global_position.y > -0.6
+		var ok: bool = car.global_position.is_finite() and upn > 0.8 and car.global_position.y > -0.6 and settle >= 0.5
 		if r[6] == "j":
 			ok = ok and minup > 0.35
 		elif r[6] == "l":
 			ok = ok and minup < -0.5
-		_ck(ok, "游乐场 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 结束竖直 %.2f 车速 %.0f 位置 (%.0f, %.0f)" % [r[0], air, top, minup, upn, car.kmh, car.global_position.x, car.global_position.z])
+		_ck(ok, "游乐场 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 到时车速 %.0f，落地稳住（多等 %.1fs）竖直 %.2f 位置 (%.0f, %.0f)" % [r[0], air, top, minup, v_end, extra, upn, car.global_position.x, car.global_position.z])
 	# 撞道具（先把车停到起点，别让它带着油门撞进新布局里的道具）
 	place_at_start()
 	await hold(1.0, 0, 1, 0, false)
