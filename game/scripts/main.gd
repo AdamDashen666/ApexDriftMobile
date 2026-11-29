@@ -1251,7 +1251,11 @@ func _autotest() -> void:
 	for r in [["翻滚环", -18.5, 1127.0, 9.8, 120.0, 7.0, "l"], ["巨跳12", 560.0, -1250.0, 0.0, 160.0, 16.0, "j"], ["巨跳34", 560.0, -890.0, 0.0, 200.0, 18.0, "j"], ["高台42", 520.0, 1300.0, 0.0, 180.0, 16.0, "j"], ["长半管", -450.0, 1290.0, 0.0, 100.0, 6.0, "s"], ["墙骑弯", 308.0, 901.0, 63.0, 110.0, 8.0, "w"], ["大碗池", 1200.0, 760.0, 90.0, 90.0, 13.0, "s"], ["越野环", -400.0, -650.0, 83.0, 90.0, 8.0, "j"]]:
 		var yaw := deg_to_rad(r[3])
 		var tgt := float(r[4])
-		car.teleport(Vector3(r[1], 0.45, r[2]), yaw, Vector3(cos(yaw), 0, sin(yaw)) * tgt / 3.6 * 0.85)
+		# 放到地面上：越野环起点的土地高 2.1m，按 UE 的 0.45m 放会在土地网格底下开（UE 的单面碰撞直接穿出去，移动版是双面碰撞会被土地底面卡住）
+		var gq := PhysicsRayQueryParameters3D.create(Vector3(r[1], 8.0, r[2]), Vector3(r[1], -1.0, r[2]), 1)
+		var gh: Dictionary = car.get_world_3d().direct_space_state.intersect_ray(gq)
+		var y0: float = (maxf(0.0, (gh["position"] as Vector3).y) if not gh.is_empty() else 0.0) + 0.45
+		car.teleport(Vector3(r[1], y0, r[2]), yaw, Vector3(cos(yaw), 0, sin(yaw)) * tgt / 3.6 * 0.85)
 		var air := 0.0
 		var top := -1e9
 		var minup := 1.0
