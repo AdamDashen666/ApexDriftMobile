@@ -15,3 +15,5 @@
 - shader 里不要用 `filter_*_anisotropic`：A12 及更老的机型走 Metal 直接绑定，采样器只有 16 个槽，各向异性那个会越界，整个材质不显示（2026-11 路面和平场中过招）。软件 Vulkan 查不出，改 shader 后要看 macOS Metal 那一步。
 - `audio/general/ios/session_category`：3 = Playback（静音开关打开也有声）；1 是 Multi Route，别用错。
 - Windows 上 `gh` 的输出行尾带 `\r`，脚本里判断状态前先 `tr -d '\r'`。
+- 局域网联机协议三端共用（UE、移动版、Python 参考实现），版本号 `Net.CONTENT` 必须和 Windows / Mac 版的 `ApexNet::ContentVersion` 一样，否则列表里显示“版本不同”不能加入；改了车辆 id 或地图 id 也要三端一致。
+- CI 的 Logic tests 一失败，后面的 LAN 测试步骤就不跑（Screenshots 步骤仍会跑，里面的 `lanshots.log` 有一遍 host 测试结果可看）。

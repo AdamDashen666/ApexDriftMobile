@@ -14,12 +14,13 @@
 - 安卓专用代码只在 `droid.gd`（`Droid.active` 为假时全是空操作）：经 AndroidRuntime 插件 + JavaClassWrapper 取屏幕支持的最高刷新率，对渲染 SurfaceView 的 Surface / SurfaceControl 调 `setFrameRate`。`perf.gd` 在安卓上每 2 秒核对系统实际刷新率（省电 / 过热 / 用户锁 60 时直接按 60 跑）。
 - 返回键：`main.gd` 的 `go_back()`（安卓返回键 / 桌面 Esc）——游戏中打开暂停，暂停里继续，设置 / 帮助 / 署名 / 结算返回上一级，主菜单 2 秒内按两次才退出。`quit_on_go_back=false`。
 - 安卓图标：`game/android_icons/`（带 `.gdignore`，不进 pck）由 `python scripts/make_android_icons.py` 从 `game/icon.png` 生成前景 / 背景 / 单色三层；改了 icon.png 要重跑。
+- 局域网联机（2026-11-29，和 Windows / Mac 版同房间，最多 8 人）：协议见 `tools/net/LAN_PROTOCOL.md`（UE 工程 `Tools/net/` 的副本，三端共用，改协议要三处一起改：UE `Source/ApexDrift/Net/`、这里的 `net.gd`、Python 参考实现 `tools/net/apex_lan_peer.py`）。`net.gd`（class Net，房主中转的 UDP，坐标进出都用 Godot 坐标、内部换 UE 坐标）、`puppet.gd`（别人的车：外观按 `Net.sample` 插值 / 外推，另有一个和真车一样重、只和本地车碰撞的碰撞盒按速度伺服，被撞后 0.35 秒放软，层 8）、`main.gd` 的联机段（`_lan_action`、`_tick_net`、`_net_load` / `_net_place` / `_net_begin` / `_net_finish`、`_update_puppets`）、`ui.gd` 末尾的联机界面（screen `lan` = 找房间 / 房间，`lanwait` = 等加载 / 冲线后等人 / 结算；输入框是临时 LineEdit）。联机时暂停不停世界（刹车，算幽灵），复位后 3 秒幽灵，游乐场连按两次复位回自己的发车位。iOS 要 `NSLocalNetworkUsageDescription`（export_presets 的 additional_plist_content），安卓要 INTERNET。
 - 安卓导出用 gradle 构建（只有 gradle 构建才能设最低版本），模板在 CI 里 `--install-android-build-template` 装到 `game/android/`（已 gitignore）。
 
 ## 验证
-- CI `preview`：`--autotest` 逻辑测试（四图静置、自动漂移一圈、三档操控、拟真档场景 `_sim_tests`（对照 UE `-ApexBenchSim` / `-ApexBenchGrip`：直线起步、S60/S120/S180、低速全油门满舵、全刹、手刹甩到 40° 自己回正、甩到 140° 倒着滑、甩起来只给油门维持角度不转圈、按住手刹 360、倒车、滑动中复位）、坡道、撞道具、双击复位、存档写读、菜单每个按钮、用真实触摸点地图卡（含第 4 张训练场）再开赛、返回键各级）+ 无参数正常启动两次 + `--shots=<目录>` 截图。
+- CI `preview`：`--autotest` 逻辑测试（四图静置、自动漂移一圈、三档操控、拟真档场景 `_sim_tests`（对照 UE `-ApexBenchSim` / `-ApexBenchGrip`：直线起步、S60/S120/S180、低速全油门满舵、全刹、手刹甩到 40° 自己回正、甩到 140° 倒着滑、甩起来只给油门维持角度不转圈、按住手刹 360、倒车、滑动中复位）、坡道、撞道具、双击复位、存档写读、菜单每个按钮、用真实触摸点地图卡（含第 4 张训练场）再开赛、返回键各级）+ 联机测试 `--lantest=host|join --peer=tools/net/apex_lan_peer.py`（Godot 进程自己起 Python 对端：host = 本机开竞速房、Python 加入跑完，含撞车、名牌、暂停、名次、结算、回房间；join = Python 开游乐场自由驾驶房、本机按 IP 加入）+ 无参数正常启动两次 + `--shots=<目录>` 截图（另跑一遍 `--lantest=host --lanshots=<目录>` 出 `lan_*.jpg`）。
 - `[ipa]` 提交才跑 macOS：导出 Xcode 工程 → 未签名 IPA → 在 macOS 上用 Metal 跑截图、跑导出的 pck、跑分（官方模板的模拟器库只有 x86_64 且不支持 Metal 渲染，所以不用模拟器）。
-- `[apk]` 提交才跑安卓（ubuntu）：gradle 导出 arm64 APK → `apksigner verify`、`aapt2 dump badging`（包名、最低 API 29、只有 arm64-v8a、只有 VIBRATE 权限、桌面入口）、体积 < 200MB → 解出 APK 的 `assets/`，用 Linux 版 Godot `--main-pack assets/assets.sparsepck` 加软件 Vulkan 跑截图 → 另导一个 x86_64 测试包在 API 34 模拟器（SwiftShader Vulkan）里冷启动、按返回键，看游戏日志（Vulkan 初始化、进菜单、首帧画出、刷新率申请的 Java 调用、返回键只提示不退出）。**模拟器测试不稳定、未作为门槛**（`continue-on-error`，结果在 `android-logs/emulator/`）：模拟器截屏多为黑屏或旧帧，不能当画面证据；画面以 Linux 跑 APK 里的 pck 截图为准。
+- `[apk]` 提交才跑安卓（ubuntu）：gradle 导出 arm64 APK → `apksigner verify`、`aapt2 dump badging`（包名、最低 API 29、只有 arm64-v8a、只有 VIBRATE + INTERNET 权限、桌面入口）、体积 < 200MB → 解出 APK 的 `assets/`，用 Linux 版 Godot `--main-pack assets/assets.sparsepck` 加软件 Vulkan 跑截图 → 另导一个 x86_64 测试包在 API 34 模拟器（SwiftShader Vulkan）里冷启动、按返回键，看游戏日志（Vulkan 初始化、进菜单、首帧画出、刷新率申请的 Java 调用、返回键只提示不退出）。**模拟器测试不稳定、未作为门槛**（`continue-on-error`，结果在 `android-logs/emulator/`）：模拟器截屏多为黑屏或旧帧，不能当画面证据；画面以 Linux 跑 APK 里的 pck 截图为准。
 - 手动触发 workflow 时 iOS 和安卓都出。Windows 上不在本机运行 Godot（权限不允许），全部在 CI 上跑；`scripts/ci-run.sh` 推送并等构建、下载产物到 `out/<run_id>/`。
 
 ## 当前状态
@@ -32,6 +33,7 @@
 - 每帧约 140–330 draws、9–19 万三角。CI 的 macOS 虚拟机（Apple 虚拟 GPU，关垂直同步，约 1.39M 像素的 3D 画面）平均 97–216fps，机器波动大，只能看趋势，不代表 iPhone。
 
 ## 未覆盖
+- 局域网联机只在 CI 上和 Python 参考实现互联过（同一台 Linux 机器），没在真 iPhone / 安卓和 Windows 之间试过；iOS 没有多播权限，收发不了广播，靠 /24 单播扫描和手动输入 IP 找房间（理论上够用，未实测）。
 - 拟真档手感没在真机上试过。甩起来只给油门+满舵维持的角度移动版是 75°，Windows 写的是约 50°（同一套力矩公式，轨迹 / 车速模型不同），没调。
 - 没有真机：120fps、重力感应、震动、手柄、声音、发热都没在真机验证；A13 以上走的 Metal 参数缓冲路径 CI 上也跑不到（虚拟 GPU 是 Apple5）。
 - 安卓同样没有真机：高刷申请（`Surface.setFrameRate`）、关掉 Swappy 后的帧节奏、刘海安全区、180° 翻转后的重力方向、震动强度都只在代码层面和模拟器里走过。
