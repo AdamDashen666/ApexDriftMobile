@@ -1036,6 +1036,45 @@ func _sim_tests() -> void:
 	var rot := _pabs
 	await _run(3.0, 0, 0, 0, false)
 	_ck(rot > 330.0 and spins_seen > sp0 and _flat(), "拟真 90km/h 按住手刹满舵 2.5 秒：车头累计转过 %.0f°，记 360 %d 次" % [rot, spins_seen - sp0])
+	# 空中惯性（Windows v2.11）：离地后左右转动保留，俯仰 / 侧倾被压住
+	car.teleport(sim_p0 + Vector3(0, 3.2, 0), 0.0, Vector3(25, 0, 0))
+	await ticks(2)
+	car.angular_velocity = Vector3(deg_to_rad(40.0), deg_to_rad(-70.0), deg_to_rad(40.0))
+	await ticks(1)
+	var aw := car.angular_velocity
+	var a_yaw0 := absf(aw.dot(car.global_transform.basis.y))
+	var a_pr0 := (aw - car.global_transform.basis.y * aw.dot(car.global_transform.basis.y)).length()
+	await ticks(48)
+	var air_ok := car.grounded < 2
+	aw = car.angular_velocity
+	var a_yaw := absf(aw.dot(car.global_transform.basis.y))
+	var a_pr := (aw - car.global_transform.basis.y * aw.dot(car.global_transform.basis.y)).length()
+	await hold(2.5, 0, 0.5, 0, false)
+	_ck(air_ok and a_yaw > 0.85 * a_yaw0 and a_pr < 0.45 * a_pr0 and car.global_transform.basis.y.y > 0.9, "空中 0.4 秒：偏航 %.0f→%.0f°/s（保留） 俯仰侧倾 %.0f→%.0f°/s（压住），落地竖直 %.2f" % [rad_to_deg(a_yaw0), rad_to_deg(a_yaw), rad_to_deg(a_pr0), rad_to_deg(a_pr), car.global_transform.basis.y.y])
+	# 拟真自由滑动带着角度起跳：空中不结束滑动、车头照原来的转速转，落地接着滑
+	await _sim_at(100.0)
+	tf = 0.0
+	while absf(car.beta) < 45.0 and tf < 2.0:
+		await _run(1.0 / 120.0, 0.5, 0, 1, true)
+		tf += 1.0 / 120.0
+	var yr0 := absf(rad_to_deg(car.angular_velocity.y))
+	car.linear_velocity += Vector3(0, 6.0, 0)
+	var fly := 0.0
+	var free_air := true
+	var yr_air := 0.0
+	for i in 480:
+		await _run(1.0 / 120.0, 0.5, 0, 1, true)
+		if car.grounded < 2:
+			fly += 1.0 / 120.0
+			free_air = free_air and car.sim_free
+			yr_air = absf(rad_to_deg(car.angular_velocity.y))
+		elif fly > 0.3:
+			break
+	var free_land := car.sim_free
+	await ticks(30)
+	var free_after := car.sim_free
+	await _run(3.0, 0, 0.6, 0, false)
+	_ck(fly > 0.8 and free_air and free_land and free_after and yr_air > 0.6 * yr0 and car.global_transform.basis.y.y > 0.9, "拟真 手刹甩到 45° 起跳：腾空 %.2fs 滑动一直没断=%s 落地 0.25 秒后仍在滑=%s，横摆 起跳 %.0f°/s 空中 %.0f°/s，最后竖直 %.2f" % [fly, free_air and free_land, free_after, yr0, yr_air, car.global_transform.basis.y.y])
 	# 倒车：停住按住刹车挂倒挡，再按油门前进
 	await _sim_at(0.0)
 	await _run(2.0, 0, 1, 0, false)
@@ -1207,6 +1246,41 @@ func _autotest() -> void:
 			top = maxf(top, car.global_position.y)
 			minup = minf(minup, car.global_transform.basis.y.y)
 		_ck(minup > 0.35 and car.global_transform.basis.y.y > 0.8 and car.global_position.y > -0.6, "坡道 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 结束竖直 %.2f 车速 %.0f" % [r[0], air, top, minup, car.global_transform.basis.y.y, car.kmh])
+	# 游乐场扩建（Windows v2.11 -ApexBenchRamps 新增的 8 项，起点、方向、车速、时长照抄）
+	# 种类：j 跳（全程不许歪过竖直 0.35）、s 陡面（半管 / 碗池，只看最后没翻）、l 翻滚环（要转过顶）、w 墙骑弯（绕圆心 (260,960) 半径 70m 开）
+	for r in [["翻滚环", -18.5, 1127.0, 9.8, 120.0, 7.0, "l"], ["巨跳12", 560.0, -1250.0, 0.0, 160.0, 16.0, "j"], ["巨跳34", 560.0, -890.0, 0.0, 200.0, 18.0, "j"], ["高台42", 520.0, 1300.0, 0.0, 180.0, 16.0, "j"], ["长半管", -450.0, 1290.0, 0.0, 100.0, 6.0, "s"], ["墙骑弯", 308.0, 901.0, 63.0, 110.0, 8.0, "w"], ["大碗池", 1200.0, 760.0, 90.0, 90.0, 13.0, "s"], ["越野环", -400.0, -650.0, 83.0, 90.0, 8.0, "j"]]:
+		var yaw := deg_to_rad(r[3])
+		var tgt := float(r[4])
+		car.teleport(Vector3(r[1], 0.45, r[2]), yaw, Vector3(cos(yaw), 0, sin(yaw)) * tgt / 3.6 * 0.85)
+		var air := 0.0
+		var top := -1e9
+		var minup := 1.0
+		var t := 0.0
+		for i in int(float(r[5]) * 120.0):
+			t += 1.0 / 120.0
+			car.in_throttle = 1.0 if car.kmh < tgt else 0.25
+			if r[6] == "w" and t > 1.2:
+				var d := Vector2(car.global_position.x - 260.0, car.global_position.z - 960.0)
+				var tn := Vector2(-d.y, d.x).normalized()
+				var want := atan2(tn.y, tn.x) + deg_to_rad(clampf((d.length() - 70.0) * 4.0, -25.0, 25.0))
+				car.in_steer = clampf(rad_to_deg(wrapf(want - car.heading(), -PI, PI)) / 12.0 + 0.25, -1.0, 1.0)
+			elif car.global_transform.basis.y.y > 0.7:
+				car.in_steer = clampf(wrapf(yaw - car.heading(), -PI, PI) * 3.0, -0.5, 0.5)
+			else:
+				car.in_steer = 0.0    # 在环里 / 陡面上不按水平航向打方向
+			await get_tree().physics_frame
+			if t > 0.4:
+				if car.grounded < 2:
+					air += 1.0 / 120.0
+				minup = minf(minup, car.global_transform.basis.y.y)
+			top = maxf(top, car.global_position.y)
+		var upn := car.global_transform.basis.y.y
+		var ok: bool = car.global_position.is_finite() and upn > 0.8 and car.global_position.y > -0.6
+		if r[6] == "j":
+			ok = ok and minup > 0.35
+		elif r[6] == "l":
+			ok = ok and minup < -0.5
+		_ck(ok, "游乐场 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 结束竖直 %.2f 车速 %.0f 位置 (%.0f, %.0f)" % [r[0], air, top, minup, upn, car.kmh, car.global_position.x, car.global_position.z])
 	# 撞道具（先把车停到起点，别让它带着油门撞进新布局里的道具）
 	place_at_start()
 	await hold(1.0, 0, 1, 0, false)

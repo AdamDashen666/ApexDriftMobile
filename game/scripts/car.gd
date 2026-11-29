@@ -412,11 +412,15 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		air_t += dt
 		skid = 0.0
 		if sim_free:
+			# Windows v2.11：离地不结束自由滑动（以前 0.35 秒就结束，落地被抓地态一把扶正），带着角度起跳、落地接着滑；
+			# 空中只记角度和转速、不加力矩，飞太久（翻车、掉下去）才放弃
 			sim_air += dt
-			if sim_air > 0.35:
-				sim_free = false
-		# 空中：角速度收敛，机头慢慢跟上速度方向，落地不容易翻
-		w *= exp(-3.6 * dt)
+			if not _sim_track(-beta if speed > 2.0 else 0.0):
+				sim_rate = clampf(rad_to_deg(-w.dot(up)) - path_rate, -345.0, 345.0)   # 落地时从空中的实际转速接着算
+		# 空中（Windows v2.11）：只压俯仰 / 侧倾，绕车身竖轴的转动保留惯性（带着甩尾、转圈起跳，空中照样转）；
+		# 机头慢慢扶正，落地不容易翻。以前三个方向一起衰减，空中的转动 0.3 秒就没了，像在空中停住
+		var wy := up * w.dot(up)
+		w = wy + (w - wy) * exp(-3.6 * dt)
 		var err := up.cross(Vector3.UP)
 		w += err * minf(5.0 * dt, 1.0)
 		st.angular_velocity = w
@@ -630,20 +634,9 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 		sim_psi = psi
 		sim_air = 0.0
 	sim_air = 0.0
-	var pp := sim_psi
-	sim_spin += wrapf(psi - pp, -180.0, 180.0)
-	sim_psi = psi
-	var ap := absf(psi)
-	var caught := not in_hand and ap < 60.0 and (pp * psi < 0.0 or (ap < 5.0 and absf(sim_rate) < 30.0))
-	if absf(sim_spin) > 325.0 and ap < 45.0:
-		sim_spin -= signf(sim_spin) * 360.0
-		spin_done.emit()
-	if caught or kmh < 12.0:
-		sim_free = false
-		sim_rate = 0.0
-		if caught:
-			assist_t = maxf(assist_t, 0.30)
+	if _sim_track(psi):
 		return false
+	var ap := absf(psi)
 	var sp := clampf(speed / 13.0, 0.25, 1.0)
 	var kk := 515.0 * sp
 	var into := steer * psi >= 0.0
@@ -678,6 +671,24 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	skid = clampf((ap - 6.0) / 22.0, 0.0, 1.0)
 	st.apply_central_force(-gup * minf(0.0009 * speed * speed, 5.0) * MASS)
 	return true
+
+# 自由滑动的角度记账（地面和空中共用）：累计车头转过的角度、记 360；收住、太慢或飞太久就结束，返回 true
+func _sim_track(psi: float) -> bool:
+	var pp := sim_psi
+	sim_spin += wrapf(psi - pp, -180.0, 180.0)
+	sim_psi = psi
+	var ap := absf(psi)
+	var caught := not in_hand and ap < 60.0 and (pp * psi < 0.0 or (ap < 5.0 and absf(sim_rate) < 30.0))
+	if absf(sim_spin) > 325.0 and ap < 45.0:
+		sim_spin -= signf(sim_spin) * 360.0
+		spin_done.emit()
+	if caught or kmh < 12.0 or sim_air > 4.0:
+		sim_free = false
+		sim_rate = 0.0
+		if caught:
+			assist_t = maxf(assist_t, 0.30)
+		return true
+	return false
 
 func _walls(st: PhysicsDirectBodyState3D) -> void:
 	var xf := st.transform

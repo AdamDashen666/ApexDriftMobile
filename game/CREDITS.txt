@@ -4,14 +4,15 @@ APEX DRIFT 移动版 素材署名与许可
 Godot Engine，MIT 许可，© 2014-present Godot Engine contributors，© 2007-2014 Juan Linietsky, Ariel Manzur
 https://godotengine.org/license
 
-车辆（车名均为虚构；已修改：减面、拆件、重分材质、去除原有文字与标志、新增灯具和车牌）
+车辆（车名均为游戏内虚构名；已修改：减面、拆件、重分材质、去除原有文字与标志、新增灯具和车牌）
+SAETTA / FALCO / BOREAS / KESTREL 改自真实拉力车的模型，已去除全部厂标、赞助商标志与文字，与原厂无任何关联
 APEX GT：“Sportscar” by Yasutoshi Mori (@MirageYM)，CC BY 2.0，github.com/mmp/pbrt-v4-scenes
-ONYX：“Concept Car 040” by Unity Fan (unityfan777)，作者声明 CC0，Sketchfab 记录 CC BY 4.0
-EMBER：“Concept Car 039” by Unity Fan (unityfan777)，作者声明 CC0，Sketchfab 记录 CC BY 4.0
-VELA：“Car Concept” © 2023 Darmstadt Graphics Group GmbH / Eric Chadwick，CC BY 4.0，原型为 Unity Fan 的 Concept Car 004
-SELVA：“Selva Hypercar concept 2019” by maxhordin，CC BY 4.0
-IRONCLAD：“Muscle Car Concept” by ViktorKom，CC BY 4.0
-RUSTBELT：“Hot Rod Pickup” by kird3rf，CC BY 4.0
+GOBLIN：“Fictional supercar - V12 Goblin” by ollitei，CC BY 4.0，sketchfab.com/3d-models/0a20e49ad5774d778567cb5c3f345786
+AGUNTA：“hypercar Agunta” by George.Schelfaut，CC BY 4.0，sketchfab.com/3d-models/df4fec2a00c247eb9b3bd31b81f575d0
+SAETTA：改自 “Lancia Stratos HF - Rally - Alitalia Livery” by JamesSlater，CC BY 4.0，sketchfab.com/3d-models/76dfbe905346419d817fa03d1e46e547
+FALCO：改自 “FREE Lancia Delta HF Integrale evo 2” by begemot.988888（TARANTULA），CC BY 4.0，sketchfab.com/3d-models/85614131e0dc4613a948472aaa935fc7
+BOREAS：改自 “Audi Quattro S1 E2” by chwashere123，CC BY 4.0，sketchfab.com/3d-models/8d6665b23801431caa03ebbf8c8dfd13
+KESTREL：改自 “Ford Capri Group B” by Tiaan.Pretorius，CC BY 4.0，sketchfab.com/3d-models/a8821371a98a4ccbad0beee12fd4f3e9
 许可全文：creativecommons.org/licenses/by/2.0  creativecommons.org/licenses/by/4.0
 
 地形高程
