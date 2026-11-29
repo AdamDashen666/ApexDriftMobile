@@ -351,8 +351,16 @@ static func local_ipv4() -> Array:
 	for ip in IP.get_local_addresses():
 		if _private(ip) and not out.has(ip):
 			out.append(ip)
-	out.sort_custom(func(a, b): return a.begins_with("192.") and not b.begins_with("192."))
+	# 家用路由多是 192.168.x，其次 10.x；172.16–31 常是 Docker / WSL 之类的虚拟网卡，放最后
+	out.sort_custom(func(a, b): return _ip_rank(a) < _ip_rank(b))
 	return out
+
+static func _ip_rank(ip: String) -> int:
+	if ip.begins_with("192.168."):
+		return 0
+	if ip.begins_with("10."):
+		return 1
+	return 2
 
 func local_address() -> String:
 	var l := local_ipv4()

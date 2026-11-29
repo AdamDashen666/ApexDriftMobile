@@ -899,6 +899,12 @@ func hold(sec: float, th: float, br: float, steer: float, hand: bool) -> void:
 	car.in_hand = hand
 	await ticks(int(sec * 120.0))
 
+func _moved_report(tag: String) -> void:
+	for i in world.dyn_bodies.size():
+		var d := world.dyn_bodies[i].global_position.distance_to(world.dyn_home[i].origin)
+		if d > 1.0:
+			print("  [道具] %s 第 %d 个 原位 %s 现在 %s 车在 %s" % [tag, i, str(world.dyn_home[i].origin), str(world.dyn_bodies[i].global_position), str(car.global_position)])
+
 # ---- 拟真档测试工具：按住一组输入跑若干帧，记录侧滑、车头相对行进方向的累计转角、离地高度
 var _mxb := 0.0
 var _pa := 0.0
@@ -1126,7 +1132,8 @@ func _autotest() -> void:
 		# 撞墙：满舵开 6 秒，不出护墙、不翻、不 NaN
 		await hold(6.0, 1, 0, 1, false)
 		world.track.query(car.global_position, -1)
-		_ck(car.global_position.is_finite() and (free_map() or absf(world.track.q_lat) < 9.2) and car.global_transform.basis.y.y > 0.5, "乱开：横偏 %.1f 竖直 %.2f 车速 %.0f" % [world.track.q_lat, car.global_transform.basis.y.y, car.kmh])
+		# 游乐场满舵乱开会开上倾角椭圆（坡面最陡约 60°），只要求没翻
+		_ck(car.global_position.is_finite() and (free_map() or absf(world.track.q_lat) < 9.2) and car.global_transform.basis.y.y > (0.2 if free_map() else 0.5), "乱开：横偏 %.1f 竖直 %.2f 车速 %.0f" % [world.track.q_lat, car.global_transform.basis.y.y, car.kmh])
 	# ---- 操控（训练场平地）
 	for asst in 3:
 		for ci in [0, 2, 6]:
@@ -1200,23 +1207,30 @@ func _autotest() -> void:
 			top = maxf(top, car.global_position.y)
 			minup = minf(minup, car.global_transform.basis.y.y)
 		_ck(minup > 0.35 and car.global_transform.basis.y.y > 0.8 and car.global_position.y > -0.6, "坡道 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 结束竖直 %.2f 车速 %.0f" % [r[0], air, top, minup, car.global_transform.basis.y.y, car.kmh])
-	# 撞道具
+	# 撞道具（先把车停到起点，别让它带着油门撞进新布局里的道具）
+	place_at_start()
+	await hold(1.0, 0, 1, 0, false)
 	world.reset_props()
 	await ticks(60)
 	var still := world.moved_props()
+	_moved_report("静置")
 	car.teleport(Vector3(60, 0.1, -10), 0.0, Vector3(38, 0, 0))
 	await hold(3.0, 1, 0, 0, false)
 	var mv := world.moved_props()
 	_ck(still == 0 and mv >= 6 and car.global_transform.basis.y.y > 0.8, "撞箱墙：静置移动 %d，撞动 %d，车速 %.0f 竖直 %.2f" % [still, mv, car.kmh, car.global_transform.basis.y.y])
 	# 车还压在箱堆里，走真实的“连按两次复位”
 	car.teleport(Vector3(125, 0.1, -10), 0.0)
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
 	await ticks(30)
 	st = St.PLAY
 	_on_action("reset")
 	await ticks(4)
 	_on_action("reset")
 	await ticks(60)
+	_moved_report("复位后")
 	_ck(world.moved_props() == 0, "连按两次复位：道具复原 %d" % world.moved_props())
+	car.in_brake = 0.0
 	_ck(car.global_position.distance_to(Vector3(125, 0.1, -10)) > 20.0, "连按两次复位：回到起点 %s" % str(car.global_position))
 	# 动态分辨率与兜底档
 	perf.fixed_scale = 0.0

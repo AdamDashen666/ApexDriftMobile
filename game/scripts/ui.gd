@@ -833,6 +833,10 @@ static func _plat_name(p: String) -> String:
 			return "iPhone"
 		"android":
 			return "安卓"
+		"linux":
+			return "Linux"
+		"py":
+			return "测试程序"
 	return p
 
 static func _car_name(id: String) -> String:
@@ -947,7 +951,7 @@ func _draw_lan_players(r: Rect2, results: bool) -> void:
 		if results:
 			var fin := int(p.get("finish_ms", -1))
 			var txt := _ms(fin) if fin >= 0 else ("未完成" if net.phase() == "results" else "比赛中")
-			_txt(f_num, txt, Vector2(q.end.x - 150, q.position.y + 29), 24, PAPER if fin >= 0 else Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+			_txt(f_num if fin >= 0 else f_zh, txt, Vector2(q.end.x - 150, q.position.y + 29), 24 if fin >= 0 else 19, PAPER if fin >= 0 else Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
 			_txt(f_body, "最快圈 %s" % _ms(int(p.get("best_ms", -1))), Vector2(q.end.x - 12, q.position.y + 17), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_RIGHT)
 			_txt(f_body, "漂移 %d" % int(p.get("drift", 0)), Vector2(q.end.x - 12, q.position.y + 33), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_RIGHT)
 		else:
