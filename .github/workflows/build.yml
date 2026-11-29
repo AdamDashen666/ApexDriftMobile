@@ -72,13 +72,16 @@ jobs:
       - name: LAN multiplayer tests
         run: |
           set +e
+          bad=0
           for role in host join; do
             timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" > "$OUT/lan_$role.log" 2>&1
             code=$?
-            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|LANTEST|\[LAN\]|提示|SCRIPT ERROR|ERROR|\"ev\"" | tail -90
-            if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; exit 1; fi
-            grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; exit 1; }
+            echo "==== $role（退出码 $code）"
+            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|提示|SCRIPT ERROR|ERROR|\"ev\"" | tail -150
+            if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; bad=1; fi
+            grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; bad=1; }
           done
+          exit $bad
 
       # 不带任何测试参数，走真正的启动流程（读写存档、载图、进菜单），连开两次：第二次会读到第一次的存档
       - name: Normal startup

@@ -1421,8 +1421,33 @@ func _lan_wait_sec(sec: float) -> void:
 	while Net.now() - t0 < sec:
 		await get_tree().process_frame
 
+var _lp_f := 0
+var _lp_p := 0
+var _lp_t := 0.0
+var _lp_t0 := 0.0
+var _lp_worst := 0.0
+var _lp_last := 0.0
+
+func _lan_probe_frame() -> void:
+	_lp_f += 1
+	var t := Net.now()
+	if _lp_last > 0.0:
+		_lp_worst = maxf(_lp_worst, t - _lp_last)
+	_lp_last = t
+	if t - _lp_t >= 1.0:
+		print("  [帧] %5.1fs 画面 %d 帧 物理 %d 步 最长一帧 %.0fms 处理 %.1fms 物理 %.1fms 阶段 %s 傀儡 %d" % [t - _lp_t0, _lp_f, _lp_p, _lp_worst * 1000.0,
+			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, net.phase(), puppets.size()])
+		_lp_f = 0
+		_lp_p = 0
+		_lp_worst = 0.0
+		_lp_t = t
+
 func _lantest(role: String, args: PackedStringArray) -> void:
 	external = true
+	_lp_t0 = Net.now()
+	_lp_t = _lp_t0
+	get_tree().process_frame.connect(_lan_probe_frame)
+	get_tree().physics_frame.connect(func(): _lp_p += 1)
 	Save.sound = false
 	sfx.enabled = false
 	var peer := _lan_arg(args, "--peer")
@@ -1546,6 +1571,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	ok = await _lan_until(func(): return net.phase() == "countdown", 40.0, "两边加载完 → 倒计时")
 	if not ok:
 		return
+	var t_cd0 := Net.now()
 	await ticks(2)
 	_ck(ui.screen == "play" and st == St.COUNT and count > 1.0, "倒计时：screen=%s st=%d count=%.1f" % [ui.screen, st, count])
 	ok = await _lan_until(func(): return puppets.has(1) and puppets[1].visible, 3.0, "看到 Python 的车")
@@ -1561,13 +1587,16 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	if not ok:
 		return
 	car.in_throttle = 0.45
+	var t_cd := t_cd0
 	await _lan_wait_sec(1.0)
 	var p1 := pz.global_position
+	var t1 := Net.now()
 	await _lan_wait_sec(1.0)
-	var moved := pz.global_position.distance_to(p1)
+	var el := Net.now() - t1
+	var spd := 120.0 * asin(clampf(pz.global_position.distance_to(p1) / 120.0, 0.0, 1.0)) / el
 	var cg := Net.to_g(c)
 	var rad := Vector2(pz.global_position.x - cg.x, pz.global_position.z - cg.z).length()
-	_ck(moved > 22.0 and moved < 38.0, "Python 的车在跑：1 秒 %.1f m（应约 30）" % moved)
+	_ck(spd > 26.0 and spd < 34.0, "Python 的车在跑：%.1f m/s（应约 30，量了 %.2f 秒）" % [spd, el])
 	_ck(absf(rad - 60.0) < 2.5, "Python 的车在 60 m 的圆上：半径 %.1f m（坐标换算对）" % rad)
 	var me: Dictionary = net._player(0)
 	_ck(int(me.get("rank", 0)) > 0, "有名次：%d" % int(me.get("rank", 0)))
@@ -1603,6 +1632,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 		return
 	_ck(puppets.is_empty() and st == St.MENU, "回房间后清掉别人的车")
 	ok = await _lan_until(func(): return net.room["players"].size() == 1, 12.0, "Python 结算后离开")
+	var span := Net.now() - t_cd
 	if shots != "":
 		await _cap(shots, "lan_room_after", 4)
 	_on_action("lan_leave")
@@ -1612,7 +1642,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	var q: Dictionary = ev.get("quit", {})
 	var rc: Dictionary = q.get("remote_cars", {})
 	_ck(ev.has("joined") and ev.has("results") and ev.has("finish"), "Python 那边走完流程：%s" % str(ev.keys()))
-	_ck(int(rc.get("0", 0)) > 60, "Python 收到本机的车：%d 条" % int(rc.get("0", 0)))
+	_ck(int(rc.get("0", 0)) / span > 15.0, "Python 收到本机的车：%d 条 / %.1f 秒（每秒 %.1f，房主每秒发 30）" % [int(rc.get("0", 0)), span, int(rc.get("0", 0)) / span])
 	_on_action("lan_back")
 	_ck(ui.screen == "menu" and not net.browsing, "返回主菜单并停止找房间")
 
@@ -1651,12 +1681,15 @@ func _lantest_join(peer: String, plog: String) -> void:
 		return
 	var pz: Puppet = puppets[0]
 	car.in_throttle = 0.4
+	var t_free := Net.now()
 	await _lan_wait_sec(1.0)
 	var p1 := pz.global_position
+	var t1 := Net.now()
 	await _lan_wait_sec(1.0)
-	var moved := pz.global_position.distance_to(p1)
+	var el := Net.now() - t1
+	var spd := 120.0 * asin(clampf(pz.global_position.distance_to(p1) / 120.0, 0.0, 1.0)) / el
 	var rad := Vector2(pz.global_position.x, pz.global_position.z).length()
-	_ck(moved > 22.0 and moved < 38.0 and absf(rad - 60.0) < 2.5, "房主的车在跑：1 秒 %.1f m，半径 %.1f m" % [moved, rad])
+	_ck(spd > 26.0 and spd < 34.0 and absf(rad - 60.0) < 2.5, "房主的车在跑：%.1f m/s（量了 %.2f 秒），半径 %.1f m" % [spd, el, rad])
 	_ck(pz.name_tag == "PyHost", "名牌 %s" % pz.name_tag)
 	_on_action("reset")
 	_ck(Net.now() < ghost_until, "复位后 3 秒幽灵")
@@ -1672,7 +1705,7 @@ func _lantest_join(peer: String, plog: String) -> void:
 	var q: Dictionary = ev.get("quit", {})
 	var rc: Dictionary = q.get("remote_cars", {})
 	_ck(ev.has("join") and ev.has("loaded"), "Python 房主那边看到加入和加载：%s" % str(ev.keys()))
-	_ck(int(rc.get("1", 0)) > 60, "Python 房主收到本机的车：%d 条" % int(rc.get("1", 0)))
+	_ck(int(rc.get("1", 0)) > 60, "Python 房主收到本机的车：%d 条（自由驾驶开始后 %.0f 秒）" % [int(rc.get("1", 0)), Net.now() - t_free])
 
 # ------------------------------------------------------------------ 截图（CI，软件 Vulkan）
 func _cap(dir: String, name: String, frames := 6) -> void:
