@@ -130,7 +130,8 @@ func _process(dt: float) -> void:
 	mm.visible = screen == "play"
 	# 触控每帧读，画面 60Hz 重画就够
 	redraw_acc += dt
-	if redraw_acc >= 0.0155:
+	# 暂停时 time_scale = 0、dt 一直是 0：不能靠累加时间，每帧都重画，否则暂停里换页画面不更新
+	if redraw_acc >= 0.0155 or Engine.time_scale == 0.0:
 		redraw_acc = 0.0
 		queue_redraw()
 
