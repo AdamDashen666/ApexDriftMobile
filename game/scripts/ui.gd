@@ -566,7 +566,7 @@ func _draw_menu() -> void:
 	for k in 3:
 		_skew(Rect2(x + k * 11, 20, 6, 32), Color(accent, 1.0 - 0.3 * k), 0.34)
 	_txt(f_num, "APEX DRIFT", Vector2(x + 48, 50), 40, PAPER)
-	_txt(f_zh, "移动特供版", Vector2(x + 238, 47), 18, Color(PAPER, 0.7))
+	_txt(f_zh, "Mac 轻量版" if Desk.active else "移动特供版", Vector2(x + 238, 47), 18, Color(PAPER, 0.7))
 	# 地图标题
 	_txt(f_zh, m["name"], Vector2(x, 128), 58, PAPER)
 	_txt(f_num2, m["en"], Vector2(x + 4, 156), 22, accent)

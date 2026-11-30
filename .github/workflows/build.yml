@@ -540,17 +540,15 @@ jobs:
           grep -E "\[APEX\]|ERROR|SHADER|SCRIPT" "$OUT/logs/shots.log" | head -50 || true
           run 200 "$OUT/logs/bench.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1920x1200 -- --bench
           grep -E "\[BENCH\]|\[APEX\]|ERROR" "$OUT/logs/bench.log" | head -30 || true
-          # 不带任何参数正常启动（走全屏和存档读写），40 秒后还活着
-          "$EXE" > "$OUT/logs/startup.log" 2>&1 & p=$!; sleep 40
-          kill -0 $p 2>/dev/null && alive=1 || alive=0; kill -9 $p 2>/dev/null || true
+          # 不带任何测试参数正常启动（走全屏和存档读写）。让游戏跑够帧数自己退出：强杀会丢掉缓冲里的日志
+          run 240 "$OUT/logs/startup.log" "$EXE" --quit-after 600
           head -30 "$OUT/logs/startup.log"
           cp -R "$HOME/Library/Application Support/Godot/app_userdata/APEX DRIFT/logs" "$OUT/logs/userdata-logs" 2>/dev/null || true
           mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -type f -iname "*apex*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
           grep -q "DESKTEST PASS" "$OUT/logs/desk.log" || { echo "::error::成品的桌面操作测试没通过"; exit 1; }
           grep -q "shot ui_pause" "$OUT/logs/shots.log" || { echo "::error::Metal 截图没跑完"; exit 1; }
           if grep -q -E "SCRIPT ERROR|Parse Error|Failed to compile Metal library|out of bounds|缺文件" "$OUT/logs/shots.log" "$OUT/logs/startup.log"; then echo "::error::有脚本 / 着色器错误"; exit 1; fi
-          [ "$alive" = 1 ] || { echo "::error::正常启动后退出了"; exit 1; }
-          cat "$OUT/logs/startup.log" "$OUT/logs"/userdata-logs/*.log 2>/dev/null | grep -q "进入主菜单" || echo "::warning::启动日志里没看到主菜单（可能是输出缓冲）"
+          grep -q "进入主菜单" "$OUT/logs/startup.log" || { echo "::error::正常启动没进到主菜单"; exit 1; }
 
       - name: Make dmg
         run: |
