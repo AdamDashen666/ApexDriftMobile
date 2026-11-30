@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在 Windows 上(Git Bash)用：推送当前分支 → 等待 GitHub Actions 构建结束 → 下载产物到 out/<run_id>/
-# 用法: bash scripts/ci-run.sh            （推送并跟踪本次提交触发的构建；提交信息带 [ipa] / [apk] 才出包）
-#       bash scripts/ci-run.sh --no-push  （不推送，手动触发一次 workflow_dispatch 并跟踪，iOS 和安卓都出）
+# 用法: bash scripts/ci-run.sh            （推送并跟踪本次提交触发的构建；提交信息带 [ipa] / [apk] / [mac] 才出包）
+#       bash scripts/ci-run.sh --no-push  （不推送，手动触发一次 workflow_dispatch 并跟踪，iOS、安卓和 Mac 都出）
 # Windows 上 gh 的输出行尾带 \r，判断状态前都要 tr -d '\r'
 set -uo pipefail
 

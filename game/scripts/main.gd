@@ -33,6 +33,9 @@ func _ready() -> void:
 	# 安卓返回键由 go_back() 处理，不让引擎直接退出（project.godot 里也关了）
 	get_tree().quit_on_go_back = false
 	Droid.init()
+	Desk.init(args)
+	if not testing:
+		Desk.set_fullscreen(Save.fullscreen)
 	print("[APEX] method=%s driver=%s adapter=%s refresh=%.1f max_fps=%d size=%s" % [
 		RenderingServer.get_current_rendering_method(), RenderingServer.get_current_rendering_driver_name(), RenderingServer.get_video_adapter_name(),
 		DisplayServer.screen_get_refresh_rate(), Engine.max_fps, str(DisplayServer.window_get_size())])
@@ -68,10 +71,17 @@ func _ready() -> void:
 	score.callout.connect(func(s: String, k: int): ui.show_callout(s, k))
 	score.cue.connect(func(n: String): sfx.play(n, -6.0))
 	car.set_car(Save.car, int(Save.paints[Save.car]))
-	get_tree().root.size_changed.connect(func(): ui._safe())
+	get_tree().root.size_changed.connect(func():
+		ui._safe()
+		# 桌面版窗口大小会变（进出全屏、拖窗口）：起步分辨率按当前高度重算
+		if Desk.active:
+			perf.setup(Save.quality))
 	for a in args:
 		if a == "--autotest":
 			_autotest()
+			return
+		if a == "--desktest":
+			_desktest()
 			return
 		if a == "--bench":
 			_bench()
@@ -388,10 +398,47 @@ func _notification(what: int) -> void:
 		go_back()
 
 func _unhandled_input(ev: InputEvent) -> void:
-	# 桌面上 Esc 等同安卓返回键，方便调试
+	# 桌面上 Esc 等同安卓返回键
 	var k := ev as InputEventKey
 	if k != null and k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
 		go_back()
+		return
+	if not Desk.active or ui == null:
+		return
+	# 桌面版快捷键（驾驶键在 Ui._read_controls）
+	if k != null and k.pressed and not k.echo:
+		var code := k.physical_keycode if k.physical_keycode != 0 else k.keycode
+		match code:
+			KEY_R:
+				if ui.screen == "play":
+					_on_action("reset")
+			KEY_C:
+				if ui.screen == "play":
+					_on_action("cam")
+			KEY_P:
+				if ui.screen == "play" or ui.screen == "pause":
+					go_back()
+			KEY_F, KEY_F11:
+				_on_action("set_full:%d" % int(not Save.fullscreen))
+			KEY_ENTER, KEY_KP_ENTER:
+				match ui.screen:
+					"menu": _on_action("start")
+					"pause": _on_action("resume")
+					"result": _on_action("restart")
+	var j := ev as InputEventJoypadButton
+	if j != null and j.pressed:
+		match j.button_index:
+			JOY_BUTTON_START:
+				if ui.screen == "play" or ui.screen == "pause":
+					go_back()
+				elif ui.screen == "menu":
+					_on_action("start")
+			JOY_BUTTON_Y:
+				if ui.screen == "play":
+					_on_action("reset")
+			JOY_BUTTON_X:
+				if ui.screen == "play":
+					_on_action("cam")
 
 # 安卓返回键（含手势返回）：游戏中打开暂停菜单，各级菜单返回上一级；主菜单上只提示，2 秒内再按一次才退出
 func go_back() -> void:
@@ -490,6 +537,10 @@ func _on_action(id: String) -> void:
 			Save.store()
 		"set_steer":
 			Save.steer_mode = v
+			Save.store()
+		"set_full":
+			Save.fullscreen = v == 1
+			Desk.set_fullscreen(Save.fullscreen)
 			Save.store()
 		"set_gas":
 			Save.auto_throttle = v == 1
@@ -1469,6 +1520,95 @@ func _autotest() -> void:
 	await ticks(2)
 	_ck(st == St.MENU and ui.toast != "" and not get_tree().quit_on_go_back, "返回键：主菜单只提示不退出")
 	print("AUTOTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
+	get_tree().quit(0 if fails == 0 else 1)
+
+# ------------------------------------------------------------------ 桌面版操作测试（CI）：--desktest
+func _key(code: Key, down: bool) -> void:
+	var e := InputEventKey.new()
+	e.physical_keycode = code
+	e.keycode = code
+	e.pressed = down
+	Input.parse_input_event(e)
+	Input.flush_buffered_events()
+
+func _press(code: Key) -> void:
+	_key(code, true)
+	await get_tree().process_frame
+	_key(code, false)
+	await get_tree().process_frame
+
+func _desktest() -> void:
+	external = false
+	Save.sound = false
+	sfx.enabled = false
+	load_map(0)
+	goto_menu()
+	await ticks(30)
+	_ck(Desk.active, "桌面模式已打开")
+	await _press(KEY_ENTER)
+	await ticks(120 * 4)
+	_ck(st == St.PLAY and not car.locked, "回车开始")
+	_key(KEY_W, true)
+	await ticks(240)
+	_ck(ui.thr_out > 0.9 and car.in_throttle > 0.9 and car.kmh > 40.0, "W 油门：车速 %.0f" % car.kmh)
+	_key(KEY_A, true)
+	await ticks(20)
+	_ck(ui.steer_out < -0.9 and car.in_steer < -0.9, "A 左转 %.1f" % ui.steer_out)
+	_key(KEY_A, false)
+	_key(KEY_RIGHT, true)
+	_key(KEY_SPACE, true)
+	await ticks(20)
+	_ck(ui.steer_out > 0.9 and car.in_hand, "→ 右转 + 空格手刹")
+	_key(KEY_RIGHT, false)
+	_key(KEY_SPACE, false)
+	_key(KEY_W, false)
+	await ticks(10)
+	_ck(ui.thr_out < 0.1 and absf(ui.steer_out) < 0.05 and not car.in_hand, "松键归零")
+	# 鼠标在游戏画面里按住拖动不能变成触屏方向盘 / 踏板
+	for p in [Vector2(200, 400), ui._rects()["gas"][0]]:
+		var t := InputEventScreenTouch.new()
+		t.index = 0
+		t.pressed = true
+		t.position = p
+		ui._input(t)
+		var d := InputEventScreenDrag.new()
+		d.index = 0
+		d.position = p + Vector2(90, 0)
+		ui._input(d)
+		await ticks(20)
+		_ck(ui.thr_out < 0.1 and absf(ui.steer_out) < 0.05, "游戏中鼠标拖动不驾驶（%.0f, %.0f）" % [p.x, p.y])
+		t.pressed = false
+		ui._input(t)
+	var m0: int = cam.mode
+	await _press(KEY_C)
+	_ck(cam.mode == (m0 + 1) % 3, "C 换视角")
+	await _press(KEY_R)
+	await ticks(30)
+	_ck(car.speed < 3.0, "R 复位：车速 %.1f" % car.speed)
+	await _press(KEY_ESCAPE)
+	_ck(st == St.PAUSE, "Esc 暂停")
+	await _press(KEY_ENTER)
+	await ticks(10)
+	_ck(st == St.PLAY, "回车继续")
+	await _press(KEY_P)
+	_ck(st == St.PAUSE, "P 暂停")
+	await _tap("settings")
+	await get_tree().process_frame
+	var f0: bool = Save.fullscreen
+	await _press(KEY_F)
+	_ck(Save.fullscreen != f0, "F 切换全屏设置")
+	await _tap("set_full:1")
+	_ck(Save.fullscreen, "设置页点全屏")
+	await _tap("set_q:2")
+	_ck(Save.quality == 2, "设置页点精致画质")
+	await _tap("set_q:1")
+	await _tap("back")
+	await get_tree().process_frame
+	_ck(ui.screen == "pause", "设置返回暂停")
+	await _tap("menu")
+	await ticks(5)
+	_ck(st == St.MENU, "回主菜单")
+	print("DESKTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
 	get_tree().quit(0 if fails == 0 else 1)
 
 # ------------------------------------------------------------------ 局域网联机测试（CI）：对面是 tools/net/apex_lan_peer.py

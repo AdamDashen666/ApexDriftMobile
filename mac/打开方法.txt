@@ -1,0 +1,24 @@
+APEX DRIFT（Mac 轻量版：画质和玩法与 iPhone / iPad 版相同）
+
+安装
+  把左边的 APEX DRIFT 拖到“应用程序”。
+  程序没有经过苹果公证，第一次打开会被拦下：
+  打开“系统设置 → 隐私与安全性”，往下找到 APEX DRIFT，点“仍要打开”。
+  如果提示“已损坏”，在“终端”里执行下面这一行再打开：
+      xattr -cr "/Applications/APEX DRIFT.app"
+  第一次进游戏要编译着色器，会停十几秒。
+
+操作
+  W / ↑ 油门，S / ↓ 刹车（停住后再按是倒车），A D / ← → 转向，空格 手刹
+  R 复位，C 换视角，Esc / P 暂停，回车开始 / 继续，F 全屏
+  手柄：左摇杆转向，RT 油门，LT 刹车，A / RB 手刹，Y 复位，X 换视角，Start 暂停
+  菜单用鼠标点。
+
+和 Windows 版不同的地方
+  只有自动挡；画面是手机版画质。局域网联机可以和 Windows、Mac、iPhone、安卓版同房间
+  （首次联机时系统会问“本地网络”权限，要点允许）。
+
+闪退或打不开时
+  “控制台” App → 崩溃报告，找到 APEX DRIFT 的那份；游戏日志在
+  ~/Library/Application Support/Godot/app_userdata/APEX DRIFT/logs/
+  把这两样发过来。

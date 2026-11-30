@@ -67,6 +67,16 @@ jobs:
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/test.log"; then echo "::error::脚本报错"; exit 1; fi
           grep -q "AUTOTEST PASS" "$OUT/test.log" || { echo "::error::测试没通过（退出码 $code）"; exit 1; }
 
+      # Mac 版的键盘 / 鼠标操作（--desktest 强制打开桌面模式）
+      - name: Desktop controls test
+        run: |
+          set +e
+          timeout 300 ~/godot/godot --headless --path game --fixed-fps 120 -- --desktest > "$OUT/desk.log" 2>&1
+          code=$?
+          grep -E "  ok |  FAIL|DESKTEST|SCRIPT ERROR" "$OUT/desk.log" | tail -60
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/desk.log"; then echo "::error::桌面操作测试脚本报错"; exit 1; fi
+          grep -q "DESKTEST PASS" "$OUT/desk.log" || { echo "::error::桌面操作测试没通过（退出码 $code）"; exit 1; }
+
       # 局域网联机：本机 Godot 和 tools/net/apex_lan_peer.py（协议的 Python 参考实现，Windows / Mac 版也拿它测）互联，
       # host = Godot 开竞速房、Python 加入跑完；join = Python 开游乐场自由驾驶、Godot 按地址加入
       - name: LAN multiplayer tests
@@ -452,4 +462,114 @@ jobs:
             ${{ env.OUT }}/logs
             ${{ env.OUT }}/screenshots
             ${{ env.OUT }}/emulator
+          if-no-files-found: ignore
+
+  # 提交信息里带 [mac] 或手动触发时出 Mac 版（iOS 同款画质，键盘 / 手柄操作），通用二进制 + 临时签名的 dmg
+  mac:
+    name: macOS (dmg)
+    needs: preview
+    if: contains(github.event.head_commit.message, '[mac]') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache Godot and macOS template
+        id: godot
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-macos-desktop-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot and macOS template
+        if: steps.godot.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          B=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          curl -sSLO $B/Godot_v${GODOT_VERSION}-stable_macos.universal.zip
+          curl -sSLO $B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          curl -sSLO $B/SHA512-SUMS.txt
+          for f in Godot_v${GODOT_VERSION}-stable_macos.universal.zip Godot_v${GODOT_VERSION}-stable_export_templates.tpz; do
+            [ "$(shasum -a 512 $f | cut -d' ' -f1)" = "$(grep " $f$" SHA512-SUMS.txt | cut -d' ' -f1)" ] || { echo "::error::$f 校验失败"; exit 1; }
+          done
+          unzip -q Godot_v${GODOT_VERSION}-stable_macos.universal.zip
+          unzip -q -j Godot_v${GODOT_VERSION}-stable_export_templates.tpz 'templates/macos.zip' 'templates/version.txt' -d tpl
+          rm -f *.zip *.tpz; ls -la . tpl
+
+      - name: Cache import
+        uses: actions/cache@v4
+        with:
+          path: game/.godot
+          key: import-macos-${{ env.GODOT_VERSION }}-${{ hashFiles('game/assets/**', 'game/project.godot') }}
+          restore-keys: import-macos-${{ env.GODOT_VERSION }}-
+
+      - name: Export app
+        run: |
+          sw_vers; mkdir -p "$OUT/logs" "$OUT/screenshots" build/mac
+          D="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$D"; cp ~/godot/tpl/* "$D/"
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
+          "$G" --headless --path game --export-release "macOS" "$PWD/build/mac/ApexDrift.zip" > "$OUT/logs/export.log" 2>&1 || true
+          tail -25 "$OUT/logs/export.log"
+          test -f build/mac/ApexDrift.zip || { echo "::error::没导出来"; exit 1; }
+          ditto -x -k build/mac/ApexDrift.zip build/mac/unz
+          SRC=$(find build/mac/unz -maxdepth 1 -name "*.app" | head -1)
+          mkdir -p build/mac/dmg && mv "$SRC" "build/mac/dmg/APEX DRIFT.app"
+          APP="$PWD/build/mac/dmg/APEX DRIFT.app"
+          P="$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$P" || \
+            /usr/libexec/PlistBuddy -c 'Add :NSLocalNetworkUsageDescription string 局域网联机：在同一个网络下找到和加入别人的房间' "$P"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$P"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$P")"
+          lipo -archs "$EXE"; lipo -archs "$EXE" | grep -q arm64 || { echo "::error::没有 arm64"; exit 1; }
+          plutil -convert xml1 -o "$OUT/logs/Info.plist" "$P"
+          echo "APP=$APP" >> "$GITHUB_ENV"; echo "EXE=$EXE" >> "$GITHUB_ENV"
+          du -sh "$APP"
+
+      # 直接跑导出的成品（和 dmg 里的是同一份）：桌面操作测试、Metal 截图（16:10）、跑分、正常启动
+      - name: Run the exported app
+        run: |
+          system_profiler SPDisplaysDataType | head -20
+          run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
+          run 300 "$OUT/logs/desk.log" "$EXE" --headless --fixed-fps 120 -- --desktest
+          grep -E "  ok |  FAIL|DESKTEST|SCRIPT ERROR" "$OUT/logs/desk.log" | tail -60 || true
+          run 420 "$OUT/logs/shots.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1280x800 --fixed-fps 60 -- --shots="$OUT/screenshots"
+          grep -E "\[APEX\]|ERROR|SHADER|SCRIPT" "$OUT/logs/shots.log" | head -50 || true
+          run 200 "$OUT/logs/bench.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1920x1200 -- --bench
+          grep -E "\[BENCH\]|\[APEX\]|ERROR" "$OUT/logs/bench.log" | head -30 || true
+          # 不带任何参数正常启动（走全屏和存档读写），40 秒后还活着
+          "$EXE" > "$OUT/logs/startup.log" 2>&1 & p=$!; sleep 40
+          kill -0 $p 2>/dev/null && alive=1 || alive=0; kill -9 $p 2>/dev/null || true
+          head -30 "$OUT/logs/startup.log"
+          cp -R "$HOME/Library/Application Support/Godot/app_userdata/APEX DRIFT/logs" "$OUT/logs/userdata-logs" 2>/dev/null || true
+          mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -type f -iname "*apex*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
+          grep -q "DESKTEST PASS" "$OUT/logs/desk.log" || { echo "::error::成品的桌面操作测试没通过"; exit 1; }
+          grep -q "shot ui_pause" "$OUT/logs/shots.log" || { echo "::error::Metal 截图没跑完"; exit 1; }
+          if grep -q -E "SCRIPT ERROR|Parse Error|Failed to compile Metal library|out of bounds|缺文件" "$OUT/logs/shots.log" "$OUT/logs/startup.log"; then echo "::error::有脚本 / 着色器错误"; exit 1; fi
+          [ "$alive" = 1 ] || { echo "::error::正常启动后退出了"; exit 1; }
+          cat "$OUT/logs/startup.log" "$OUT/logs"/userdata-logs/*.log 2>/dev/null | grep -q "进入主菜单" || echo "::warning::启动日志里没看到主菜单（可能是输出缓冲）"
+
+      - name: Make dmg
+        run: |
+          ln -s /Applications build/mac/dmg/Applications
+          cp "mac/打开方法.txt" build/mac/dmg/
+          hdiutil create -volname "APEX DRIFT" -srcfolder build/mac/dmg -format UDZO -ov "$OUT/ApexDrift-mac-lite.dmg"
+          hdiutil verify "$OUT/ApexDrift-mac-lite.dmg"
+          ls -la "$OUT"/*.dmg
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mac-app
+          path: ${{ env.OUT }}/*.dmg
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: mac-logs
+          path: |
+            ${{ env.OUT }}/logs
+            ${{ env.OUT }}/screenshots
           if-no-files-found: ignore

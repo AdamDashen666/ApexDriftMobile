@@ -66,6 +66,11 @@ func _ready() -> void:
 	_safe()
 
 func _safe() -> void:
+	if Desk.active:
+		safe_l = 20.0
+		safe_r = 20.0
+		safe_b = 10.0
+		return
 	var win := DisplayServer.window_get_size()
 	var sa := DisplayServer.get_display_safe_area()
 	if win.x <= 0 or sa.size.x <= 0 or size.x <= 0.0:
@@ -184,7 +189,8 @@ func _down(i: int, p: Vector2) -> void:
 				drag_slider = String(b[0]).substr(7)
 				_slide(p)
 			return
-	if screen != "play":
+	# 桌面版游戏中鼠标只点按钮，不当触屏方向盘 / 踏板
+	if screen != "play" or Desk.active:
 		touches[i] = {"pos": p, "start": p, "role": ""}
 		return
 	var ped := _pedal_at(p)
@@ -243,7 +249,7 @@ func _read_controls(dt: float) -> void:
 						tt["start"].x = tt["pos"].x - signf(dx) * 1.15 * 96.0 / Save.steer_sens
 					dx = clampf(dx, -1.0, 1.0)
 					st = signf(dx) * pow(maxf(0.0, absf(dx) - 0.05) / 0.95, 1.15)
-	if Save.steer_mode == 2:
+	if Save.steer_mode == 2 and not Desk.active:
 		var g := Input.get_gravity()
 		if g.length() < 1.0:
 			g = Input.get_accelerometer()
@@ -402,15 +408,22 @@ func _draw_hud() -> void:
 		_txt(f_num2, "FPS  %d%%" % int(p.scale * 100.0 + 0.5), Vector2(rx - 146, 55), 16, Color(PAPER, 0.85), HORIZONTAL_ALIGNMENT_RIGHT)
 	# 车速
 	_speedo(Vector2(w * 0.5, h - 74 - safe_b), car)
-	# 触控
+	# 触控（桌面版不画触屏按钮，开局给几秒按键提示）
 	if not auto_on:
-		_draw_touch()
+		if not Desk.active:
+			_draw_touch()
+		elif hint_t < 9.0:
+			var ka := clampf(9.0 - hint_t, 0.0, 1.0)
+			var kr := Rect2(safe_l, h - 52 - safe_b, 520, 34)
+			_skew(kr, Color(INK, 0.55 * ka))
+			_txt(f_zh, "WASD / 方向键驾驶 · 空格手刹 · R 复位 · C 视角 · Esc 暂停", kr.get_center() + Vector2(4, 7), 18, Color(PAPER, ka), HORIZONTAL_ALIGNMENT_CENTER)
 	else:
 		var r2 := Rect2(safe_l, h - 64 - safe_b, 372, 36)
 		_skew(r2, Color(INK, 0.6))
 		_txt(f_zh, "自动漂移中 · 碰任意驾驶键接管 · 跑完复位", r2.get_center() + Vector2(4, 8), 18, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 		draw_rect(Rect2(r2.position.x, r2.end.y + 5, 366.0 * clampf(car.auto.s / maxf(car.auto.total, 1.0), 0.0, 1.0), 3), accent)
-		_draw_touch(0.35)
+		if not Desk.active:
+			_draw_touch(0.35)
 		var rd := Rect2(rx - 330, 14, 96, 36)
 		_skew(rd, Color(accent, 0.9) if Save.director else Color(INK, 0.6))
 		_txt(f_zh, "运镜", rd.get_center() + Vector2(4, 8), 20, INK if Save.director else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
@@ -650,6 +663,10 @@ func _draw_settings() -> void:
 	var cx := x + 320
 	var cw := 480.0
 	var y := 96.0
+	if Desk.active:
+		_draw_settings_desk(x, cx, cw, y)
+		_draw_settings_foot(x)
+		return
 	_row(y, "转向方式", "滑动：左半屏按住左右拖；重力：倾斜手机", x)
 	_seg("set_steer", ["滑动", "按键", "重力"], Save.steer_mode, Rect2(cx, y, cw, 42))
 	y += 62
@@ -675,6 +692,28 @@ func _draw_settings() -> void:
 	y += 62
 	_row(y, "震动", "撞击和漂移时震动", x)
 	_seg("set_hap", ["关", "开"], int(Save.haptics), Rect2(cx, y, cw * 0.6, 42))
+	_draw_settings_foot(x)
+
+# 桌面版设置：没有触屏转向和震动，多一个全屏
+func _draw_settings_desk(x: float, cx: float, cw: float, y: float) -> void:
+	_row(y, "全屏", "F 键随时切换", x)
+	_seg("set_full", ["关", "开"], int(Save.fullscreen), Rect2(cx, y, cw * 0.6, 42))
+	y += 62
+	_row(y, "自动油门", "一直给油，只管方向、刹车和手刹", x)
+	_seg("set_gas", ["关", "开"], int(Save.auto_throttle), Rect2(cx, y, cw * 0.6, 42))
+	y += 62
+	_row(y, "画质", "均衡 = iPhone / iPad 同款；掉帧时自动降分辨率", x)
+	_seg("set_q", ["流畅", "均衡", "精致"], Save.quality, Rect2(cx, y, cw, 42))
+	y += 62
+	_row(y, "显示帧率", "右上角显示实时帧率和渲染分辨率", x)
+	_seg("set_fps", ["关", "开"], int(Save.show_fps), Rect2(cx, y, cw * 0.6, 42))
+	y += 62
+	_row(y, "声音", "发动机、轮胎和提示音", x)
+	_seg("set_snd", ["关", "开"], int(Save.sound), Rect2(cx, y, cw * 0.6, 42))
+
+func _draw_settings_foot(x: float) -> void:
+	var w := size.x
+	var h := size.y
 	var br := Rect2(x, h - 62 - safe_b, 160, 46)
 	_skew(br, accent if _b("back", br) else PAPER)
 	_txt(f_zh, "返回", br.get_center() + Vector2(4, 9), 24, INK, HORIZONTAL_ALIGNMENT_CENTER)
@@ -751,6 +790,10 @@ func _draw_help() -> void:
 		"  拉手刹甩起来以后不再帮你拉回，要自己反打收车，甩过 90 度会一直倒着滑，也能做 360。",
 		"自动漂移：每个弯都漂、带 360°，碰任意驾驶键接管，跑完一圈复位",
 		"训练场：复位键原地扶正，1 秒内连按两次回起点并复原所有道具", "支持蓝牙手柄：左摇杆转向，RT 油门，LT 刹车，A 手刹"]
+	if Desk.active:
+		lines[0] = "键盘：W / ↑ 油门，S / ↓ 刹车（停住后再按是倒车），A D / ← → 转向，空格 手刹"
+		lines[1] = "R 复位，C 换视角，Esc / P 暂停，回车开始 / 继续，F 全屏"
+		lines[8] = "手柄：左摇杆转向，RT 油门，LT 刹车，A / RB 手刹，Y 复位，X 换视角，Start 暂停"
 	for i in lines.size():
 		if not lines[i].begins_with(" "):
 			_skew(Rect2(x, 106 + i * 46, 8, 22), accent, 0.3)

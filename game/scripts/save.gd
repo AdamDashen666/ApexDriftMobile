@@ -16,6 +16,7 @@ static var show_fps := true
 static var sound := true
 static var haptics := true
 static var director := true
+static var fullscreen := true    # 只有桌面版用
 static var best: Dictionary = {}
 static var net_name := ""       # 局域网联机显示的名字（第一次进联机时自动起一个）
 static var path := "user://apex.cfg"
@@ -43,6 +44,7 @@ static func load_cfg() -> void:
 	sound = c.get_value("s", "sound", sound)
 	haptics = c.get_value("s", "haptics", haptics)
 	director = c.get_value("s", "director", director)
+	fullscreen = c.get_value("s", "fullscreen", fullscreen)
 	best = c.get_value("g", "best", best)
 	net_name = String(c.get_value("n", "name", net_name)).substr(0, 16)
 
@@ -64,6 +66,7 @@ static func store() -> void:
 	c.set_value("s", "sound", sound)
 	c.set_value("s", "haptics", haptics)
 	c.set_value("s", "director", director)
+	c.set_value("s", "fullscreen", fullscreen)
 	c.set_value("g", "best", best)
 	c.set_value("n", "name", net_name)
 	c.save(path)
