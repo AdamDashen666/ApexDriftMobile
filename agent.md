@@ -1,7 +1,7 @@
 # APEX DRIFT 移动版 交接
 
 ## 目标
-把 Windows 版 APEX DRIFT 做成移动版：目标 120fps、不锁帧。iOS 出**未签名 IPA** 给用户自己签；安卓出**已签名、可直接安装的 APK**。
+把 Windows 版 APEX DRIFT 做成移动版：目标 120fps、不锁帧。iOS 出**未签名 IPA** 给用户自己签；安卓出**已签名、可直接安装的 APK**；Mac 出 dmg（2026-11-30 起：UE 版在用户的 Mac 上带不动，用户要直接用 iOS 的画质，所以 Mac 版就是这个工程）。
 
 ## 结构（非显而易见的部分）
 - Godot 工程在 `game/`；全部逻辑是 GDScript（`game/scripts/`），界面自绘（`ui.gd`），材质全在 `mats.gd`。
@@ -20,13 +20,18 @@
 - 局域网联机（2026-11-29，和 Windows / Mac 版同房间，最多 8 人）：协议见 `tools/net/LAN_PROTOCOL.md`（UE 工程 `Tools/net/` 的副本，三端共用，改协议要三处一起改：UE `Source/ApexDrift/Net/`、这里的 `net.gd`、Python 参考实现 `tools/net/apex_lan_peer.py`）。`net.gd`（class Net，房主中转的 UDP，坐标进出都用 Godot 坐标、内部换 UE 坐标）、`puppet.gd`（别人的车：外观按 `Net.sample` 插值 / 外推，另有一个和真车一样重、只和本地车碰撞的碰撞盒按速度伺服，被撞后 0.35 秒放软，层 8）、`main.gd` 的联机段（`_lan_action`、`_tick_net`、`_net_load` / `_net_place` / `_net_begin` / `_net_finish`、`_update_puppets`）、`ui.gd` 末尾的联机界面（screen `lan` = 找房间 / 房间，`lanwait` = 等加载 / 冲线后等人 / 结算；输入框是临时 LineEdit）。联机时暂停不停世界（刹车，算幽灵），复位后 3 秒幽灵，游乐场连按两次复位回自己的发车位。iOS 要 `NSLocalNetworkUsageDescription`（export_presets 的 additional_plist_content），安卓要 INTERNET。
 - 安卓导出用 gradle 构建（只有 gradle 构建才能设最低版本），模板在 CI 里 `--install-android-build-template` 装到 `game/android/`（已 gitignore）。
 
+- Mac（桌面模式）：`desk.gd` 的 `Desk.active`（macOS 导出预设的 `apex_desktop` 特性打开，`--desktop` / `--desktest` 强制打开）。画质、玩法同 iOS，只换：不画触屏按钮、鼠标游戏中不当方向盘、键盘 / 手柄快捷键（`main.gd` `_unhandled_input`）、默认全屏、设置页换成桌面版（全屏开关，去掉转向方式和震动）、窗口大小变化时 `perf.setup` 重算起步分辨率。只有自动挡（移动版本来就没有手动挡）。安装和操作说明 `mac/打开方法.txt`（打进 dmg）。
+
 ## 验证
 - CI `preview`：`--autotest` 逻辑测试（四图静置、自动漂移一圈、三档操控、拟真档场景 `_sim_tests`（对照 UE `-ApexBenchSim` / `-ApexBenchGrip`：直线起步、S60/S120/S180、低速全油门满舵、全刹、手刹甩到 40° 自己回正、甩到 140° 倒着滑、甩起来只给油门维持角度不转圈、按住手刹 360、空中偏航保留 / 俯仰侧倾压住、手刹甩起来起跳滑动不断、倒车、滑动中复位）、坡道、游乐场扩建 8 项（照抄 UE `-ApexBenchRamps`：翻滚环、巨跳 12 / 34、高台 42、长半管、墙骑弯、大碗池、越野环）、撞道具、双击复位、存档写读、菜单每个按钮、用真实触摸点地图卡（含第 4 张训练场）再开赛、返回键各级）+ 联机测试 `--lantest=host|join --peer=tools/net/apex_lan_peer.py`（Godot 进程自己起 Python 对端：host = 本机开竞速房、Python 加入跑完，含撞车、名牌、暂停、名次、结算、回房间；join = Python 开游乐场自由驾驶房、本机按 IP 加入）+ 无参数正常启动两次 + `--shots=<目录>` 截图（另跑一遍 `--lantest=host --lanshots=<目录>` 出 `lan_*.jpg`）。
 - `[ipa]` 提交才跑 macOS：导出 Xcode 工程 → 未签名 IPA → 在 macOS 上用 Metal 跑截图、跑导出的 pck、跑分（官方模板的模拟器库只有 x86_64 且不支持 Metal 渲染，所以不用模拟器）。
+- `[mac]` 提交才跑 Mac：导出通用二进制、临时签名，直接跑导出的 app（`--desktest`、Metal 16:10 截图、跑分、正常启动要出现“进入主菜单”），出 `mac-app/ApexDrift-mac-lite.dmg`。下载后复制到 `ApexDrift_Packaged\Mac\ApexDrift-mac-v2.11-lite.dmg`。`--desktest`（真实按键事件测操作和设置页）在 Linux preview 里每次都跑。
 - `[apk]` 提交才跑安卓（ubuntu）：gradle 导出 arm64 APK → `apksigner verify`、`aapt2 dump badging`（包名、最低 API 29、只有 arm64-v8a、只有 VIBRATE + INTERNET 权限、桌面入口）、体积 < 200MB → 解出 APK 的 `assets/`，用 Linux 版 Godot `--main-pack assets/assets.sparsepck` 加软件 Vulkan 跑截图 → 另导一个 x86_64 测试包在 API 34 模拟器（SwiftShader Vulkan）里冷启动、按返回键，看游戏日志（Vulkan 初始化、进菜单、首帧画出、刷新率申请的 Java 调用、返回键只提示不退出）。**模拟器测试不稳定、未作为门槛**（`continue-on-error`，结果在 `android-logs/emulator/`）：模拟器截屏多为黑屏或旧帧，不能当画面证据；画面以 Linux 跑 APK 里的 pck 截图为准。
 - 手动触发 workflow 时 iOS 和安卓都出。Windows 上不在本机运行 Godot（权限不允许），全部在 CI 上跑；`scripts/ci-run.sh` 推送并等构建、下载产物到 `out/<run_id>/`。
 
 ## 当前状态
+- Mac 最新包：run 46397845664（2026-11-30），dmg 约 138MB，bundle id `com.adamdashen666.apexdriftlite`，CI 全绿；还没在真 Mac 上开过。
+- 暂停菜单里换页画面不更新（time_scale=0 不重画）已在 `ui.gd` 修好，但下面这个 iOS IPA / 安卓 APK 是修之前出的，要带 `[ipa] [apk]` 重出才有修复。
 - 最新包：run 46284125056（2026-11-29，提交 2ae707e = v2.11 + 局域网联机；之后的提交只改测试和文档）：iOS 未签名 IPA 约 99MB（`out/46284125056/ios-app/`），安卓 APK 约 152MB（versionCode 31，调试签名，权限 INTERNET + VIBRATE，`out/46284125056/android-apk/`）；三个任务全绿，LAN host / join 测试通过，macOS Metal 截图正常。首个 iOS 包是 run 45689037016。
 - 局域网联机 CI 数值（无界面，和 Python 参考实现互联）：房主每秒发出 29 条车辆记录（应 30），最长一帧 17ms；Python 的假车按网络位置还原 27–30 m/s、半径 60.0m（坐标换算对）；撞停着的别人车：16.4m/s 撞上被挡停、竖直速度 ≤0.33m/s（没被撞飞）。截图步骤里那一遍是软件 Vulkan、约 4 帧/秒，每秒只能发约 4 条，不作数。修过的坑：找房间的 /24 扫描太快会让整个游戏每 3 秒卡 2.7 秒（见 net.gd `_tick_browse` 注释、important.md）。
 - 已同步到 Windows v2.10：拟真档回到 v2.5 的做法 + 甩过约 93° 后倒着滑，设置页去掉“牵引力控制”，帮助页拟真说明与 Windows 同文（分两行）。v2.6 的另两个修复移动版不需要：复位 bug 是 UE Chaos `ResetVehicleState` 特有的（移动版没有 Chaos、没有手动挡），第 4 张地图卡移动版本来就能点；两者都有测试。DLSS 不适用。
