@@ -6,9 +6,11 @@
       不能导出后再改 Info.plist：Godot 导出时已经用内置临时签名（预设 codesign/codesign=1）签好整个 .app，
       改了 plist 签名就失效，而 Linux 上没有 codesign 可以重签。
   python3 scripts/mac_linux.py check "<APEX DRIFT.app>" [构建序号]
-      查导出的 .app：Info.plist 有局域网权限说明、版本号对；主程序是 arm64 + x86_64 通用二进制、
-      每一份都带代码签名（LC_CODE_SIGNATURE）、有可执行权限；有签名资源表 _CodeSignature/CodeResources。
+      查导出的 .app：Info.plist 有局域网权限说明、版本号对；主程序是 arm64 + x86_64 通用二进制、有可执行权限；
+      并且自己核对代码签名（Linux 上没有 codesign）：每一份主程序的 CodeDirectory 页哈希、Info.plist 和
+      CodeResources 的哈希（特殊槽 -1 / -3），CodeResources 里每个资源文件的 SHA-256。签名对不上，Apple 芯片的 Mac 不让运行。
 """
+import hashlib
 import os
 import plistlib
 import re
@@ -18,6 +20,7 @@ import sys
 
 CPU = {0x01000007: "x86_64", 0x0100000C: "arm64"}
 LC_CODE_SIGNATURE = 0x1D
+HASHES = {1: hashlib.sha1, 2: hashlib.sha256, 3: hashlib.sha256}   # CodeDirectory 的 hashType（3 = SHA-256 截到 20 字节）
 
 
 def preset(cfg, build, short):
@@ -46,7 +49,7 @@ def preset(cfg, build, short):
 
 
 def slices(path):
-    """[(架构名, 有没有 LC_CODE_SIGNATURE)]：通用二进制逐份看，单架构就一份"""
+    """[(架构名, 签名数据或 None, 这一份的字节)]：通用二进制逐份看，单架构就一份"""
     with open(path, "rb") as f:
         data = f.read()
     magic, = struct.unpack(">I", data[:4])
@@ -57,25 +60,96 @@ def slices(path):
         for k in range(n):
             e = data[8 + k * size:8 + (k + 1) * size]
             cpu, = struct.unpack(">i", e[:4])
-            off = struct.unpack(">I", e[8:12])[0] if size == 20 else struct.unpack(">Q", e[8:16])[0]
-            out.append((CPU.get(cpu & 0xFFFFFFFF, hex(cpu & 0xFFFFFFFF)), signed(data, off)))
+            if size == 20:
+                off, ln = struct.unpack(">II", e[8:16])
+            else:
+                off, ln = struct.unpack(">QQ", e[8:24])
+            sl = data[off:off + ln]
+            out.append((CPU.get(cpu & 0xFFFFFFFF, hex(cpu & 0xFFFFFFFF)), code_sig(sl), sl))
         return out
     cpu, = struct.unpack("<I", data[4:8])
-    return [(CPU.get(cpu, hex(cpu)), signed(data, 0))]
+    return [(CPU.get(cpu, hex(cpu)), code_sig(data), data)]
 
 
-def signed(data, off):
-    magic, = struct.unpack("<I", data[off:off + 4])
+def code_sig(sl):
+    """这一份 Mach-O 的签名数据（LC_CODE_SIGNATURE 指向的 SuperBlob），没有就 None"""
+    magic, = struct.unpack("<I", sl[:4])
     if magic not in (0xFEEDFACF, 0xFEEDFACE):
-        raise SystemExit("主程序里有一份不是 Mach-O（偏移 %d）" % off)
-    ncmds, = struct.unpack("<I", data[off + 16:off + 20])
-    p = off + (32 if magic == 0xFEEDFACF else 28)
+        raise SystemExit("主程序里有一份不是 Mach-O")
+    ncmds, = struct.unpack("<I", sl[16:20])
+    p = 32 if magic == 0xFEEDFACF else 28
     for _ in range(ncmds):
-        cmd, size = struct.unpack("<II", data[p:p + 8])
+        cmd, size = struct.unpack("<II", sl[p:p + 8])
         if cmd == LC_CODE_SIGNATURE:
-            return True
+            off, ln = struct.unpack("<II", sl[p + 8:p + 16])
+            return sl[off:off + ln]
         p += size
-    return False
+    return None
+
+
+def verify_sig(arch, sig, sl, contents):
+    """核对一份主程序的签名：每个 CodeDirectory 的代码页哈希、特殊槽 -1（Info.plist）和 -3（CodeResources）。返回问题列表"""
+    bad = []
+    magic, _, count = struct.unpack(">III", sig[:12])
+    if magic != 0xFADE0CC0:
+        return ["%s：签名不是 SuperBlob" % arch]
+    cds = []
+    for k in range(count):
+        typ, off = struct.unpack(">II", sig[12 + k * 8:20 + k * 8])
+        if typ == 0 or 0x1000 <= typ < 0x1005:
+            cds.append(sig[off:])
+    if not cds:
+        return ["%s：签名里没有 CodeDirectory" % arch]
+    files = {1: os.path.join(contents, "Info.plist"), 3: os.path.join(contents, "_CodeSignature", "CodeResources")}
+    for cd in cds:
+        cmagic, _, version, flags, hash_off, ident_off, n_special, n_code, code_limit = struct.unpack(">IIIIIIIII", cd[:36])
+        hash_size, hash_type, _, page_log = struct.unpack(">BBBB", cd[36:40])
+        if cmagic != 0xFADE0C02 or hash_type not in HASHES:
+            bad.append("%s：CodeDirectory 格式不认识（magic %x，hashType %d）" % (arch, cmagic, hash_type))
+            continue
+        h = lambda b: HASHES[hash_type](b).digest()[:hash_size]
+        page = 1 << page_log if page_log else code_limit
+        wrong = 0
+        for i in range(n_code):
+            want = cd[hash_off + i * hash_size:hash_off + (i + 1) * hash_size]
+            if h(sl[i * page:min((i + 1) * page, code_limit)]) != want:
+                wrong += 1
+        if wrong:
+            bad.append("%s：%d / %d 个代码页的哈希对不上" % (arch, wrong, n_code))
+        for slot, path in files.items():
+            if n_special < slot:
+                continue
+            want = cd[hash_off - slot * hash_size:hash_off - (slot - 1) * hash_size]
+            if want == bytes(hash_size):
+                continue                       # 全 0 = 这个槽没用
+            with open(path, "rb") as f:
+                if h(f.read()) != want:
+                    bad.append("%s：签名里记的 %s 哈希和文件对不上" % (arch, os.path.basename(path)))
+        print("  %s：CodeDirectory hashType %d、%d 个代码页、%d 个特殊槽，核对%s" % (arch, hash_type, n_code, n_special, "通过" if not bad else "有问题"))
+    return bad
+
+
+def verify_resources(contents):
+    """CodeResources 的 files2：每个文件的 SHA-256（hash2）。返回问题列表"""
+    with open(os.path.join(contents, "_CodeSignature", "CodeResources"), "rb") as f:
+        cr = plistlib.load(f)
+    bad = []
+    n = 0
+    for rel, v in cr.get("files2", {}).items():
+        want = v.get("hash2") if isinstance(v, dict) else None
+        if want is None:
+            continue
+        path = os.path.join(contents, rel)
+        if not os.path.isfile(path):
+            if not (isinstance(v, dict) and v.get("optional")):
+                bad.append("资源表里的 %s 不在包里" % rel)
+            continue
+        with open(path, "rb") as f:
+            if hashlib.sha256(f.read()).digest() != want:
+                bad.append("资源文件 %s 的哈希和资源表对不上" % rel)
+        n += 1
+    print("  资源表：核对了 %d 个文件" % n)
+    return bad
 
 
 def check(app, build=""):
@@ -87,21 +161,28 @@ def check(app, build=""):
         bad.append("Info.plist 缺 NSLocalNetworkUsageDescription（局域网联机要它）")
     if build and str(pl.get("CFBundleVersion")) != str(build):
         bad.append("CFBundleVersion 是 %s，应为 %s" % (pl.get("CFBundleVersion"), build))
-    exe = os.path.join(app, "Contents", "MacOS", pl.get("CFBundleExecutable", ""))
+    contents = os.path.join(app, "Contents")
+    has_cr = os.path.isfile(os.path.join(contents, "_CodeSignature", "CodeResources"))
+    if not has_cr:
+        bad.append("没有签名资源表 Contents/_CodeSignature/CodeResources")
+    exe = os.path.join(contents, "MacOS", pl.get("CFBundleExecutable", ""))
     if not os.path.isfile(exe):
         bad.append("没有主程序 %s" % exe)
     else:
         sl = slices(exe)
-        print("主程序：", ", ".join("%s%s" % (a, "（已签名）" if s else "（没签名）") for a, s in sl))
-        archs = [a for a, _ in sl]
+        print("主程序：", ", ".join("%s%s" % (a, "（已签名）" if s else "（没签名）") for a, s, _ in sl))
+        archs = [a for a, _, _ in sl]
         if "arm64" not in archs or "x86_64" not in archs:
             bad.append("主程序不是 arm64 + x86_64 通用二进制：%s" % archs)
-        if not all(s for _, s in sl):
-            bad.append("主程序有一份没带代码签名（Apple 芯片上不签名不能运行）")
+        for a, s, data in sl:
+            if s is None:
+                bad.append("%s 那一份没带代码签名（Apple 芯片上不签名不能运行）" % a)
+            elif has_cr:
+                bad += verify_sig(a, s, data, contents)
         if os.name != "nt" and not os.stat(exe).st_mode & stat.S_IXUSR:
             bad.append("主程序没有可执行权限")
-    if not os.path.isfile(os.path.join(app, "Contents", "_CodeSignature", "CodeResources")):
-        bad.append("没有签名资源表 Contents/_CodeSignature/CodeResources")
+    if has_cr:
+        bad += verify_resources(contents)
     for b in bad:
         print("::error::" + b)
     if bad:

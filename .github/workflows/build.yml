@@ -669,10 +669,12 @@ jobs:
           if-no-files-found: ignore
 
   # 在真 Mac 上测上面 Linux 打的 dmg：挂载、验签、桌面操作测试、Metal 截图（16:10）、跑分、正常启动。
-  # GitHub 的 macOS 构建机排不上时这个任务会被取消：continue-on-error，不影响出包
+  # 只在提交信息带 [mactest] 或手动触发时跑：GitHub 的 macOS 构建机常排不上，排不上会被取消，整轮就显示失败
+  # （continue-on-error 管不了“没分到机器”）。平时靠 mac 任务里 scripts/mac_linux.py check 离线核对签名
   mac_test:
     name: macOS test of the dmg (optional)
     needs: mac
+    if: contains(github.event.head_commit.message, '[mactest]') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 40
