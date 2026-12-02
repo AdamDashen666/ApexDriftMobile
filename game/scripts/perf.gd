@@ -23,6 +23,7 @@ var quality := 1
 var native := 120.0         # 屏幕最高刷新率
 var _lock := 0.0
 var step := 0                # 兜底档：1 关抗锯齿 2 再降分辨率 3 关阴影
+var cheap := false           # Mac：关抗锯齿之后、降分辨率之前先换便宜阴影（正交 / 2048 / 树不投影 / 不泛光），main._perf_step 交给 world
 var _stuck := 0.0
 var _hz_t := 0.0
 signal step_changed
@@ -38,23 +39,31 @@ func setup(q: int) -> void:
 	Engine.max_fps = 0
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 	var h := float(DisplayServer.window_get_size().y)
-	# 起步分辨率：按画质给目标行数
-	var rows: float = [640.0, 800.0, 1080.0][q]
+	# 起步分辨率：按画质给目标行数（Mac 版更高，见 desk.gd）
+	var rows: float = Desk.rows(q) if Desk.active else [640.0, 800.0, 1080.0][q]
+	var low_rows: float = Desk.min_rows(q) if Desk.active else [430.0, 520.0, 640.0][q]
 	hi = clampf(rows / maxf(h, 1.0), 0.40, 1.0)
-	lo = clampf([430.0, 520.0, 640.0][q] / maxf(h, 1.0), 0.30, hi)
+	lo = clampf(low_rows / maxf(h, 1.0), 0.30, hi)
 	scale = hi
 	_cap = hi
 	_cool = 2.0
 	step = 0
+	cheap = false
 	_stuck = 0.0
 	step_changed.emit()
 	apply()
 
 func apply() -> void:
 	var vp := get_viewport()
-	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = fixed_scale if fixed_scale > 0.0 else scale
-	vp.msaa_3d = Viewport.MSAA_DISABLED if step >= 1 else [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][quality]
+	var s := fixed_scale if fixed_scale > 0.0 else scale
+	var mode := Viewport.SCALING_3D_MODE_BILINEAR
+	# Mac 的 Apple 芯片：低于原生分辨率时用 MetalFX 空间超分，比双线性清楚得多（Mobile 渲染器没有 FSR，见 desk.gd）
+	if Desk.active and s < 0.98:
+		mode = Desk.upscaler() as Viewport.Scaling3DMode
+	vp.scaling_3d_mode = mode
+	vp.scaling_3d_scale = s
+	var aa: Array = [Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_4X] if Desk.active else [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X]
+	vp.msaa_3d = Viewport.MSAA_DISABLED if step >= 1 else aa[quality]
 
 func _process(dt: float) -> void:
 	if dt <= 0.0:
@@ -94,9 +103,13 @@ func _decide() -> void:
 		_stuck += 0.5
 		if _stuck >= 3.0 and step < 3:
 			_stuck = 0.0
-			step += 1
-			if step == 2:
-				lo *= 0.8
+			# Mac 的两级阴影、4096 阴影图、树投影、远景、泛光都和分辨率无关：关完抗锯齿先降它们，再降分辨率
+			if step == 1 and Desk.active and not cheap:
+				cheap = true
+			else:
+				step += 1
+				if step == 2:
+					lo *= 0.8
 			step_changed.emit()
 			apply()
 	else:

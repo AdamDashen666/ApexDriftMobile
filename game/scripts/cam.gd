@@ -17,6 +17,7 @@ var _shot := 0
 var _shake := 0.0
 var _y := 0.0
 var _base_fov := 62.0
+var _ls := 1.0               # 追车镜头距离 / 高度的倍数：随机效果“巨无霸”把车模放大时跟着拉远（max(look_scale, 1)，平滑过渡）
 
 func snap() -> void:
 	_init_done = false
@@ -56,13 +57,16 @@ func _process(dt: float) -> void:
 		if absf(d) > 1.2:
 			mixv = 0.0
 		tgt = lerp_angle(hy, vy + d * mixv, k)
+	var ls_want := maxf(car.look_scale, 1.0)
 	if not _init_done:
 		_init_done = true
 		_yaw = tgt
 		_fov = _base_fov
 		_y = pos.y
+		_ls = ls_want
 	_yaw = lerp_angle(_yaw, tgt, 1.0 - exp(-(6.5 + sp * 0.05) * dt))
 	_y = lerpf(_y, pos.y, 1.0 - exp(-14.0 * dt))
+	_ls = lerpf(_ls, ls_want, 1.0 - exp(-4.0 * dt))
 	var spd := clampf(sp / 75.0, 0.0, 1.0)
 	var back := Vector3(-cos(_yaw), 0, -sin(_yaw))
 	var dist := 5.1 + 1.0 * spd
@@ -71,10 +75,16 @@ func _process(dt: float) -> void:
 	if mode == 1:
 		dist = 7.6 + 1.2 * spd
 		height = 2.7
+	# 巨无霸（车模约 11 × 2.7 米）：镜头距离、高度、看的高度一起放大，不然会被车挡住或钻进车里；效果结束 _ls 平滑回到 1
+	dist *= _ls
+	height *= _ls
+	look_h *= _ls
 	var base := Vector3(pos.x, _y, pos.z)
 	if mode == 2 and car.auto == null:
+		# 引擎盖视角：车模缩放（巨无霸 / 迷你车）时机位跟着车模走，不钻进放大的车身里
 		var hd: Array = car.info["hood"]
-		global_transform = Transform3D(xf.basis * Basis(Vector3.UP, -PI * 0.5), xf * Vector3(float(hd[0]) - 0.9, float(hd[1]) + 0.12, 0.0))
+		var hood := Vector3(float(hd[0]) - 0.9, float(hd[1]) + 0.12, 0.0) * car.look_scale
+		global_transform = Transform3D(xf.basis * Basis(Vector3.UP, -PI * 0.5), xf * hood)
 		fov = lerpf(66.0, 82.0, spd)
 		return
 	if director and car.auto != null:

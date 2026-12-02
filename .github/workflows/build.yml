@@ -18,7 +18,9 @@ jobs:
   preview:
     name: Test and preview (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # 联机测试 7 项（局域网 3、联网房间 2、随机效果 2，时钟作弊一轮约 45 秒）加起来十几分钟；另有 --chaostest 和它的截图一遍、
+    # autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
@@ -58,14 +60,26 @@ jobs:
           grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/import.log" | head -60 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/import.log"; then echo "::error::脚本编译不过"; exit 1; fi
 
+      # --autotest：逻辑 / 物理 / 道具 / 联机单元测试；--chaostest：50 个随机效果逐个加到本机车上量（chaos.gd 的 run_test，
+      # 时长和轮盘按真实时间算，所以不加 --fixed-fps；最后一行 CHAOSTEST PASS|FAIL fails=N）。两个都跑完再判
       - name: Logic tests
         run: |
           set +e
-          timeout 420 ~/godot/godot --headless --path game --fixed-fps 120 -- --autotest > "$OUT/test.log" 2>&1
+          bad=0
+          timeout 720 ~/godot/godot --headless --path game --fixed-fps 120 -- --autotest > "$OUT/test.log" 2>&1
           code=$?
           tail -120 "$OUT/test.log"
-          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/test.log"; then echo "::error::脚本报错"; exit 1; fi
-          grep -q "AUTOTEST PASS" "$OUT/test.log" || { echo "::error::测试没通过（退出码 $code）"; exit 1; }
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/test.log"; then echo "::error::脚本报错"; bad=1; fi
+          [ $code -eq 124 ] && echo "::error::autotest 超时（720 秒，卡在上面最后一项）"
+          grep -q "AUTOTEST PASS" "$OUT/test.log" || { echo "::error::测试没通过（退出码 $code）"; bad=1; }
+          timeout 600 ~/godot/godot --headless --path game --max-fps 240 -- --chaostest > "$OUT/chaos.log" 2>&1
+          code=$?
+          echo "==== 随机效果（退出码 $code）"
+          grep -E "\[CHAOS\]|SCRIPT ERROR" "$OUT/chaos.log" | tail -80
+          [ $code -eq 124 ] && echo "::error::chaostest 超时（600 秒，卡在上面最后一项）"
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/chaos.log"; then echo "::error::随机效果测试脚本报错"; bad=1; fi
+          grep -q "CHAOSTEST PASS" "$OUT/chaos.log" || { echo "::error::随机效果测试没通过（退出码 $code）"; bad=1; }
+          exit $bad
 
       # Mac 版的键盘 / 鼠标操作（--desktest 强制打开桌面模式）
       - name: Desktop controls test
@@ -77,21 +91,51 @@ jobs:
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/desk.log"; then echo "::error::桌面操作测试脚本报错"; exit 1; fi
           grep -q "DESKTEST PASS" "$OUT/desk.log" || { echo "::error::桌面操作测试没通过（退出码 $code）"; exit 1; }
 
-      # 局域网联机：本机 Godot 和 tools/net/apex_lan_peer.py（协议的 Python 参考实现，Windows / Mac 版也拿它测）互联，
-      # host = Godot 开竞速房、Python 加入跑完；join = Python 开游乐场自由驾驶、Godot 按地址加入
+      # 局域网联机（协议 v2）：本机 Godot 和 tools/net/apex_lan_peer.py（协议的 Python 参考实现，Windows / Mac 版也拿它测）互联，
+      # host = Godot 开竞速房、Python 加入跑完（道具由房主发放和核对、违规分）；join = Python 开游乐场自由驾驶、Godot 按地址加入；
+      # cheat = Godot 开房，带 --cheat 的 Python 依次加入被房主踢掉（车速 / 时钟 / 成绩 / tamper），不发 DISCOVER 的 Python 靠房主广播找到房间、签错的包被丢掉
+      # 联网房间（经服务器中转，tools/net/relay/）：本机起 apex_relay.py（明文 ws + UDP 加速），先跑它自带的全场景自测；
+      # relay_host = Godot 建联网房间（UDP 加速）、Python 按房间号加入带道具跑完；relay_client = Python 建房、Godot 在列表里看到后输入房间号加入，比赛中断一次 WebSocket 再续上、UDP 断 3.5 秒再恢复；
+      # 两项里房主的 ROOM_STATE 都撑大（relay_host 1300 字节左右、relay_client 3 KB 多）：超过 UDP 上限 1200 字节的 DATA 走 WebSocket，对方照样收；
+      # relay_client 里只丢下行 UDP 3.5 秒：1.5 秒后发 UDP_OFF、改走 WebSocket；relay_bg = 加入后切后台 9 秒（WebSocket 断 + 主循环停）：
+      # 回来后掉线离开、续上后补发 LEAVE、马上能建新房间
+      # 随机效果（联机部分，间隔缩到 4 秒、轮盘 1 秒、按 freeze,rocket,launch,tp_fwd,swap 出）：chaos_host = Godot 当房主、Python 把效果加到自己车上，房主看到效果、反作弊不误判；
+      # chaos_client = Python 当房主，Godot 按 n 去重收到效果、生效时刻对
       - name: LAN multiplayer tests
         run: |
           set +e
           bad=0
-          for role in host join; do
-            timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" > "$OUT/lan_$role.log" 2>&1
+          python3 tools/net/relay/apex_relay.py --ws-port 4340 --udp-host 127.0.0.1 --udp-port 47850 --advertise-udp > "$OUT/relay_server.log" 2>&1 &
+          relay_pid=$!
+          python3 tools/net/relay/relay_client.py selftest > "$OUT/relay_selftest.log" 2>&1
+          code=$?
+          echo "==== 中转自测（退出码 $code）"
+          tail -30 "$OUT/relay_selftest.log"
+          [ $code -eq 0 ] || { echo "::error::中转服务器自测没通过"; bad=1; }
+          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client; do
+            timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" --relay-url=ws://127.0.0.1:4340/ws > "$OUT/lan_$role.log" 2>&1
             code=$?
             echo "==== $role（退出码 $code）"
-            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|提示|SCRIPT ERROR|ERROR|\"ev\"" | tail -150
+            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大)|\[CHAOS\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -220
             if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; bad=1; fi
             grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; bad=1; }
           done
+          kill $relay_pid 2>/dev/null
+          echo "==== 中转服务器日志"
+          tail -20 "$OUT/relay_server.log"
           exit $bad
+
+      # wss 冒烟测试：连线上中转 wss://8.148.152.154/apexdrift/ws（正常校验证书，Godot 自带的 CA），只做 HELLO → WELCOME 就断开，不建房、不开 UDP。
+      # 看 Godot 认不认这张 Let's Encrypt 的 IP 证书（短期证书可能挂在新的根证书下）；没过就要把 ISRG 根证书内置进 relay_link.gd。
+      # 依赖线上服务器和网络，所以失败只标红这一步、不拦后面的步骤
+      - name: Relay wss smoke test (production server)
+        continue-on-error: true
+        run: |
+          set +e
+          timeout 60 ~/godot/godot --headless --path game -- --relaysmoke > "$OUT/relaysmoke.log" 2>&1
+          code=$?
+          grep -E "RELAYSMOKE|SCRIPT ERROR|ERROR" "$OUT/relaysmoke.log" | tail -20
+          grep -q "RELAYSMOKE PASS" "$OUT/relaysmoke.log" || { echo "::error::连线上中转的 wss 冒烟测试没过（退出码 $code）：Godot 自带的 CA 可能不认这张证书，见 relaysmoke.log"; exit 1; }
 
       # 不带任何测试参数，走真正的启动流程（读写存档、载图、进菜单），连开两次：第二次会读到第一次的存档
       - name: Normal startup
@@ -112,6 +156,10 @@ jobs:
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/shots.log" | head -60 || true
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 -- --lantest=host --peer="$PWD/tools/net/apex_lan_peer.py" --lanshots="$OUT/shots" > "$OUT/lanshots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|  FAIL|LANTEST|\[APEX\] shot" "$OUT/lanshots.log" | head -40 || true
+          # 随机效果的画面 / 外观类各一张（chaos_<id>.jpg），只出图、不算结果
+          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+            --resolution 1334x616 -- --chaostest --chaosshots="$OUT/shots" > "$OUT/chaosshots.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|CHAOSTEST|\[CHAOS\].* FAIL" "$OUT/chaosshots.log" | head -40 || true
           ls "$OUT/shots"
 
       - uses: actions/upload-artifact@v6
@@ -173,12 +221,20 @@ jobs:
       - name: Export Xcode project
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
+          # 版本信息（联网更新按 build 比新旧，native 不同要装完整包；见 UE 工程 Tools/update/README.md）
+          N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
+          printf '{"build": %s, "content": "2.12", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
-          mkdir -p build/ios
+          mkdir -p build/ios "$OUT/update"
           "$G" --headless --path game --export-release "iOS" "$PWD/build/ios/ApexDrift.ipa" > "$OUT/logs/export.log" 2>&1 || true
           tail -30 "$OUT/logs/export.log"
           ls build/ios; du -sh build/ios
           test -d build/ios/ApexDrift.xcodeproj
+          # 联网更新用的 pck（只含游戏脚本和素材，同一个 native 的已装版本下载它就能更新）
+          "$G" --headless --path game --export-pack "iOS" "$OUT/update/apex-ios-$GITHUB_RUN_NUMBER.pck" > "$OUT/logs/export-pck.log" 2>&1 || true
+          cp game/build.json "$OUT/update/"
+          ls -la "$OUT/update"; test -s "$OUT/update/apex-ios-$GITHUB_RUN_NUMBER.pck"
 
       - name: Build device app (unsigned)
         run: |
@@ -215,6 +271,11 @@ jobs:
         with:
           name: ios-app
           path: ${{ env.OUT }}/*.ipa
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: update-ios
+          path: ${{ env.OUT }}/update/
 
       # Godot 官方 iOS 模板的模拟器库只有 x86_64，且模拟器不支持 Mobile/Metal 渲染器，所以改在 macOS 上
       # 用同一套 Mobile 渲染器 + Metal 驱动跑真画面（着色器走 Metal 编译），再关垂直同步跑一遍分。
@@ -350,12 +411,20 @@ jobs:
             export GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android
           fi
           G=~/godot/godot
-          mkdir -p build/android
+          mkdir -p build/android "$OUT/update"
+          # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
+          N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
+          printf '{"build": %s, "content": "2.12", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/logs/import.log"; then grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/logs/import.log" | head -40; exit 1; fi
           # versionCode 用构建序号，保证一次比一次大（用同一个证书时才能直接覆盖安装）
           sed -i "s/^version\/code=.*/version\/code=${GITHUB_RUN_NUMBER}/" game/export_presets.cfg
           "$G" --headless --path game --install-android-build-template --export-release "Android" "$PWD/build/android/ApexDriftMobile.apk" > "$OUT/logs/export.log" 2>&1 || true
+          # 联网更新用的 pck（同一个 native 的已装版本下载它就能更新，不用重装、也不用管签名）
+          "$G" --headless --path game --export-pack "Android" "$OUT/update/apex-android-$GITHUB_RUN_NUMBER.pck" > "$OUT/logs/export-pck.log" 2>&1 || true
+          cp game/build.json "$OUT/update/"
+          ls -la "$OUT/update"
           tail -25 "$OUT/logs/export.log"
           if [ ! -f build/android/ApexDriftMobile.apk ]; then
             grep -n -E "ERROR|error:|What went wrong|FAILURE" -A6 "$OUT/logs/export.log" | head -80 || true
@@ -417,6 +486,11 @@ jobs:
             ${{ env.OUT }}/ApexDriftMobile.apk
             ${{ env.OUT }}/ApexDriftMobile.apk.sha256
             ${{ env.OUT }}/apk-info.txt
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: update-android
+          path: ${{ env.OUT }}/update/
 
       # 把 APK 里的数据（assets/ 下的 sparse pck 和它引用的各个文件）解出来，用 Linux 版 Godot 加软件 Vulkan
       # 跑一遍截图，确认资源打全了（安卓包里的贴图是 ETC2/ASTC）
@@ -509,10 +583,19 @@ jobs:
           D="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
           mkdir -p "$D"; cp ~/godot/tpl/* "$D/"
           G=~/godot/Godot.app/Contents/MacOS/Godot
+          # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
+          N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
+          printf '{"build": %s, "content": "2.12", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          cat game/build.json
+          mkdir -p "$OUT/update"
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           "$G" --headless --path game --export-release "macOS" "$PWD/build/mac/ApexDrift.zip" > "$OUT/logs/export.log" 2>&1 || true
           tail -25 "$OUT/logs/export.log"
           test -f build/mac/ApexDrift.zip || { echo "::error::没导出来"; exit 1; }
+          # 联网更新用的 pck（同一个 native 的已装版本下载它就能更新）
+          "$G" --headless --path game --export-pack "macOS" "$OUT/update/apex-mac-$GITHUB_RUN_NUMBER.pck" > "$OUT/logs/export-pck.log" 2>&1 || true
+          cp game/build.json "$OUT/update/"
+          ls -la "$OUT/update"; test -s "$OUT/update/apex-mac-$GITHUB_RUN_NUMBER.pck"
           ditto -x -k build/mac/ApexDrift.zip build/mac/unz
           SRC=$(find build/mac/unz -maxdepth 1 -name "*.app" | head -1)
           mkdir -p build/mac/dmg && mv "$SRC" "build/mac/dmg/APEX DRIFT.app"
@@ -562,6 +645,11 @@ jobs:
         with:
           name: mac-app
           path: ${{ env.OUT }}/*.dmg
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: update-mac
+          path: ${{ env.OUT }}/update/
 
       - uses: actions/upload-artifact@v6
         if: always()

@@ -3,7 +3,7 @@
 - 用户要求：移动端 120fps 以上、不限帧率；iOS 交付未签名 IPA（用户自签，不要催证书），安卓交付已签名可直接安装的 APK；沟通、注释、界面用中文。
 - 内容原创，不复刻任何具体游戏；素材只用原创或 CC0 / CC-BY，包内必须带 `CREDITS.txt`。
 - 拟真档跟 Windows 版 v2.10 走（`ApexDriftVehiclePawn.cpp` 里 `UpdateHandling` 的 `bSimRaw` 分支 + `UpdateSimSlide`）：平时是带车身稳定的抓地态（`car.gd` 的 `_drive`），只有手刹+方向 >30km/h 才进自由滑动 `_sim_slide`，甩起来以后不许加任何拉回 / 摆正。用户试过 v2.6–v2.9 的四轮轮胎物理，觉得“超级打滑、基本玩不了”，不要再改回轮胎物理。两边要一起改，改完对照两边的拟真测试数值。
-- 仓库公开（macOS 构建免费），代码和素材别人都能看到，不要放任何密钥、密钥库、密码；签名 secrets 只能由用户自己设置（`scripts/set-android-signing.sh`），代理不要代设、不要接触用户证书。
+- 仓库公开（macOS 构建免费），代码和素材别人都能看到，不要放任何密钥、密钥库、密码；签名 secrets 只能由用户自己设置（`scripts/set-android-signing.sh`），代理不要代设、不要接触用户证书。例外：联机协议的共享密钥（`guard.gd` 拆段异或存放、`tools/net/apex_lan_peer.py`）是有意放在公开仓库里的——用户 2026-12-02 决定不隐藏：它随安装包分发，本来就能被读出，防作弊靠房主判定。不要再把它移到 CI 机密里。
 - `preferredFrameRate=120` 需要 `display/window/ios/allow_high_refresh_rate=true` 且 Info.plist `CADisableMinimumFrameDurationOnPhone=true`，CI 会检查；60Hz 机型和低电量模式上限就是 60。
 - 安卓高刷：Android 15 起系统默认把游戏压在 60Hz，必须对渲染 Surface 调 `setFrameRate()`（`droid.gd`）。Godot 自带的 Swappy 会按启动时刻的刷新率定死交换间隔（启动时 60 就一直 60），所以 `display/window/frame_pacing/android/enable_frame_pacing=false`，别打开。
 - GDScript 调 Java（JavaClassWrapper / AndroidRuntime）前先 `has_java_method`：方法不存在时直接调用会让整个函数报错中断。
@@ -22,3 +22,6 @@
 - 用户要求（2026-11-30）：Mac 版用本工程出 dmg（iOS 同款画质），不再靠削减 UE 版；`Desk.active` 为假时行为必须和手机版一致。
 - 暂停时 `Engine.time_scale = 0`，所有 `_process` 的 dt 都是 0：靠累加 dt 触发的逻辑（界面重画等）在暂停里会停住。
 - Godot 发布版的 print 有缓冲，强杀进程日志就没了：CI 里验证启动要让游戏自己退出（`--quit-after`）。
+- 按真实时间（毫秒时钟）到期的东西：车的 `nitro_t` / `shield_t` / `hit_t`（车辆记录效果位，v2.12 §4）、随机效果的时长和轮盘。CI 的 `--autotest` 用 `--fixed-fps 120`，物理帧和真实时间不同步（通常比真实时间快），测试等这些到期要按毫秒时钟等，不能按物理帧数等。
+- UE 的 FOV 是水平的，Godot `Camera3D.fov` 默认是竖直的（`keep_aspect = KEEP_HEIGHT`）：照搬 UE / 规格里的视野角要按画面宽高比换算（竖直 = 2·atan(tan(水平/2)/宽高比)），手机 19.5:9 上平时镜头的水平视野已有 105–124°。
+- 随机效果 / 任何玩法改动都不能改 `GameData.cars` / `car.info`（同一个字典，Guard 内存影子会判“内存被改”）、`Engine.time_scale`（联机时 Guard 盯着）、ProjectSettings 的重力：只用单独的倍率变量（`car.gd` 的 `cx_*`、这辆车的 `gravity_scale`）。

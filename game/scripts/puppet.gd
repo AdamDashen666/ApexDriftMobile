@@ -4,6 +4,7 @@ extends Node3D
 # 另有一个和真车一样重、不受重力、只和本地车碰撞的碰撞盒，每帧按网络位置设速度。
 # 被撞了（物理步后速度和设的差很多）就 0.35 秒内当成自由的车、软弹簧拉回：撞击按两车等质量处理。
 # 和 UE 的 AApexDriftVehiclePawn::ApplyPuppetFrame 同一套（见 Tools/net/LAN_PROTOCOL.md）。
+# 车的外观（车身 + 轮子）放在子节点 vis 下：随机效果（chaos.gd）的缩放 / 隐身 / 半透明 / 彩虹漆只动它，碰撞盒和名牌不变。
 
 signal bumped(strength: float, pos: Vector3)
 
@@ -17,6 +18,7 @@ var mats: Dictionary = {}
 var body_mesh: MeshInstance3D
 var pivots: Array = []
 var wheels: Array = []
+var vis: Node3D
 var box: RigidBody3D
 var box_h := 0.6
 var vel := Vector3.ZERO
@@ -29,9 +31,16 @@ var _set_ok := false
 var _want := Transform3D.IDENTITY
 var _rot := [0.0, 0.0]
 var name_tag := ""
+var fx := 0                     # 车辆记录第 59 字节：bit0 氮气 bit1 护盾 bit2 被道具打中（Items 画特效）
+# ---- 随机效果（chaos.gd 设）
+var cx_gen := -1                # 已经套用的外观效果版本（-1 = 要重新套，比如刚换了车模）
+var cx_ghost := false           # 幽灵车：不和本地车碰撞
+var cx_lights := false          # 黑夜：车灯常亮
+var cx_painted := false         # 彩虹车改过漆色
 
 func _init() -> void:
 	top_level = true
+	vis = Node3D.new()
 	box = RigidBody3D.new()
 	box.top_level = true
 	box.gravity_scale = 0.0
@@ -52,6 +61,7 @@ func _init() -> void:
 	box.add_child(cs)
 
 func _ready() -> void:
+	add_child(vis)
 	add_child(box)
 
 func set_car(id: String, p: int) -> void:
@@ -62,12 +72,11 @@ func set_car(id: String, p: int) -> void:
 		if GameData.cars[i]["id"] == id:
 			idx = i
 	if id != car_id:
-		for c in get_children():
-			if c != box:
-				c.queue_free()
+		for c in vis.get_children():
+			c.queue_free()
 		info = GameData.cars[idx]
 		mats = Mats.car_mats(clampi(p, 0, GameData.PAINTS.size() - 1), info["id"])
-		var v := Car.build_vis(self, info, mats)
+		var v := Car.build_vis(vis, info, mats)
 		body_mesh = v["body"]
 		pivots = v["pivots"]
 		wheels = v["wheels"]
@@ -77,6 +86,8 @@ func set_car(id: String, p: int) -> void:
 		var H: float = info.get("height", 1.1)
 		box_h = clampf(H - 0.30, 0.6, 1.4)
 		bx.size = Vector3(maxf(L, 3.8) - 0.12, box_h, maxf(W, 1.7) - 0.12)
+		cx_gen = -1
+		cx_painted = false
 	elif p != paint:
 		var nm := Mats.car_mats(clampi(p, 0, GameData.PAINTS.size() - 1), info["id"])
 		for k in nm:
@@ -84,12 +95,16 @@ func set_car(id: String, p: int) -> void:
 				mats[k].albedo_color = nm[k].albedo_color
 				mats[k].metallic = nm[k].metallic
 				mats[k].roughness = nm[k].roughness
+		cx_gen = -1
+		cx_painted = false
 	car_id = id
 	paint = p
 
 # 每帧（物理帧）：s = Net.sample() 的结果
 func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
+	can_collide = can_collide and not cx_ghost
 	var rec: Dictionary = s["rec"]
+	fx = int(rec.get("fx", 0))
 	var target := Transform3D(s["basis"], s["pos"])
 	vel = s["vel"]
 	var jump := false
@@ -119,7 +134,7 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 	if mats.has("Tail"):
 		mats["Tail"].emission_energy_multiplier = 2.6 if (fl & Net.F_BRAKE) != 0 else 0.55
 	if mats.has("Head"):
-		mats["Head"].emission_energy_multiplier = 3.5 if (fl & Net.F_LIGHTS) != 0 else 0.8
+		mats["Head"].emission_energy_multiplier = 3.5 if ((fl & Net.F_LIGHTS) != 0 or cx_lights) else 0.8
 	# 碰撞盒
 	if can_collide != collide:
 		collide = can_collide
@@ -149,3 +164,30 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 	box.angular_velocity = Vector3.ZERO
 	_set_vel = v
 	_set_ok = true
+
+# ---- 随机效果的外观（chaos.gd 调；效果开始 / 结束时各一次，不是每帧）
+# sc 外观缩放（巨无霸 / 迷你车，碰撞盒不变），gone 隐身（名牌照常，Items 的护盾 / 氮气特效也照常），alpha 半透明度（0 = 不透明）
+func cx_look(sc: float, gone: bool, alpha: float) -> void:
+	vis.scale = Vector3(sc, sc, sc)
+	vis.visible = not gone
+	for n in vis.find_children("*", "MeshInstance3D", true, false):
+		(n as MeshInstance3D).transparency = alpha
+
+# 彩虹车：直接改这辆车的车漆材质颜色；cx_paint_reset 按它的漆色还原
+func cx_paint(c: Color) -> void:
+	if mats.has("Paint"):
+		(mats["Paint"] as StandardMaterial3D).albedo_color = c
+	if mats.has("Tex_toppaint"):
+		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = c
+	cx_painted = true
+
+func cx_paint_reset() -> void:
+	cx_painted = false
+	if GameData.PAINTS.is_empty():
+		return
+	var pt: Array = GameData.PAINTS[clampi(paint, 0, GameData.PAINTS.size() - 1)]
+	var c: Color = pt[1]
+	if mats.has("Paint"):
+		(mats["Paint"] as StandardMaterial3D).albedo_color = c.linear_to_srgb()
+	if mats.has("Tex_toppaint"):
+		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = Color(minf(1.0, c.r * 1.5 + 0.10), minf(1.0, c.g * 1.5 + 0.10), minf(1.0, c.b * 1.5 + 0.10))

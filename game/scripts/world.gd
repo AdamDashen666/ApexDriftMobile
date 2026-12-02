@@ -14,10 +14,12 @@ var dyn_home: Array[Transform3D] = []
 var lamps: Array[OmniLight3D] = []
 var mats: Dictionary = {}
 var quality := 1            # 0 流畅 1 均衡 2 精致
+var cheap := false           # Mac 掉帧兜底的便宜阴影（cheap_shadows，perf.cheap 经 main._perf_step 传进来）
 var petals: GPUParticles3D
 var tree_lod0: Array[MultiMeshInstance3D] = []
 var grass_nodes: Array[MultiMeshInstance3D] = []
 var _qm: Dictionary = {}
+var dist_mul := 1.0          # 可见距离倍数：手机 1；Mac 按画质加大（Desk.dist_mul，载入地图时定）
 
 func _init() -> void:
 	env = Environment.new()
@@ -36,6 +38,7 @@ func _init() -> void:
 
 func load_map(id: String) -> void:
 	map_id = id
+	dist_mul = Desk.dist_mul(quality)
 	var dir := "res://assets/maps/%s/" % id
 	meta = GameData._json(dir + "map.json")
 	track.setup(meta)
@@ -59,12 +62,12 @@ func load_map(id: String) -> void:
 			# 越野土路是地面，不投影
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if nm.begins_with("Solid_Dirt") else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		elif nm.begins_with("Rail_"):
-			mi.visibility_range_end = 420.0
+			mi.visibility_range_end = 420.0 * dist_mul
 		elif nm.begins_with("Marks_"):
 			mi.sorting_offset = 1.0
 		if nm.contains("__c"):
-			# 游乐场里切成 250m 一块的重网格：650m 外不画
-			mi.visibility_range_end = 650.0
+			# 游乐场里切成 250m 一块的重网格：650m 外不画（Mac 更远）
+			mi.visibility_range_end = 650.0 * minf(dist_mul, 1.4)
 			mi.visibility_range_end_margin = 60.0
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED   # 渐隐要走透明管线，手机上不划算
 		mi.owner = null
@@ -87,10 +90,12 @@ func _make_mats(dir: String) -> void:
 		tint = Color(0.56, 0.47, 0.22)
 	elif map_id == "KuroshioCircuit":
 		tint = Color(0.42, 0.46, 0.24)
-	mats["Road"] = Mats.make("road", Mats.ROAD, {"detail": det, "macro_t": mac, "center_dash": 0.0 if map_id == "MomijiTouge" else 1.0})
-	mats["Shoulder"] = Mats.make("shoulder", Mats.SHOULDER, {"detail": gr, "tint": tint})
+	# Mac（Apple GPU）路面、路肩、平场用各向异性过滤：远处路面不糊（手机不能开，见 important.md）
+	var an := Desk.aniso()
+	mats["Road"] = Mats.make("road_a" if an else "road", Mats.aniso(Mats.ROAD) if an else Mats.ROAD, {"detail": det, "macro_t": mac, "center_dash": 0.0 if map_id == "MomijiTouge" else 1.0})
+	mats["Shoulder"] = Mats.make("shoulder_a" if an else "shoulder", Mats.aniso(Mats.SHOULDER) if an else Mats.SHOULDER, {"detail": gr, "tint": tint})
 	mats["Terrain"] = Mats.make("terrain", Mats.TERRAIN, {"ground": load(dir + "ground.jpg"), "detail": gr})
-	mats["Pad"] = Mats.make("pad", Mats.PAD, {"detail": det, "macro_t": mac})
+	mats["Pad"] = Mats.make("pad_a" if an else "pad", Mats.aniso(Mats.PAD) if an else Mats.PAD, {"detail": det, "macro_t": mac})
 	mats["Paint"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.5, "spec": 0.45})
 	mats["Marks"] = Mats.make("marks", Mats.MARKS, {"detail": det})
 	mats["Prop"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.8, "spec": 0.25, "emit": 0.0})
@@ -228,7 +233,7 @@ func _trees(dir: String) -> void:
 		if not cells.has(key):
 			cells[key] = []
 		cells[key].append(i)
-	var lod_dist := 92.0
+	var lod_dist := 92.0 * dist_mul
 	for key in cells:
 		var ids: Array = cells[key]
 		var ctr := Vector3((key.x + 0.5) * 64.0, 0, (key.y + 0.5) * 64.0)
@@ -368,7 +373,7 @@ func _clutter(dir: String) -> void:
 			var mi := MultiMeshInstance3D.new()
 			mi.multimesh = mm
 			mi.position = ctr
-			mi.visibility_range_end = rng_end + cell * 0.5
+			mi.visibility_range_end = rng_end * dist_mul + cell * 0.5
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
 			if grass:
@@ -412,7 +417,7 @@ func _multi(mesh: Mesh, xfs: Array, cell: float, end: float, shadow := false, co
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
 		mi.position = ctr
-		mi.visibility_range_end = end + cell * 0.5
+		mi.visibility_range_end = end * dist_mul + cell * 0.5
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 
@@ -565,7 +570,7 @@ func _dynamic(dir: String) -> void:
 			rb.add_child(cs)
 			var mi := MeshInstance3D.new()
 			mi.mesh = meshes[k]
-			mi.visibility_range_end = 260.0
+			mi.visibility_range_end = 260.0 * minf(dist_mul, 1.3)
 			rb.add_child(mi)
 			var xf := Transform3D(Basis(Vector3.UP, -float(r[3])), Vector3(r[0], r[1], r[2]))
 			rb.transform = xf
@@ -616,7 +621,8 @@ func set_weather(idx: int) -> void:
 	sm.set_shader_parameter("warm", float(wx["warm"]))
 	var sky := Sky.new()
 	sky.sky_material = sm
-	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	# Mac 好画质档：车漆 / 水面上的天空反射更清楚（每次换天气只算一次）
+	sky.radiance_size = Sky.RADIANCE_SIZE_256 if Desk.hq(quality) else Sky.RADIANCE_SIZE_128
 	sky.process_mode = Sky.PROCESS_MODE_QUALITY
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -641,6 +647,79 @@ func set_weather(idx: int) -> void:
 	mats["Prop"].set_shader_parameter("emit", 2.2 if wx["night"] else 0.35)
 	_lamps()
 	_petals()
+	_post()
+	# 随机效果开着的时候换了天气：照样叠加
+	if cx_fog_k > 0.0 or cx_light != 1.0:
+		_chaos_env()
+	if cx_ice > 0.0:
+		chaos_ice(cx_ice)
+
+# Mac 好画质档的后期：柔和泛光（夜里的灯、霓虹、车灯）+ 按天气的饱和度和一点对比度。手机上都关着（省电）。
+# 随机效果“黑白电影”开着时（cx_gray > 0）手机上也打开色彩调整去色
+func _post() -> void:
+	var on := Desk.hq(quality)
+	env.glow_enabled = on and not cheap      # 掉帧兜底（cheap_shadows）关泛光，色彩调整照旧
+	env.adjustment_enabled = on or cx_gray > 0.0
+	if wx.is_empty():
+		return
+	if on:
+		var night: bool = wx["night"]
+		env.glow_intensity = 0.75 if night else 0.45
+		env.glow_strength = 0.9
+		env.glow_bloom = 0.06 if night else 0.02
+		env.glow_hdr_threshold = 0.9 if night else 1.15
+		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+		env.adjustment_brightness = 1.0
+		env.adjustment_contrast = 1.05
+		env.adjustment_saturation = float(wx.get("sat", 1.05))
+	else:
+		env.adjustment_brightness = 1.0
+		env.adjustment_contrast = 1.0
+		env.adjustment_saturation = 1.0
+	if cx_gray > 0.0:
+		env.adjustment_saturation *= 1.0 - cx_gray
+		env.adjustment_contrast = lerpf(env.adjustment_contrast, 1.15, cx_gray)
+
+# ------------------------------------------------------------------ 随机效果（chaos.gd）
+# 在当前天气上叠加：大雾 / 黑夜 / 去色（k = 0 关、1 全开，chaos.gd 开关时给 0.4 秒过渡）、冰面路面。
+# 全部回到 0 / 1 时完全是天气原值；set_weather 重设天气后照样叠加。只改环境参数和路面材质的一个 uniform，不加后处理通道
+var cx_fog_m := 0.0          # 大雾：能见度（米）
+var cx_fog_k := 0.0
+var cx_light := 1.0          # 黑夜：太阳 / 环境光 / 天空亮度倍率
+var cx_gray := 0.0           # 黑白电影：去色程度
+var cx_ice := 0.0            # 冰面：路面泛蓝白、变亮滑
+const _ICE_MATS := ["Road", "Pad"]
+
+func chaos_view(fog_m: float, fog_k: float, light: float, gray: float) -> void:
+	cx_fog_m = fog_m
+	cx_fog_k = clampf(fog_k, 0.0, 1.0)
+	cx_light = light
+	cx_gray = clampf(gray, 0.0, 1.0)
+	_chaos_env()
+	_post()
+
+func chaos_ice(k: float) -> void:
+	cx_ice = k
+	for nm in _ICE_MATS:
+		if mats.has(nm):
+			(mats[nm] as ShaderMaterial).set_shader_parameter(&"ice", k)
+
+func _chaos_env() -> void:
+	if wx.is_empty():
+		return
+	var lk := cx_light
+	sun.light_energy = 0.92 * float(wx["energy"]) * lk
+	env.ambient_light_energy = 0.78 * float(wx["ambient"]) * lk
+	env.background_energy_multiplier = lk
+	var fc: Color = wx["fog"]
+	var fd := float(wx["fog_d"])
+	if cx_fog_k > 0.0 and cx_fog_m > 0.0:
+		# 指数雾 1 − e^(−距离·密度)：能见度那么远处 90% 是雾（和平时的天气雾同一条管线，不多编着色器）
+		fc = fc.lerp(Color(0.70, 0.72, 0.75), cx_fog_k)
+		fd = lerpf(fd, log(10.0) / cx_fog_m, cx_fog_k)
+	env.fog_light_color = Color(fc.r * lk, fc.g * lk, fc.b * lk)
+	env.fog_density = fd
+	env.fog_sky_affect = cx_fog_k
 
 func _lamps() -> void:
 	for l in lamps:
@@ -716,8 +795,33 @@ func follow(pos: Vector3) -> void:
 
 func set_quality(q: int) -> void:
 	quality = q
-	sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][q]
+	var lite := cheap and Desk.hq(q)
+	if Desk.active:
+		# Mac：两级阴影（近处细、远处也有）、4096 阴影图、柔和阴影；近处树也投影。
+		# 掉帧兜底（lite）：单级正交阴影、2048 阴影图、阴影最远距离 ×0.6、树不投影、不泛光（_post）
+		var hq := Desk.hq(q)
+		var two := hq and not lite
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if two else DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_split_1 = 0.22
+		sun.directional_shadow_blend_splits = two
+		sun.directional_shadow_max_distance = float([50.0, 120.0, 180.0][q]) * (0.6 if lite else 1.0)
+		RenderingServer.directional_shadow_atlas_set_size(4096 if two else 2048, true)
+		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if hq else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	else:
+		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][q]
 	for g in grass_nodes:
 		g.visible = q >= 1
+	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
 	for tnode in tree_lod0:
-		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if q >= 2 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if not wx.is_empty():
+		_post()
+
+# Mac 掉帧兜底（perf.gd 的 cheap：关完抗锯齿还掉帧、降分辨率之前；main._perf_step 调）：
+# 两级阴影、4096 阴影图、树投影、泛光都和分辨率无关，先换便宜的——正交阴影、阴影图 2048、树不投影、关泛光、阴影最远距离 ×0.6。
+# 只在 Mac 且好画质档（Desk.hq）生效；关掉按当前画质原样恢复（同一套 set_quality）。cheap 开着时再调 set_quality 也照样便宜
+func cheap_shadows(on: bool) -> void:
+	if cheap == on:
+		return
+	cheap = on
+	set_quality(quality)

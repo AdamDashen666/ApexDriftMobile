@@ -25,6 +25,7 @@ uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
 uniform float wet = 0.0;
 uniform float center_dash = 1.0;
 uniform vec3 line_col = vec3(0.62, 0.62, 0.60);
+uniform float ice = 0.0;     // 随机效果“冰面”：路面泛蓝白、变亮滑（0 = 平时）
 void fragment() {
 	float lat = (UV.x - 0.5) * 15.0;
 	float s = UV.y * 15.0;
@@ -48,6 +49,9 @@ void fragment() {
 	ROUGHNESS = mix(mix(0.82, 0.92, d), 0.10, pud);
 	ROUGHNESS = mix(ROUGHNESS, ROUGHNESS * 0.6, wet);
 	SPECULAR = mix(0.32, 0.5, ww);
+	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
+	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
+	SPECULAR = mix(SPECULAR, 0.65, ice);
 }
 """
 
@@ -91,6 +95,7 @@ shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
+uniform float ice = 0.0;     // 随机效果“冰面”
 void fragment() {
 	// UV = 世界坐标 / 10
 	float d = texture(detail, UV * 1.9).r;
@@ -103,6 +108,9 @@ void fragment() {
 	ALBEDO = c * (1.0 - 0.45 * seam);
 	ROUGHNESS = 0.86;
 	SPECULAR = 0.3;
+	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
+	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
+	SPECULAR = mix(SPECULAR, 0.65, ice);
 }
 """
 
@@ -295,6 +303,10 @@ void sky() {
 	}
 }
 """
+
+# 同一个着色器的各向异性过滤版（只给 Mac 的 Apple GPU 用，见 Desk.aniso 和 important.md）
+static func aniso(code: String) -> String:
+	return code.replace("filter_linear_mipmap,", "filter_linear_mipmap_anisotropic,")
 
 static func make(name: String, code: String, params: Dictionary = {}) -> ShaderMaterial:
 	var m := ShaderMaterial.new()

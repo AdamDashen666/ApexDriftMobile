@@ -11,6 +11,8 @@ var fx: Fx
 var sfx: Sfx
 var ui: Ui
 var perf: Perf
+var items: Items
+var upd: Update
 var score := Score.new()
 var count := 0.0
 var last_count := 0
@@ -34,6 +36,25 @@ func _ready() -> void:
 	get_tree().quit_on_go_back = false
 	Droid.init()
 	Desk.init(args)
+	# 测试：联网房间连本机起的中转服务器（明文 ws 只在测试里用；正式版是 wss://8.148.152.154/apexdrift/ws）。
+	# 随机效果的测试参数（间隔 / 轮盘 / 顺序 / 目标）只在测试模式下读：正式版里房主不能自己排效果
+	var test_mode := false
+	for a in args:
+		if a == "--autotest" or a == "--desktest" or a == "--chaostest" or a == "--bench" or a == "--relaysmoke" or a.begins_with("--lantest=") or a.begins_with("--shots="):
+			test_mode = true
+	for a in args:
+		if a.begins_with("--relay-url="):
+			RelayLink.url_override = a.substr(12)
+		elif not test_mode:
+			continue
+		elif a.begins_with("--chaos-every="):
+			Net.chaos_every = float(a.substr(14))
+		elif a.begins_with("--chaos-delay="):
+			Net.chaos_delay_ms = int(a.substr(14))
+		elif a.begins_with("--chaos-seq="):
+			Net.chaos_seq = Array(a.substr(12).split(",", false))
+		elif a.begins_with("--chaos-to="):
+			Net.chaos_to = int(a.substr(11))
 	if not testing:
 		Desk.set_fullscreen(Save.fullscreen)
 	print("[APEX] method=%s driver=%s adapter=%s refresh=%.1f max_fps=%d size=%s" % [
@@ -66,8 +87,24 @@ func _ready() -> void:
 	ui.main = self
 	layer.add_child(ui)
 	ui.action.connect(_on_action)
+	items = Items.new()
+	items.main = self
+	items.net = net
+	items.car = car
+	add_child(items)
+	items.message.connect(func(s: String, k: int): ui.show_callout(s, k))
+	# 随机效果（chaos.gd）：car / cam / net 建好之后
+	chaos = Chaos.new()
+	chaos.name = "Chaos"
+	add_child(chaos)
+	chaos.setup(self)
+	upd = Update.new()
+	add_child(upd)
+	upd.changed.connect(func(): ui.queue_redraw())
 	car.impact.connect(_on_impact)
 	car.spin_done.connect(_on_spin)
+	car.wall_penalty.connect(_on_wall_penalty)
+	car.drift_boost.connect(_on_drift_boost)
 	score.callout.connect(func(s: String, k: int): ui.show_callout(s, k))
 	score.cue.connect(func(n: String): sfx.play(n, -6.0))
 	car.set_car(Save.car, int(Save.paints[Save.car]))
@@ -92,12 +129,21 @@ func _ready() -> void:
 		if a.begins_with("--lantest="):
 			_lantest(a.substr(10), args)
 			return
+		if a == "--chaostest":
+			_chaostest()
+			return
+		if a == "--relaysmoke":
+			_relaysmoke()
+			return
 	await get_tree().process_frame
 	await get_tree().process_frame
 	load_map(Save.map)
 	goto_menu()
 	Save.store()
-	print("[APEX] 进入主菜单")
+	print("[APEX] 进入主菜单（%s）" % upd.version_text())
+	# 更新包（如果挂了）能正常进主菜单：清掉 boot.gd 的失败计数；然后联网查一次新版本
+	Update.mark_booted()
+	upd.check()
 	Droid.request_max_refresh(true)
 	# 第一次画主菜单要编译着色器，设备上可能要十几秒；CI 的安卓模拟器等这一行再截图
 	await RenderingServer.frame_post_draw
@@ -107,9 +153,26 @@ func _on_spin() -> void:
 	score.spin()
 	spins_seen += 1
 
+var boosts_seen := 0
+var wall_lost_max := 0.0
+
+func _on_wall_penalty(lost: float) -> void:
+	wall_lost_max = maxf(wall_lost_max, lost)
+	if st == St.PLAY:
+		ui.show_callout("撞墙 −%d km/h" % int(lost), 2)
+
+func _on_drift_boost(lv: int) -> void:
+	boosts_seen += 1
+	if st == St.PLAY:
+		ui.show_callout("漂移加速 Lv%d" % lv, 1)
+		sfx.play("SFX_UI_ComboUp", -8.0)
+
 func _perf_step() -> void:
 	if world != null:
 		world.sun.shadow_enabled = perf.step < 3
+		# Mac 掉帧：关抗锯齿之后、降分辨率之前先换便宜阴影（perf.cheap；world.cheap_shadows 由画面那边提供，还没有时跳过）
+		if world.has_method("cheap_shadows"):
+			world.call("cheap_shadows", perf.cheap)
 
 func free_map() -> bool:
 	return world != null and world.meta.get("free", false)
@@ -222,6 +285,9 @@ func begin_auto() -> void:
 func _physics_process(dt: float) -> void:
 	if world == null:
 		return
+	# 随机效果：每个物理帧调一次（不管什么状态；轮盘到点生效、到时结束、周期效果）
+	if chaos != null:
+		chaos.tick(dt)
 	if net != null:
 		_tick_net(dt)
 	match st:
@@ -254,7 +320,15 @@ func _physics_process(dt: float) -> void:
 			if car.flip_t > 2.2 and not external:
 				reset_car()
 			if car.global_position.y < world.track.q_y - 40.0 or car.global_position.y < -60.0 and free_map():
-				place_at_start()
+				# 掉出地图：赛道上放回最近的赛道点（和复位一样；回发车位的话后半圈掉下去会多记一圈），游乐场回发车位。
+				# 联机时 3 秒幽灵（房主不把这次瞬移算违规，也不会和别人叠在一起）
+				if not free_map():
+					_reset_to_track()
+				elif net_on():
+					ghost_until = Net.now() + 3.0
+					_net_place(net.slot)
+				else:
+					place_at_start()
 			_drift_haptic()
 	if ui:
 		ui.count = count if st == St.COUNT else 0.0
@@ -330,10 +404,25 @@ func reset_car() -> void:
 		var y: float = h.position.y if not h.is_empty() else p.y
 		car.teleport(Vector3(p.x, y + 0.1, p.z), car.heading())
 	else:
-		world.track.query(car.global_position, car.hint)
-		var tr := world.track
-		var pt := tr.point(tr.q_s, clampf(tr.q_lat, -4.0, 4.0))
-		car.teleport(pt + Vector3(0, 0.1, 0), atan2(tr.q_dir.y, tr.q_dir.x))
+		_track_point_place()
+	cam.snap()
+
+# 放回最近的赛道点（中线附近、朝向沿赛道）
+func _track_point_place() -> void:
+	world.track.query(car.global_position, car.hint)
+	var tr := world.track
+	var pt := tr.point(tr.q_s, clampf(tr.q_lat, -4.0, 4.0))
+	car.teleport(pt + Vector3(0, 0.1, 0), atan2(tr.q_dir.y, tr.q_dir.x))
+
+# 赛道上掉出地图：和复位一样放回最近的赛道点（圈数不变，不会因为回到发车位多记一圈），联机时 3 秒幽灵
+func _reset_to_track() -> void:
+	if car.auto != null:
+		car.stop_auto(false)
+		cam.director = false
+	score.bank()
+	if net_on():
+		ghost_until = Net.now() + 3.0
+	_track_point_place()
 	cam.snap()
 
 func _on_impact(strength: float, pos: Vector3, is_prop: bool) -> void:
@@ -357,7 +446,8 @@ func _process(_dt: float) -> void:
 
 func _set_paused(p: bool) -> void:
 	if net_on():
-		# 联机不能停世界：只开菜单，车松油门踩刹车（计时照走），这期间算幽灵
+		# 联机不能停世界：只开菜单，车锁住（随机效果“油门刹车互换”之类的输入变换也不会让它自己开走），计时照走，这期间算幽灵。
+		# 车辆记录照常发（锁住的车只是停着），房主那边按正常记录判
 		if p:
 			st = St.PAUSE
 			ui.screen = "pause"
@@ -365,6 +455,7 @@ func _set_paused(p: bool) -> void:
 			car.in_steer = 0.0
 			car.in_hand = false
 			car.in_brake = 1.0
+			car.locked = true
 		else:
 			car.in_brake = 0.0
 			st = St.COUNT if count > 0.0 else St.PLAY
@@ -402,6 +493,12 @@ func _unhandled_input(ev: InputEvent) -> void:
 	var k := ev as InputEventKey
 	if k != null and k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
 		go_back()
+		return
+	# 联机道具：E 键 / 手柄 LB 或 B（手机、平板接键盘手柄也能用）
+	var jb0 := ev as InputEventJoypadButton
+	if ui != null and ui.screen == "play" and ((k != null and k.pressed and not k.echo and (k.physical_keycode == KEY_E or k.keycode == KEY_E))
+			or (jb0 != null and jb0.pressed and (jb0.button_index == JOY_BUTTON_LEFT_SHOULDER or jb0.button_index == JOY_BUTTON_B))):
+		_on_action("item")
 		return
 	if not Desk.active or ui == null:
 		return
@@ -469,6 +566,15 @@ func go_back() -> void:
 				ui.show_toast("再按一次返回键退出")
 
 func _on_action(id: String) -> void:
+	if id == "item":
+		# 跳跳车期间道具键归跳跃
+		if chaos != null and st == St.PLAY and chaos.jump_key():
+			return
+		if st == St.PLAY and items.on and items.held != "":
+			items.use()
+			if Save.haptics and not testing:
+				Input.vibrate_handheld(20)
+		return
 	sfx.play("SFX_UI_Click", -10.0)
 	var p := id.split(":")
 	var v := int(p[1]) if p.size() > 1 else 0
@@ -560,11 +666,27 @@ func _on_action(id: String) -> void:
 			if st == St.PLAY or st == St.COUNT:
 				sfx.set_engine(Save.sound)
 			Save.store()
-		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_return", "lan_join_cancel":
+		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos":
 			_lan_action(p[0], v)
 		"set_hap":
 			Save.haptics = v == 1
 			Save.store()
+		# 联网更新（主菜单横幅、设置页）
+		"upd_check":
+			upd.check(true)
+		"upd_go":
+			upd.start()
+		"upd_restart":
+			if upd.can_restart():
+				upd.restart()
+			else:
+				ui.show_toast("请完全关闭游戏（从后台划掉）再打开，新版本就生效了")
+		"upd_full":
+			var u := upd.full_url()
+			if u != "" and OS.get_name() != "iOS":
+				OS.shell_open(u)
+			else:
+				ui.show_toast("新版本要重新安装：请用电脑下载新的 IPA 重新签名安装")
 
 # ------------------------------------------------------------------ 局域网联机（协议见 UE 工程 Tools/net/LAN_PROTOCOL.md，和 Windows / Mac 互通）
 var net: Net
@@ -577,6 +699,60 @@ var net_race := -1
 var net_seen := ""
 var net_loading := false
 var ghost_until := 0.0
+# 随机效果（联机，房主决定一切，见 tools/net/CHAOS_EFFECTS.md）。Chaos 节点（chaos.gd）在 _ready 里建好：announce(e) / clear_all() / tick(dt) / hud_state() / jump_key()。
+# e = Net 收到的 EFFECT（房主本机也走同一条路）加上 "at"（本地生效时刻，Net.now() 时钟）；tick 在 _physics_process 里每帧调；
+# 结算 / 回大厅 / 换局加载（_tick_net）、自己冲线（_net_finish）、离开房间（_net_cleanup）时 clear_all
+var chaos = null
+var chaos_log: Array = []      # 收到的效果（测试看）
+
+func _chaos_announce(e: Dictionary) -> void:
+	chaos_log.append(e)
+	print("[CHAOS] n=%d %s to=%s dur=%s %.2f 秒后生效" % [int(e.get("n", -1)), String(e.get("id", "")), str(e.get("to", [])), str(e.get("dur", 0)),
+		float(e.get("at", 0.0)) - Net.now()])
+	if chaos != null:
+		chaos.announce(e)
+
+func _chaos_clear() -> void:
+	if chaos != null:
+		chaos.clear_all()
+
+# --chaostest：50 个效果逐个加到本机车上量（chaos.gd 末尾的 run_test）；--chaosshots=目录 另存每个画面效果的截图
+func _chaostest() -> void:
+	await get_tree().process_frame
+	await Chaos.run_test(self)
+	get_tree().quit(0 if Chaos.test_fails == 0 else 1)
+
+# --relaysmoke：连线上中转（wss://8.148.152.154/apexdrift/ws，正常校验证书、用 Godot 自带的 CA），只做 HELLO → WELCOME 就断开，
+# 不建房、不开 UDP。看 Godot 自带的 CA 认不认这张 Let's Encrypt 的 IP 证书（短期证书可能挂在新的根证书下）。最后一行 RELAYSMOKE PASS|FAIL
+func _relaysmoke() -> void:
+	await get_tree().process_frame
+	RelayLink.url_override = ""
+	var l := RelayLink.new()
+	l.use_udp = false
+	l.start("smoke", "ci", Net.PROTO, Net.CONTENT)
+	var t0 := Time.get_ticks_msec()
+	var ok := false
+	while Time.get_ticks_msec() - t0 < 20000:
+		await get_tree().process_frame
+		l.poll()
+		if l.is_ready():
+			ok = true
+			break
+		if l.state == "dead":
+			break
+	var why := ""
+	if ok:
+		why = "%s：WELCOME 收到（证书校验通过），用时 %d ms，max_data %d，max_udp %d" % [l.url, Time.get_ticks_msec() - t0, l.max_data, l.max_udp]
+	else:
+		why = "%s：没连上（状态 %s，连接失败 %d 次）：证书校验没过（Godot 自带的 CA 不认）或网络不通" % [l.url, l.state, int(l.stats.get("connect_fail", 0))]
+	l.close()
+	for _i in 60:
+		await get_tree().process_frame
+		l.poll()
+		if l.state == "dead":
+			break
+	print("RELAYSMOKE %s %s" % ["PASS" if ok else "FAIL", why])
+	get_tree().quit(0 if ok else 1)
 
 func net_on() -> bool:
 	return net != null and net.active()
@@ -591,23 +767,47 @@ func _lan_action(id: String, v: int) -> void:
 	match id:
 		"lan":
 			_net_profile()
-			if not net.active():
-				net.start_browse()
+			if not net.active() and not net.joining():
+				if ui.lan_tab == 1:
+					net.relay_browse()
+				else:
+					net.start_browse()
 			ui.lan_modal = ""
 			ui.screen = "lan"
+		"lan_tab":
+			# 局域网 / 联网房间（经服务器中转）：只在列表界面切换
+			if not net.active() and not net.joining() and v != ui.lan_tab:
+				ui.lan_tab = v
+				ui.lan_pending = ""
+				if v == 1:
+					net.relay_browse()
+				else:
+					net.start_browse()
 		"lan_back":
 			if ui.lan_modal != "":
 				ui.lan_close_modal()
 			elif net.joining():
 				net.leave()
-				net.start_browse()
+				net.browse_again()
 			elif net.active():
 				net_leave()
 			else:
 				net.stop_browse()
+				net.relay_stop_browse()
 				ui.screen = "menu"
 		"lan_join":
-			if v >= 0 and v < net.rooms.size():
+			if ui.lan_tab == 1:
+				if v >= 0 and v < net.relay_rooms.size():
+					var rr: Dictionary = net.relay_rooms[v]
+					var ph := String(rr.get("phase", ""))
+					if int(rr.get("players", 0)) >= int(rr.get("max", 8)):
+						ui.lan_show("房间已满（最多 8 人）")
+					elif bool(rr.get("lock", false)) or (ph != "lobby" and ph != "free"):
+						ui.lan_show("房间正在比赛，等这一局结束再加入")
+					else:
+						_net_profile()
+						net.relay_join(String(rr.get("code", "")), rr)
+			elif v >= 0 and v < net.rooms.size():
 				var r: Dictionary = net.rooms[v]
 				if String(r.get("c", "")) != Net.CONTENT:
 					ui.lan_show("对方的游戏版本不同，不能一起玩（两边更新到同一版本）")
@@ -620,10 +820,23 @@ func _lan_action(id: String, v: int) -> void:
 					net.join(r)
 		"lan_join_cancel":
 			net.leave()
-			net.start_browse()
+			net.browse_again()
 		"lan_create":
-			ui.lan_c = {"map": Save.map, "free": GameData.MAPS[Save.map]["id"] == "TrainingPark", "weather": int(Save.weather[Save.map])}
+			# 本机自检发现修改：不能建房 / 加入（Net.host / join 也会拒绝）
+			if Guard.tampered != "":
+				ui.lan_show(Guard.TAMPER_TEXT)
+				return
+			ui.lan_c = {"map": Save.map, "free": GameData.MAPS[Save.map]["id"] == "TrainingPark", "weather": int(Save.weather[Save.map]), "items": true,
+				"private": false, "chaos": false}
 			ui.lan_modal = "create"
+		"lan_c_items":
+			ui.lan_c["items"] = v == 1
+		"lan_c_priv":
+			ui.lan_c["private"] = v == 1
+		"lan_c_chaos":
+			ui.lan_c["chaos"] = v == 1
+		"lan_code":
+			ui.lan_text("code", "")
 		"lan_c_mode":
 			ui.lan_c["free"] = v == 1
 			if v == 0 and GameData.MAPS[int(ui.lan_c["map"])]["id"] == "TrainingPark":
@@ -639,7 +852,15 @@ func _lan_action(id: String, v: int) -> void:
 		"lan_c_ok":
 			ui.lan_modal = ""
 			_net_profile()
-			if not net.host("", String(GameData.MAPS[int(ui.lan_c["map"])]["id"]), "free" if ui.lan_c["free"] else "race", int(ui.lan_c["weather"])):
+			var c_map := String(GameData.MAPS[int(ui.lan_c["map"])]["id"])
+			var c_mode := "free" if ui.lan_c["free"] else "race"
+			var c_ok := false
+			var c_chaos := bool(ui.lan_c.get("chaos", false))
+			if ui.lan_tab == 1:
+				c_ok = net.relay_host("", c_map, c_mode, int(ui.lan_c["weather"]), bool(ui.lan_c.get("items", true)), bool(ui.lan_c.get("private", false)), c_chaos)
+			else:
+				c_ok = net.host("", c_map, c_mode, int(ui.lan_c["weather"]), bool(ui.lan_c.get("items", true)), c_chaos)
+			if not c_ok:
 				ui.lan_show(net.take_end_reason())
 		"lan_name":
 			ui.lan_text("name", Save.net_name)
@@ -656,6 +877,15 @@ func _lan_action(id: String, v: int) -> void:
 					Save.net_name = txt.substr(0, 16)
 					Save.store()
 					_net_profile()
+			elif kind == "code":
+				# 联网房间号：4 位，不分大小写（私密房间不在列表里，只能这样进）
+				var code := RelayLink.clean_code(txt)
+				if code == "":
+					if txt != "":
+						ui.lan_show("房间号是 4 位字母或数字，例如 K7QX（房主的房间界面上有显示）")
+				else:
+					_net_profile()
+					net.relay_join(code)
 			elif txt != "":
 				if not net.add_manual(txt):
 					ui.lan_show("地址格式不对：例如 192.168.1.23")
@@ -688,22 +918,29 @@ func _lan_action(id: String, v: int) -> void:
 				if not free and GameData.MAPS[mi]["id"] == "TrainingPark":
 					mi = 0
 				net.host_config(String(GameData.MAPS[mi]["id"]), "free" if free else "race", w)
+		"lan_items":
+			if net.is_host():
+				net.host_config(String(net.room["map"]), String(net.room["mode"]), int(net.room["weather"]), 0 if bool(net.room.get("items", false)) else 1)
+		"lan_chaos":
+			if net.is_host():
+				net.host_config(String(net.room["map"]), String(net.room["mode"]), int(net.room["weather"]), -1, 0 if bool(net.room.get("chaos", false)) else 1)
 		"lan_return":
 			if net.is_host():
 				net.host_return_lobby()
 
-# 离开房间（房主 = 关房），回联机列表
+# 离开房间（房主 = 关房），回联机列表（局域网 / 联网房间，哪来回哪）
 func net_leave() -> void:
 	net.leave()
 	_net_cleanup()
 	goto_menu()
-	net.start_browse()
+	net.browse_again()
 	ui.screen = "lan"
 
 func _net_cleanup() -> void:
 	for s in puppets:
 		puppets[s].queue_free()
 	puppets.clear()
+	items.stop()
 	net_was = false
 	net_placed = false
 	net_run = false
@@ -711,15 +948,34 @@ func _net_cleanup() -> void:
 	net_race = -1
 	net_seen = ""
 	Engine.time_scale = 1.0
+	Guard.lap_reset()
+	_chaos_clear()
+
+var _guard_told := false
 
 func _tick_net(dt: float) -> void:
+	# 本机自检的提示（主菜单上提示一次；联机界面底部一直显示，见 ui.lan_banners）
+	if ui.screen == "menu" and ui.toast_t > 2.0:
+		if Guard.save_reset:
+			Guard.save_reset = false
+			ui.show_toast(Guard.SAVE_RESET_TEXT)
+		elif Guard.tampered != "" and not _guard_told:
+			_guard_told = true
+			ui.show_toast(Guard.TAMPER_TEXT)
+	# 反作弊踢人等通知：比赛中在 HUD 上提示，房间 / 等待界面上显示一条横幅
+	while not net.notices.is_empty():
+		var nt := String(net.notices.pop_front())
+		if ui.screen == "play":
+			ui.show_callout(nt, 2)
+		else:
+			ui.lan_notice_show(nt)
 	var why := net.take_end_reason()
 	if why != "":
 		_net_cleanup()
 		goto_menu()
 		ui.screen = "lan"
 		ui.lan_show(why)
-		net.start_browse()
+		net.browse_again()
 		return
 	if not net.active():
 		if puppets.size() > 0:
@@ -732,6 +988,11 @@ func _tick_net(dt: float) -> void:
 	_net_profile()
 	var ph := net.phase()
 	var room: Dictionary = net.room
+	while not net.effects_in.is_empty():
+		_chaos_announce(net.effects_in.pop_front())
+	# 结算 / 回大厅 / 换局加载：所有效果立刻结束
+	if chaos != null and ph != net_seen and (ph == "results" or ph == "lobby" or ph == "loading"):
+		chaos.clear_all()
 	if ph != "lobby" and net.race_id != net_race:
 		net_race = net.race_id
 		net_placed = false
@@ -775,8 +1036,21 @@ func _tick_net(dt: float) -> void:
 					car.locked = true
 					ui.screen = "lanwait"
 	net_seen = ph
+	# 反作弊要的赛道长（竞速、地图加载好了才给；自由驾驶 0 = 不查进度 / 成绩）；房主核对 pick 要的 12 个道具箱位置
+	var race_mode: bool = String(room.get("mode", "")) == "race"
+	net.track_len = world.track.length if (net_placed and race_mode and not free_map() and world.track != null) else 0.0
+	if net.is_host() and net.items_on() and net_placed and net.item_boxes.is_empty() and (ph == "countdown" or ph == "race"):
+		net.set_item_boxes(Items.box_points(world.track, car.wall_lat))
 	# 本地车上报
 	var ghost := st == St.COUNT or st == St.PAUSE or st == St.MENU or Net.now() < ghost_until or net_done
+	# 道具：竞速且房主开了道具时，从倒计时到冲线
+	var want_items := net.items_on() and net_run and not net_done and (ph == "countdown" or ph == "race")
+	if want_items and not items.on:
+		items.start(world.track, car.wall_lat)
+	elif not want_items and items.on:
+		items.stop()
+	if items.on:
+		items.tick(dt, ghost or st != St.PLAY)
 	if net_placed and ph != "lobby":
 		var fl := 0
 		if ghost:
@@ -795,10 +1069,20 @@ func _tick_net(dt: float) -> void:
 			fl |= Net.F_FINISHED
 		if car.grounded >= 2:
 			fl |= Net.F_GROUNDED
-		var racing: bool = String(room.get("mode", "")) == "race" and net_run
+		var racing: bool = race_mode and net_run
+		# 圈数的内存核对（只会 +1 或回到 1）；比赛进度冲线后补到 3 圈：score 冲线时圈数不再加一，progress_m 会掉回 2 圈 + 一点，
+		# 房主按“报冲线时进度不到 3 圈 − 300 米”会判成绩不可能
+		var dist := 0.0
+		if racing:
+			Guard.check_lap(score.lap)
+			dist = score.progress_m(world.track)
+			if score.finished or net_done:
+				dist = maxf(dist, float(maxi(score.laps_total, 1)) * world.track.length)
+		else:
+			Guard.lap_reset()
 		net.submit_car(car.global_position, car.global_transform.basis, car.visual_vel(), car.angular_velocity.y, {"flags": fl, "steer": rad_to_deg(car.steer_vis),
 			"thr": car.in_throttle, "rpm": car.rpm, "gear": -1 if car.reverse else car.gear, "lap": score.lap if racing else 0,
-			"dist": score.progress_m(world.track) if racing else 0.0, "skid": car.skid})
+			"dist": dist, "skid": car.skid, "fx": car.fx_bits()})
 	_update_puppets(dt, ph != "lobby" and net_placed, ghost)
 
 func _net_load(mi: int) -> void:
@@ -821,6 +1105,7 @@ func _net_enter_room() -> void:
 	for s in puppets:
 		puppets[s].queue_free()
 	puppets.clear()
+	items.stop()
 	net_placed = false
 	net_run = false
 	net_done = false
@@ -888,6 +1173,8 @@ func _net_begin(race: bool) -> void:
 
 func _net_finish() -> void:
 	net_done = true
+	# 自己冲线：身上的效果立刻结束
+	_chaos_clear()
 	score.bank()
 	st = St.RESULT
 	car.locked = true
@@ -924,6 +1211,7 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 		pz.apply(smp, dt, not local_ghost and (int(smp["rec"]["flags"]) & Net.F_GHOST) == 0)
 
 func _on_bump(strength: float, pos: Vector3) -> void:
+	car.bump_launch(strength, pos)     # 高速互撞起飞（规格 §3）
 	sfx.play("SFX_Impact_Heavy" if strength > 6.0 else "SFX_Impact_Graze", clampf(-14.0 + strength, -14.0, 0.0))
 	if strength > 4.0:
 		fx.burst(pos, strength * 0.5)
@@ -994,6 +1282,154 @@ func _run(sec: float, th: float, br: float, steer: float, hand: bool, cruise := 
 		_pk = maxf(_pk, absf(_pa))
 		_ymax = maxf(_ymax, car.global_position.y)
 		_upmin = minf(_upmin, car.global_transform.basis.y.y)
+
+# ---- v2.12 玩法测试：撞墙惩罚、漂移加速、道具效果（离线）
+# 撞墙：赛道 35% 处、车头往右偏 18°、144km/h 全油门冲向护墙：要明显掉速、失速、出提示
+func _wall_test() -> void:
+	var tr := world.track
+	# 找最直的一段（90 m 内曲率和最小），免得弯道把车带离护墙
+	var best := 0
+	var bk := 1e9
+	for i in range(0, tr.n, 5):
+		var acc := 0.0
+		for j in 30:
+			acc += absf(tr.k[(i + j) % tr.n])
+		if acc < bk:
+			bk = acc
+			best = i
+	var p := tr.point(tr.s[best] + 6.0, 0.0)
+	tr.query(p, -1)
+	var yaw := atan2(tr.q_dir.y, tr.q_dir.x) + deg_to_rad(18.0)
+	car.assist = 0
+	car.teleport(p + Vector3(0, 0.1, 0), yaw, Vector3(cos(yaw), 0, sin(yaw)) * 40.0)
+	wall_lost_max = 0.0
+	var vmin := 99.0
+	var stun := 0.0
+	var v_pre := 0.0
+	for i in 200:
+		car.in_throttle = 1.0
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+		car.in_hand = false
+		await get_tree().physics_frame
+		if car.stun_t <= 0.0 and stun <= 0.0:
+			v_pre = car.speed
+		stun = maxf(stun, car.stun_t)
+		if stun > 0.0:
+			vmin = minf(vmin, car.speed)
+	_ck(stun > 0.3 and wall_lost_max >= 15.0 and vmin < v_pre * 0.8, "撞墙惩罚：撞前 %.0fkm/h → 最低 %.0fkm/h，掉速提示 %.0fkm/h，失速 %.2fs" % [v_pre * 3.6, vmin * 3.6, wall_lost_max, stun])
+
+# 漂移加速：训练场平地 122km/h 手刹起漂、往弯里打 2 秒，松方向回正 → 要给 Lv1 以上加速，比不漂直接松油门跑得快
+func _boost_test() -> void:
+	car.set_car(0, 0)
+	car.assist = 0
+	car.teleport(sim_p0, 0.0, Vector3(34, 0, 0))
+	await hold(0.2, 1, 0, 0, false)
+	await hold(0.35, 1, 0, -1, true)
+	var b0 := boosts_seen
+	var mxc := 0.0
+	for i in 240:
+		car.in_steer = -0.8
+		car.in_throttle = 1.0
+		car.in_hand = false
+		await get_tree().physics_frame
+		mxc = maxf(mxc, car.drift_charge)
+	var got := false
+	var bt := 0.0
+	for i in 360:
+		car.in_steer = 0.0
+		car.in_throttle = 1.0
+		await get_tree().physics_frame
+		if boosts_seen > b0 and not got:
+			got = true
+			bt = car.boost_t
+		if got and car.boost_t <= 0.0:
+			break
+	_ck(got and bt > 0.7 and mxc >= 0.6, "漂移加速：攒了 %.2fs，出弯给加速 %s（时长 %.1fs），漂移结束车速 %.0fkm/h" % [mxc, got, bt, car.kmh])
+	# 漂移车速：全油门稳住的速度（v2.12 约 170，以前约 150）
+	car.teleport(sim_p0, 0.0, Vector3(34, 0, 0))
+	await hold(0.2, 1, 0, 0, false)
+	await hold(0.35, 1, 0, -1, true)
+	for i in 540:
+		car.in_steer = -0.75
+		car.in_throttle = 1.0
+		car.in_hand = false
+		await get_tree().physics_frame
+	_ck(car.drift_on and car.kmh > 150.0, "漂移中全油门 4.5 秒：车速 %.0fkm/h（仍在漂=%s；以前稳在 150 以下）" % [car.kmh, car.drift_on])
+
+# 道具（离线，不连网）：捡箱子、氮气、护盾、油渍打滑、震荡雷、冲击波的效果
+func _item_tests() -> void:
+	car.set_car(0, 0)
+	car.assist = 0
+	items.start(world.track, car.wall_lat)
+	_ck(items.boxes.size() == 12, "道具箱：每圈 3 排 × 4 个 = %d" % items.boxes.size())
+	var b: Dictionary = items.boxes[0]
+	var bp: Vector3 = b["pos"]
+	car.teleport(bp - Vector3(0, 0.9, 0), 0.0)
+	for i in 6:
+		await get_tree().physics_frame
+		items.tick(1.0 / 120.0, false)
+	_ck(items.held != "" and float(b["t"]) > 0.0, "开过道具箱拿到：%s，箱子 %.1f 秒后重生" % [items.held, float(b["t"])])
+	items.held = ""
+	# 氮气：100km/h 松油门 1.2 秒，开氮气的要快得多
+	car.teleport(sim_p0, 0.0, Vector3(28, 0, 0))
+	await hold(0.3, 0, 0, 0, false)
+	var v0 := car.speed
+	await hold(1.2, 0, 0, 0, false)
+	var coast := car.speed - v0
+	car.teleport(sim_p0, 0.0, Vector3(28, 0, 0))
+	await hold(0.3, 0, 0, 0, false)
+	items.held = "nitro"
+	items.use()
+	var v1 := car.speed
+	var bits := car.fx_bits()
+	await hold(1.2, 0, 0, 0, false)
+	_ck((bits & 1) != 0 and car.speed - v1 > coast + 8.0, "氮气：1.2 秒 %+.1f m/s（不开 %+.1f），效果位 %d" % [car.speed - v1, coast, bits])
+	# 油渍：100km/h 直行压上去，打滑甩头、掉速，之后自己恢复
+	car.teleport(sim_p0, 0.0, Vector3(28, 0, 0))
+	await hold(0.3, 1, 0, 0, false)
+	var h0 := car.heading()
+	var vs := car.speed
+	_ck(car.item_hit("oil", 1.0), "油渍打中（没护盾）")
+	var turn := 0.0
+	for i in 72:
+		car.in_throttle = 1.0
+		await get_tree().physics_frame
+		turn = maxf(turn, absf(rad_to_deg(wrapf(car.heading() - h0, -PI, PI))))
+	var v_after := car.speed
+	var bit4 := car.fx_bits() & 4
+	await hold(3.0, 1, 0, 0, false)
+	# hit_t 按真实时间到期，--fixed-fps 120 的模拟比真实时间快：再等它真到期（最多 3 秒真实时间）
+	var hit_ms := Time.get_ticks_msec()
+	while car.hit_t > 0.0 and Time.get_ticks_msec() - hit_ms < 3000:
+		await get_tree().physics_frame
+	_ck(turn > 50.0 and v_after < vs * 0.8 and bit4 != 0 and car.hit_t <= 0.0 and absf(car.beta) < 10.0, "油渍：车头甩过 %.0f°、%.0f→%.0fkm/h，3 秒后恢复（侧滑 %.1f°）" % [turn, vs * 3.6, v_after * 3.6, car.beta])
+	# 护盾挡掉震荡雷
+	car.use_shield()
+	var took := car.item_hit("mine", 1.0)
+	_ck(not took and car.shield_t <= 0.0, "护盾挡下震荡雷，护盾消失")
+	# 震荡雷：被弹起、掉速
+	car.teleport(sim_p0, 0.0, Vector3(28, 0, 0))
+	await hold(0.3, 1, 0, 0, false)
+	vs = car.speed
+	car.item_hit("mine", -1.0)
+	await ticks(2)
+	var vy := car.linear_velocity.y
+	await ticks(10)
+	_ck(vy > 2.5 and car.speed < vs * 0.6, "震荡雷：向上 %.1f m/s，%.0f→%.0fkm/h" % [vy, vs * 3.6, car.speed * 3.6])
+	await hold(1.5, 0, 1, 0, false)
+	items.stop()
+	_ck(car.shield_t <= 0.0 and car.nitro_t <= 0.0 and items.boxes.is_empty(), "道具结束：清掉箱子和效果")
+
+# 联网更新的验签：用发布私钥签好的测试清单要能验过，改一个字节就要验不过；本机版本信息能读到
+func _update_tests() -> void:
+	var good := "{\"data\": \"eyJwbGF0IjoidGVzdCIsImJ1aWxkIjo3LCJuYXRpdmUiOiJ4In0=\", \"sig\": \"fnQbq12lneMmSWXhRPDseH75JwHPnx4yYPnNkIwpf5K5sNZuR5nMN9dvgk8Wj4JaxEaLhJCRuUWsRBRbYRTeppZkxlOQzGIkAhR4ryULUuAVJgsT6ljGKPd8EzQfGeXqLHxV5jzA0iqyw/urMVO1xpKwhab7s/ewH7Lczn3zoa0wFckmbxOwjlAC4liiEGdz+pb+IJYemXEgLMf05EDpV8Sz3NZzSn6H8R8HhzRwGNeoAy9IrU8aQj2z53CQ5xhsyo85/r5NlXq8GAuiTc6JA027s8kbOT5HJ4OCORx4rAk+97ILBfQf54x8bY+qFTTF1psuCU0uvK2DqjSCZTX0yA==\"}"
+	var m := Update.verify(good)
+	_ck(String(m.get("plat", "")) == "test" and int(m.get("build", 0)) == 7, "更新清单验签：正确的签名验过 %s" % str(m))
+	var bad := good.replace("eyJwbGF0IjoidGVzdCIsImJ1aWxkIjo3", "eyJwbGF0IjoidGVzdCIsImJ1aWxkIjo4")
+	_ck(Update.verify(bad).is_empty(), "更新清单验签：改过内容的验不过")
+	_ck(Update.verify("{\"data\":\"\",\"sig\":\"\"}").is_empty() and Update.verify("not json").is_empty(), "更新清单验签：空的、坏的验不过")
+	_ck(String(upd.info.get("content", "")) == "2.12" and String(upd.info.get("native", "")) != "", "本机版本信息：%s（%s）" % [upd.version_text(), str(upd.info)])
 
 # 测试一直在平地上：没撞上坡道、没翻
 func _flat() -> bool:
@@ -1224,6 +1660,8 @@ func _autotest() -> void:
 		world.track.query(car.global_position, -1)
 		# 游乐场满舵乱开会开上倾角椭圆（坡面最陡约 60°），只要求没翻
 		_ck(car.global_position.is_finite() and (free_map() or absf(world.track.q_lat) < 9.2) and car.global_transform.basis.y.y > (0.2 if free_map() else 0.5), "乱开：横偏 %.1f 竖直 %.2f 车速 %.0f" % [world.track.q_lat, car.global_transform.basis.y.y, car.kmh])
+		if not free_map():
+			await _wall_test()
 	# ---- 操控（训练场平地）
 	for asst in 3:
 		for ci in [0, 2, 6]:
@@ -1271,6 +1709,12 @@ func _autotest() -> void:
 				var yr := absf(rad_to_deg(car.angular_velocity.y))
 				_ck(rot > 100.0 and ap > 165.0 and yr < 15.0 and car.sim_free and _flat(), "%s 手刹+满舵 0.9s 车头甩过 %.0f°，松手 3 秒后 ψ %.0f° 横摆 %.0f°/s %.0fkm/h（倒着滑）" % [tag, rot, ap, yr, car.kmh])
 	await _sim_tests()
+	await _boost_test()
+	await _item_tests()
+	# 物理回归（physics_tests.gd）：贴墙过弯更慢、游乐场翻滚环 / 半管 / 碗池不当成墙
+	await PhysicsTests.run(self)
+	_net_v2_tests()
+	_update_tests()
 	car.set_car(0, 0)
 	car.assist = 0
 	# 倒车
@@ -1545,6 +1989,9 @@ func _desktest() -> void:
 	goto_menu()
 	await ticks(30)
 	_ck(Desk.active, "桌面模式已打开")
+	# Mac 画质（均衡档）：两级阴影、泛光 / 色彩调整、更远的可见距离、更高的起步分辨率
+	_ck(world.dist_mul > 1.2 and world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS and world.env.glow_enabled and world.env.adjustment_enabled,
+		"Mac 画质：可见距离 ×%.2f、阴影 %d、泛光 %s、超分 %s、起步分辨率 %.2f" % [world.dist_mul, world.sun.directional_shadow_mode, world.env.glow_enabled, Desk.upscaler_name(), perf.hi])
 	await _press(KEY_ENTER)
 	await ticks(120 * 4)
 	_ck(st == St.PLAY and not car.locked, "回车开始")
@@ -1639,8 +2086,10 @@ func _lan_until(cond: Callable, sec: float, what: String) -> bool:
 	print("  ...  %s（%.1f 秒）" % [what, Net.now() - t0])
 	return true
 
+# Python 对端的日志：每种事件留最后一条；"_n" = 每种事件出现了几次
 func _lan_events(path: String) -> Dictionary:
 	var out := {}
+	var cnt := {}
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		return out
@@ -1650,8 +2099,24 @@ func _lan_events(path: String) -> Dictionary:
 			continue
 		var j = JSON.parse_string(line)
 		if j is Dictionary:
-			out[String(j.get("ev", ""))] = j
+			var k := String(j.get("ev", ""))
+			out[k] = j
+			cnt[k] = int(cnt.get(k, 0)) + 1
+	out["_n"] = cnt
 	return out
+
+# 往下打射线放到地面上（测试里摆车 / 算油渍位置）
+func _lan_ground(p: Vector3) -> Vector3:
+	var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, 8, 0), p - Vector3(0, 30, 0), 1)
+	var h := get_world_3d().direct_space_state.intersect_ray(q)
+	return h.position if not h.is_empty() else p
+
+# 本机地上某人放的某种道具（没有返回空字典）
+func _lan_hazard(who: int, kind: String) -> Dictionary:
+	for h in items.hazards:
+		if int(h["owner"]) == who and String(h["kind"]) == kind:
+			return h
+	return {}
 
 func _lan_wait_sec(sec: float) -> void:
 	var t0 := Net.now()
@@ -1695,19 +2160,39 @@ func _lantest(role: String, args: PackedStringArray) -> void:
 	if shots != "":
 		perf.fixed_scale = 1.0
 		perf.apply()
+	net.log_on = true
 	await ticks(3)
-	if role == "host":
-		await _lantest_host(peer, plog, shots)
-	else:
-		await _lantest_join(peer, plog)
+	match role:
+		"host":
+			await _lantest_host(peer, plog, shots)
+		"cheat":
+			await _lantest_cheat(peer, plog)
+		"relay_host":
+			await _lantest_relay_host(peer, plog)
+		"relay_client":
+			await _lantest_relay_client(peer, plog)
+		"relay_bg":
+			await _lantest_relay_bg(peer, plog)
+		"chaos_host":
+			await _lantest_chaos_host(peer, plog)
+		"chaos_client":
+			await _lantest_chaos_client(peer, plog)
+		_:
+			await _lantest_join(peer, plog)
 	if lan_peer_pid > 0 and OS.is_process_running(lan_peer_pid):
 		OS.kill(lan_peer_pid)
+	_ck(Guard.tampered == "", "本机自检没有误报（%s %s）" % [Guard.tampered, Guard.tamper_what])
 	net.leave()
 	print("LANTEST %s %s fails=%d" % [role, "PASS" if fails == 0 else "FAIL", fails])
 	get_tree().quit(0 if fails == 0 else 1)
 
-# 撞车：前方 30 m 停一辆别人的车（傀儡碰撞盒），60 km/h 滑行撞上去：两车等质量，不该把车撞飞
+# 撞车：前方停一辆别人的车（傀儡碰撞盒）。60 km/h 滑行撞上去：两车等质量，不该把车撞飞；
+# 190 km/h 撞上去：v2.12 起要飞起来（规格 §3：互撞强度 ≥ 14 m/s 起飞）
 func _lantest_bump() -> void:
+	await _lantest_bump_at(16.7, 30.0, false)
+	await _lantest_bump_at(52.8, 60.0, true)
+
+func _lantest_bump_at(v_in: float, dist: float, expect_fly: bool) -> void:
 	st = St.PLAY
 	ui.screen = "play"
 	car.locked = false
@@ -1715,11 +2200,13 @@ func _lantest_bump() -> void:
 	var p0 := car.global_position
 	var pz := Puppet.new()
 	add_child(pz)
+	pz.bumped.connect(_on_bump)
 	pz.set_car(String(GameData.cars[2]["id"]), 1)
-	var at := p0 + b.x * 30.0
+	var at := p0 + b.x * dist
 	var smp := {"pos": at, "basis": b, "vel": Vector3.ZERO, "rec": {"steer": 0.0, "flags": 0}, "tele": false}
 	pz.apply(smp, 1.0 / 120.0, true)
-	car.teleport(p0 + Vector3(0, 0.06, 0), atan2(b.x.z, b.x.x), b.x * 16.7)
+	var l0 := car.launches
+	car.teleport(p0 + Vector3(0, 0.06, 0), atan2(b.x.z, b.x.x), b.x * v_in)
 	car.in_throttle = 0.0
 	car.in_brake = 0.0
 	car.in_steer = 0.0
@@ -1739,14 +2226,79 @@ func _lantest_bump() -> void:
 			vy = maxf(vy, absf(car.linear_velocity.y))
 			lift = maxf(lift, car.global_position.y - p0.y)
 	var back := pz.box.global_position.distance_to(at + b.y * (0.22 + pz.box_h * 0.5))
-	_ck(pz.bumps >= 1, "撞上别人的车：检测到 %d 次碰撞" % pz.bumps)
-	_ck(v0 > 12.0 and vmin < v0 * 0.75, "撞后减速：%.1f → %.1f m/s" % [v0, vmin])
-	_ck(vy < 4.0 and lift < 1.2, "没被撞飞：最大竖直速度 %.2f m/s，最高抬起 %.2f m" % [vy, lift])
-	_ck(back < 0.6, "别人的车被撞开后拉回网络位置：差 %.2f m" % back)
+	var tag := "%.0fkm/h 追尾" % (v_in * 3.6)
+	_ck(pz.bumps >= 1, "%s：检测到 %d 次碰撞" % [tag, pz.bumps])
+	_ck(v0 > v_in * 0.7 and vmin < v0 * 0.75, "%s：撞后减速 %.1f → %.1f m/s" % [tag, v0, vmin])
+	if expect_fly:
+		_ck((vy > 3.0 or lift > 1.0) and car.launches > l0, "%s：撞飞起来，最大竖直速度 %.2f m/s，最高抬起 %.2f m（起飞 %d 次）" % [tag, vy, lift, car.launches - l0])
+	else:
+		_ck(vy < 4.0 and lift < 1.2, "%s：没被撞飞，最大竖直速度 %.2f m/s，最高抬起 %.2f m" % [tag, vy, lift])
+		_ck(back < 0.6, "%s：别人的车被撞开后拉回网络位置，差 %.2f m" % [tag, back])
 	pz.queue_free()
 	car.in_brake = 1.0
-	await ticks(60)
+	await ticks(240)
 	car.in_brake = 0.0
+	car.teleport(p0 + Vector3(0, 0.06, 0), atan2(b.x.z, b.x.x))
+	await ticks(30)
+
+# --lantest=host 的道具流程（每条规则都走真实网络）：Python 停在 0 号箱上，房主按 force_next 依次发油渍、油渍、护盾；
+# 本机压上它的油渍、自己捡 3 号箱拿冲击波用掉；Python 不持有的冲击波被拒、吃自己的油渍被收下。b0 / b3 = 0 / 3 号箱（地面），dg = 赛道方向
+func _lantest_host_items(b0: Vector3, b3: Vector3, dg: Vector3, oil_g: Vector3) -> bool:
+	var ok := false
+	# 1) Python 停在 0 号箱上发 pick → 房主核对（离箱子 < 12 m、没幽灵位、手里空、4.5 秒内没捡过这个箱子）→ 按 force_next 发 give（油渍）
+	#    → Python 收到才算拿到，再合法地放下（房主核对手里确实是油渍、位置离车 < 15 m）
+	ok = await _lan_until(func(): return not _lan_hazard(1, "oil").is_empty(), 6.0, "Python 合法拿到油渍并放下")
+	if not ok:
+		return false
+	items.force_next = "oil"            # Python 第二次捡箱子（开跑 10 秒）也给油渍
+	var hz: Dictionary = _lan_hazard(1, "oil")
+	var hzp: Vector3 = hz["pos"]
+	_ck(hzp.distance_to(oil_g) < 1.0 and String(net.held_by.get(1, "?")) == "" and net.hazards.size() == 1, "Python 的油渍在约定位置（差 %.2f m），房主账上它手里已经空了" % hzp.distance_to(oil_g))
+	# 2) Python 发一个手里没有的冲击波 → 房主拒绝：不处理、不转发，违规分 +4（ROOM_STATE 里它的 flag）
+	var rx0 := int(items.stats["pulse_rx"])
+	ok = await _lan_until(func(): return net.item_bad >= 1, 6.0, "Python 不持有的冲击波被房主拒绝")
+	if not ok:
+		return false
+	await ticks(2)
+	_ck(net.ac.get_score(1) >= 3.0 and int(net._player(1).get("flag", 0)) >= 3 and int(items.stats["pulse_rx"]) == rx0, "拒绝后违规分 %.1f（flag %d），本机没收到这个冲击波" % [net.ac.get_score(1), int(net._player(1).get("flag", 0))])
+	# 3) 本机开过去压上 Python 的油渍：先摆到油渍后 14 m（复位一样带 3 秒幽灵位，房主自查不算瞬移），幽灵结束后全油门
+	var hit0 := int(items.stats["hit"])
+	ghost_until = Net.now() + 3.0
+	car.teleport(_lan_ground(oil_g - dg * 14.0) + Vector3(0, 0.06, 0), atan2(dg.z, dg.x))
+	await _lan_wait_sec(3.3)
+	car.in_brake = 0.0
+	car.in_throttle = 1.0
+	ok = await _lan_until(func(): return int(items.stats["hit"]) > hit0, 5.0, "本机压上 Python 的油渍（发 hit，房主核对后转发给 Python）")
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	if not ok:
+		return false
+	await ticks(3)
+	_ck(_lan_hazard(1, "oil").is_empty() and car.hit_t > 0.0, "油渍被吃掉、本机打滑中（%.2f 秒）" % car.hit_t)
+	# 4) 房主自己捡箱子走同一套核对和抽取：摆到 3 号箱后 12 m（幽灵 3 秒），等 Python 第二滩油放下、幽灵结束后让 force_next 给冲击波，开过去捡
+	await _lan_wait_sec(0.8)
+	ghost_until = Net.now() + 3.0
+	car.teleport(_lan_ground(b3 - dg * 12.0) + Vector3(0, 0.06, 0), atan2(dg.z, dg.x))
+	ok = await _lan_until(func(): return net.hazards.size() >= 2 and Net.now() > ghost_until + 0.4, 14.0, "Python 第二次合法拿到油渍并放下（本机幽灵结束）")
+	if not ok:
+		return false
+	items.force_next = "pulse"
+	car.in_brake = 0.0
+	car.in_throttle = 1.0
+	ok = await _lan_until(func(): return items.held == "pulse", 5.0, "本机开过 3 号箱：房主自己的 pick 核对通过，抽到冲击波")
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	if not ok:
+		return false
+	items.force_next = "shield"         # Python 第三次捡箱子（开跑 16 秒）给护盾
+	_on_action("item")
+	_ck(items.held == "" and int(items.stats["used"]) >= 1 and String(net.held_by.get(0, "?")) == "", "本机用冲击波（房主先核对自己的事件，再发给 Python）")
+	# 5) Python 报自己吃掉了自己的第二滩油（开跑 12.5 秒）→ 房主核对后本机删掉
+	ok = await _lan_until(func(): return _lan_hazard(1, "oil").is_empty(), 6.0, "Python 吃掉自己的油渍（hit 核对通过）→ 本机删掉")
+	# 6) Python 合法拿到护盾、用掉：车辆记录第 59 字节带护盾位，房主不算违规
+	ok = await _lan_until(func(): return puppets.has(1) and (int(puppets[1].fx) & 2) != 0, 10.0, "Python 的车带护盾效果位（合法 use 之后）")
+	_ck(net.item_bad == 1 and not net.peers.is_empty(), "只有那个冲击波被拒（核对不过 %d 次），Python 没被踢" % net.item_bad)
+	return true
 
 func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	var mi := GameData.map_index("KuroshioCircuit")
@@ -1757,12 +2309,23 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	goto_menu()
 	await ticks(30)
 	await _lantest_bump()
-	# 先算好自己的发车位：Python 的假车倒计时时停在本机前方 16 m、偏右 3 m（拍名牌），开跑后绕 60 m 的圆
+	# 道具（v2：拿到什么由房主发、用道具要房主核对）：Python 的假车倒计时和开跑后 18 秒都停在 0 号道具箱上（捡箱子、放油渍），
+	# 车头 = 那里的赛道方向，开起来后沿 60 m 的圆往右转。0 号箱在赛道左侧（横向 −4.5）
 	_net_place(0)
 	await ticks(6)
-	var b := car.global_transform.basis
-	var tgt := car.global_position + b.x * 16.0 + b.z * 3.0
-	var c := Net.to_ue(tgt) + Vector3(60, 0, 0)     # Python 客户端的假车从圆上 180° 处出发
+	var bpts := Items.box_points(world.track, car.wall_lat)
+	var b0 := _lan_ground(bpts[0])
+	var b3 := _lan_ground(bpts[3])
+	world.track.query(b0, -1)
+	var dg := Vector3(world.track.q_dir.x, 0, world.track.q_dir.y).normalized()     # 赛道前进方向（Godot）
+	var rg := Vector3(-dg.z, 0, dg.x)                                               # 向右
+	var d_ue := Net.to_ue(dg)
+	var a0 := atan2(-d_ue.x, d_ue.y)                     # 假车在圆上的起点角度：切线 (−sin a, cos a) = 赛道方向
+	var c := Net.to_ue(b0) - Vector3(cos(a0), sin(a0), 0.0) * 60.0
+	var tgt := b0
+	# Python 拿到的第一个油渍放在 0 号箱后 10 m、往右 6 m（赛道横向 +1.5，离它的车 11.7 m < 15 m），本机之后开过去压上
+	var oil_g := _lan_ground(b0 - dg * 10.0 + rg * 6.0)
+	var oil_ue := Net.to_ue(oil_g)
 	goto_menu()
 	await ticks(10)
 	if shots != "":
@@ -1786,10 +2349,16 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	if shots != "":
 		await _cap(shots, "lan_create", 4)
 	_on_action("lan_c_ok")
-	_ck(net.is_host() and net.active() and String(net.room["map"]) == "KuroshioCircuit" and String(net.room["mode"]) == "race" and not net.browsing, "创建竞速房间（房主不再扫描）")
+	_ck(net.is_host() and net.active() and String(net.room["map"]) == "KuroshioCircuit" and String(net.room["mode"]) == "race" and not net.browsing, "创建竞速房间（房主不再找房间，改为在房间界面广播 ROOM）")
+	# 测试比赛只跑二十几秒，“成绩不可能”一条在 --lantest=cheat 里单独测
+	net.ac.skip_finish = true
 	await ticks(4)
-	_lan_py(peer, ["join", "auto", "--name", "PyBot", "--car", String(GameData.cars[1]["id"]), "--ready", "--finish-after", "14", "--leave-after-results",
-		"--center=%.2f,%.2f,%.2f" % [c.x, c.y, c.z], "--log", plog, "--quit-after", "150", "--find-timeout", "40"])
+	# Python：开跑 1 / 10 / 16 秒在 0 号箱上发 pick（房主依次给油渍、油渍、护盾），拿到 0.4 秒后用掉；
+	# 3 秒发一个手里没有的冲击波（应被拒）；12.5 秒报自己吃掉了自己的第二滩油；18 秒后才开车
+	_lan_py(peer, ["join", "auto", "--name", "PyBot", "--car", String(GameData.cars[1]["id"]), "--ready", "--finish-after", "30", "--leave-after-results",
+		"--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0, "--park-until", "18", "--pick-box", "0", "--pick-at", "1,10,16",
+		"--use-delay", "0.4", "--oil-at=%.3f,%.3f,%.3f" % [oil_ue.x, oil_ue.y, oil_ue.z], "--fake-pulse-at", "3", "--hit-own-at", "12.5",
+		"--log", plog, "--quit-after", "170", "--find-timeout", "40"])
 	var ok: bool = await _lan_until(func(): return net.room["players"].size() == 2, 40.0, "Python 加入房间")
 	if not ok:
 		return
@@ -1805,6 +2374,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 		await _cap(shots, "lan_room", 6)
 	_on_action("lan_start")
 	_ck(net.phase() == "loading", "开始比赛 → 加载")
+	items.force_next = "oil"            # 房主抽给任何人的下一个道具：Python 开跑 1 秒的 pick 拿到油渍
 	ok = await _lan_until(func(): return net.phase() == "countdown", 40.0, "两边加载完 → 倒计时")
 	if not ok:
 		return
@@ -1823,9 +2393,29 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 6.0, "GO")
 	if not ok:
 		return
-	car.in_throttle = 0.45
+	var t_go := Net.now()
 	var t_cd := t_cd0
-	await _lan_wait_sec(1.0)
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	_ck(net.items_on() and items.on and items.boxes.size() == 12 and net.item_boxes.size() == 12, "竞速道具开着：道具箱 %d 个，房主核对 pick 用 %d 个" % [items.boxes.size(), net.item_boxes.size()])
+	if shots == "":
+		var items_ok: bool = await _lantest_host_items(b0, b3, dg, oil_g)
+		if not items_ok:
+			return
+	else:
+		# 截图那一遍（软件 Vulkan 约 4 帧/秒，物理跟不上真实时间）：不跑道具流程，摆到 Python 的车后面拍一张比赛画面
+		ghost_until = Net.now() + 3.0
+		car.teleport(_lan_ground(b0 - dg * 12.0 + rg * 3.0) + Vector3(0, 0.06, 0), atan2(dg.z, dg.x))
+		await _lan_wait_sec(1.0)
+		await _cap(shots, "lan_race", 4)
+	# Python 开跑 18 秒后才开车，起步按 24 m/s² 加速到 30 m/s，绕 60 m 的圆
+	ok = await _lan_until(func(): return Net.now() - t_go > 20.5, 20.0, "Python 开起来并到速")
+	if not ok:
+		return
+	if not puppets.has(1):
+		_ck(false, "Python 的车还在（傀儡 %s）" % str(puppets.keys()))
+		return
+	pz = puppets[1]
 	var p1 := pz.global_position
 	var t1 := Net.now()
 	await _lan_wait_sec(1.0)
@@ -1837,18 +2427,19 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	_ck(absf(rad - 60.0) < 2.5, "Python 的车在 60 m 的圆上：半径 %.1f m（坐标换算对）" % rad)
 	var me: Dictionary = net._player(0)
 	_ck(int(me.get("rank", 0)) > 0, "有名次：%d" % int(me.get("rank", 0)))
-	if shots != "":
-		await _cap(shots, "lan_race", 4)
 	_on_action("pause")
 	_ck(st == St.PAUSE and ui.screen == "pause" and net.phase() == "race", "联机暂停：只开菜单，比赛不停")
 	if shots != "":
 		await _cap(shots, "lan_pause", 3)
 	_on_action("resume")
 	_ck(st == St.PLAY and ui.screen == "play", "继续")
-	await _lan_wait_sec(1.5)
+	await _lan_wait_sec(0.5)
+	_ck(net.ac.get_score(0) < 6.0 and not net.self_flagged and net.peers.has(1) and net.ac.get_score(1) < 6.0, "房主自查和对 Python 的判定都没有误报（违规分 %.1f / %.1f）" % [net.ac.get_score(0), net.ac.get_score(1)])
 	car.in_throttle = 0.0
 	car.in_brake = 1.0
 	_net_finish()
+	await ticks(3)
+	_ck(not items.on, "冲线后道具收起")
 	_ck(ui.screen == "lanwait" and int(net.local["finish_ms"]) > 2500, "本机冲线（%d ms）→ 等其他人" % int(net.local["finish_ms"]))
 	await ticks(10)
 	if shots != "":
@@ -1879,7 +2470,13 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	var q: Dictionary = ev.get("quit", {})
 	var rc: Dictionary = q.get("remote_cars", {})
 	_ck(ev.has("joined") and ev.has("results") and ev.has("finish"), "Python 那边走完流程：%s" % str(ev.keys()))
+	_ck(shots != "" or (ev.has("item_rx_hit") and ev.has("item_rx_pulse")), "Python 收到本机的道具事件：吃掉油渍 hit=%s、冲击波 pulse=%s" % [ev.has("item_rx_hit"), ev.has("item_rx_pulse")])
+	var evn: Dictionary = ev.get("_n", {})
+	_ck(shots != "" or (int(evn.get("give", 0)) == 3 and int(evn.get("use", 0)) == 3 and int(evn.get("fake_pulse", 0)) == 1 and int(evn.get("hit_own", 0)) == 1), "Python 收到房主的 give %d 个（油渍、油渍、护盾）、用掉 %d 个" % [int(evn.get("give", 0)), int(evn.get("use", 0))])
+	_ck((shots != "" or ev.has("flag")) and not ev.has("kicked") and int(q.get("mac_bad", -1)) == 0, "Python 在 ROOM_STATE 里看到自己的违规分（flag），没被踢，收到的包 MAC 全对")
 	_ck(shots != "" or int(rc.get("0", 0)) / span > 15.0, "Python 收到本机的车：%d 条 / %.1f 秒（每秒 %.1f，房主每秒发 30）" % [int(rc.get("0", 0)), span, int(rc.get("0", 0)) / span])
+	if shots == "":
+		_lan_py_clean(ev, "Python 客户端对本机的车")
 	_on_action("lan_back")
 	_ck(ui.screen == "menu" and not net.browsing, "返回主菜单并停止找房间")
 
@@ -1913,13 +2510,14 @@ func _lantest_join(peer: String, plog: String) -> void:
 	if not ok:
 		return
 	_ck(free_map() and String(GameData.MAPS[loaded_map]["id"]) == "TrainingPark", "载入的是游乐场")
+	_ck(not items.on and not net.items_on(), "自由驾驶没有道具")
 	ok = await _lan_until(func(): return puppets.has(0) and puppets[0].visible, 3.0, "看到房主的车")
 	if not ok:
 		return
 	var pz: Puppet = puppets[0]
 	car.in_throttle = 0.4
 	var t_free := Net.now()
-	await _lan_wait_sec(1.0)
+	await _lan_wait_sec(2.0)          # Python 的假车起步按 24 m/s² 加速（瞬间到速会被判“加速异常”），1.25 秒到 30 m/s
 	var p1 := pz.global_position
 	var t1 := Net.now()
 	await _lan_wait_sec(1.0)
@@ -1928,6 +2526,7 @@ func _lantest_join(peer: String, plog: String) -> void:
 	var rad := Vector2(pz.global_position.x, pz.global_position.z).length()
 	_ck(spd > 26.0 and spd < 34.0 and absf(rad - 60.0) < 2.5, "房主的车在跑：%.1f m/s（量了 %.2f 秒），半径 %.1f m" % [spd, el, rad])
 	_ck(pz.name_tag == "PyHost", "名牌 %s" % pz.name_tag)
+	_ck(not net.flagged(0) and net.cac.get_score(0) < 1.0 and net.mac_bad == 0, "本机检查房主的车没有误报（%.1f 分），收到的包 MAC 全对" % net.cac.get_score(0))
 	_on_action("reset")
 	_ck(Net.now() < ghost_until, "复位后 3 秒幽灵")
 	car.in_throttle = 0.0
@@ -1937,12 +2536,812 @@ func _lantest_join(peer: String, plog: String) -> void:
 	_ck(puppets.is_empty(), "回房间后清掉别人的车")
 	ok = await _lan_until(func(): return not net.active() and ui.screen == "lan" and ui.lan_modal == "msg", 15.0, "房主关房间 → 提示")
 	print("  提示：", ui.lan_msg)
+	_ck(ui.lan_msg == "房主关闭了房间", "是房主关了房间，不是本机被踢 / 掉线：%s" % ui.lan_msg)
 	await _lan_wait_sec(1.0)
 	var ev := _lan_events(plog)
 	var q: Dictionary = ev.get("quit", {})
 	var rc: Dictionary = q.get("remote_cars", {})
 	_ck(ev.has("join") and ev.has("loaded"), "Python 房主那边看到加入和加载：%s" % str(ev.keys()))
 	_ck(int(rc.get("1", 0)) > 60, "Python 房主收到本机的车：%d 条（自由驾驶开始后 %.0f 秒）" % [int(rc.get("1", 0)), Net.now() - t_free])
+	_lan_py_clean(ev, "Python 房主对本机")
+
+# Python 那边的日志里不能有违规 / 踢人（故意作弊的那几轮除外）：房主记的 violation / kick / self_violation，客户端本机检查的 local_flag、被踢 kicked
+func _lan_py_clean(ev: Dictionary, who: String) -> void:
+	var n: Dictionary = ev.get("_n", {})
+	var bad: Array = []
+	for k in ["violation", "kick", "self_violation", "local_flag", "kicked", "item_bad", "room_changed", "relay_too_big"]:
+		if int(n.get(k, 0)) > 0:
+			bad.append("%s×%d %s" % [k, int(n[k]), str(ev.get(k, {}))])
+	_ck(bad.is_empty(), "%s：没有违规 / 踢人 %s" % [who, str(bad)])
+
+# ------------------------------------------------------------------ 联网房间（经服务器中转）测试：CI 本机起 tools/net/relay/apex_relay.py（明文 ws + UDP），
+# --relay-url=ws://127.0.0.1:4340/ws 让游戏和 Python 都连它。relay_host：本机建联网房间（UDP 加速），Python 按房间号加入、带道具跑完一局；
+# relay_client：Python 建房，本机在列表里看到、输入房间号（小写）加入，比赛中本机断一次 WebSocket 再续上
+func _relay_py_args() -> Array:
+	return ["--relay", RelayLink.url_override if RelayLink.url_override != "" else RelayLink.URL]
+
+func _lantest_relay_host(peer: String, plog: String) -> void:
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	Save.car = 0
+	car.set_car(Save.car, int(Save.paints[Save.car]))
+	load_map(mi)
+	goto_menu()
+	await ticks(20)
+	# Python 的假车停在 0 号道具箱上（同 --lantest=host）：开跑 1 秒 pick，房主给油渍，它放下
+	_net_place(0)
+	await ticks(6)
+	var bpts := Items.box_points(world.track, car.wall_lat)
+	var b0 := _lan_ground(bpts[0])
+	world.track.query(b0, -1)
+	var dg := Vector3(world.track.q_dir.x, 0, world.track.q_dir.y).normalized()
+	var d_ue := Net.to_ue(dg)
+	var a0 := atan2(-d_ue.x, d_ue.y)
+	var c := Net.to_ue(b0) - Vector3(cos(a0), sin(a0), 0.0) * 60.0
+	goto_menu()
+	await ticks(10)
+	_on_action("lan")
+	_on_action("lan_tab:1")
+	_ck(ui.screen == "lan" and ui.lan_tab == 1 and net.relay_browsing and not net.browsing, "联机界面切到“联网房间”页签（不找局域网房间）")
+	var ok: bool = await _lan_until(func(): return net.relay != null and net.relay.is_ready(), 15.0, "连上中转服务器（WELCOME）")
+	if not ok:
+		return
+	_ck(net.relay.max_data == 16000 and net.relay.max_udp == 1200, "WELCOME 的上限：WebSocket 16000、UDP 1200（%d / %d）" % [net.relay.max_data, net.relay.max_udp])
+	await _lan_wait_sec(2.5)
+	_ck(net.relay_rooms.is_empty(), "列表是空的（本机起的中转没有别的房间）：%d" % net.relay_rooms.size())
+	_on_action("lan_create")
+	_on_action("lan_c_map:%d" % mi)
+	_on_action("lan_c_mode:0")
+	_on_action("lan_c_priv:0")
+	_on_action("lan_c_ok")
+	_ck(net.is_host() and net.via_relay and net.sock == null and String(net.room["mode"]) == "race" and bool(net.room.get("items", false)), "建联网竞速房间（带道具；不开局域网端口）")
+	ok = await _lan_until(func(): return net.relay_code.length() == 4, 10.0, "拿到房间号")
+	if not ok:
+		return
+	var code := net.relay_code
+	print("  房间号 ", code)
+	net.ac.skip_finish = true
+	ok = await _lan_until(func(): return net.relay.udp_state == "ok", 6.0, "UDP 加速握手成功")
+	_lan_py(peer, ["join", code] + _relay_py_args() + ["--relay-udp", "--name", "PyNet", "--car", String(GameData.cars[1]["id"]), "--ready",
+		"--finish-after", "30", "--leave-after-results", "--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0, "--park-until", "14",
+		"--pick-box", "0", "--pick-at", "1", "--use-delay", "0.4", "--log", plog, "--quit-after", "170"])
+	ok = await _lan_until(func(): return net.room["players"].size() == 2, 30.0, "Python 按房间号加入")
+	if not ok:
+		return
+	var py: Dictionary = net.room["players"][1]
+	_ck(String(py.get("name", "")) == "PyNet" and String(net.peers[1]["ip"]) == Net.RELAY_IP and int(net.peers[1]["port"]) == 1, "房间里是经中转来的 Python（peer 1）：%s" % str(py))
+	ok = await _lan_until(func(): return bool(net._player(1).get("ready", false)), 10.0, "Python 准备好")
+	if not ok:
+		return
+	# ROOM_STATE 撑到 1300 字节左右（模拟 5–6 人的房间；在 UDP 上限 1200 和以前的 1400 之间）：超过 1200 的要走 WebSocket，Python 照样收得到
+	var base := JSON.stringify(net._state_json(Net.now())).to_utf8_buffer().size()
+	Net.pad_state = maxi(0, 1300 - 16 - base - 10)
+	var padded := JSON.stringify(net._state_json(Net.now())).to_utf8_buffer().size() + 16
+	_ck(padded > 1250 and padded < 1350, "撑大以后 ROOM_STATE 一个包 %d 字节（1200–1400 之间）" % padded)
+	_on_action("lan_start")
+	items.force_next = "oil"
+	ok = await _lan_until(func(): return net.phase() == "countdown", 40.0, "两边加载完 → 倒计时")
+	if not ok:
+		return
+	_ck(net._relay_sent.contains("\"lock\":true"), "比赛期间房间在中转上锁住（不让新人加入）：%s" % net._relay_sent)
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 6.0, "GO")
+	if not ok:
+		return
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	ok = await _lan_until(func(): return not _lan_hazard(1, "oil").is_empty(), 8.0, "Python 经中转 pick → 房主核对发 give → 它放下油渍（房主核对后本机也有）")
+	await _lan_wait_sec(8.0)
+	ok = await _lan_until(func(): return puppets.has(1) and puppets[1].visible, 3.0, "看到 Python 的车")
+	_ck(net.ac.get_score(1) < 6.0 and net.mac_bad == 0, "对 Python 的判定没有误报（%.1f 分），MAC 全对" % net.ac.get_score(1))
+	_net_finish()
+	ok = await _lan_until(func(): return net.phase() == "results", 40.0, "Python 冲线 → 结算")
+	if not ok:
+		return
+	_on_action("lan_return")
+	ok = await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 3.0, "房主返回房间")
+	_ck(net._relay_sent.contains("\"lock\":false"), "回大厅后解锁：%s" % net._relay_sent)
+	ok = await _lan_until(func(): return net.room["players"].size() == 1, 12.0, "Python 结算后离开（中转 PEER 离开立刻释放槽）")
+	var rs: Dictionary = net.relay.stats
+	_ck(int(rs.get("tx_udp", 0)) > 200 and int(rs.get("too_big", 0)) == 0, "房主的数据走 UDP 加速：UDP 发 %d、WebSocket 发 %d、超长 %d" % [int(rs.get("tx_udp", 0)), int(rs.get("tx_ws", 0)), int(rs.get("too_big", 0))])
+	_ck(int(rs.get("tx_big", 0)) > 5, "撑大的 ROOM_STATE（1300 字节左右，> UDP 上限 1200）走 WebSocket 发了 %d 个，Python 照样跟着走完一局" % int(rs.get("tx_big", 0)))
+	Net.pad_state = 0
+	_on_action("lan_leave")
+	_ck(not net.active() and ui.screen == "lan" and net.relay_browsing and ui.lan_tab == 1, "关房间回联网房间列表")
+	await _lan_wait_sec(1.5)
+	var ev := _lan_events(plog)
+	var q: Dictionary = ev.get("quit", {})
+	var qr: Dictionary = q.get("relay", {})
+	var evn: Dictionary = ev.get("_n", {})
+	_ck(ev.has("relay_joined") and ev.has("joined") and ev.has("results") and ev.has("relay_udp_ok"), "Python 那边：按房间号加入、UDP 加速、看到结算：%s" % str(ev.keys()))
+	_ck(int(evn.get("give", 0)) >= 1 and int(evn.get("use", 0)) >= 1 and int(q.get("mac_bad", -1)) == 0, "Python 收到 give %d 个、用掉 %d 个，收到的包 MAC 全对" % [int(evn.get("give", 0)), int(evn.get("use", 0))])
+	_ck(int(qr.get("tx_udp", 0)) > 200 and int(q.get("remote_cars", {}).get("0", 0)) > 300, "Python 经 UDP 发 %d 帧，收到本机的车 %d 条" % [int(qr.get("tx_udp", 0)), int(q.get("remote_cars", {}).get("0", 0))])
+	_lan_py_clean(ev, "Python 客户端（联网房间）")
+	_on_action("lan_back")
+	_ck(ui.screen == "menu" and not net.relay_browsing, "返回主菜单")
+	await _lan_wait_sec(0.5)
+	_ck(net.relay == null, "不在列表、不在房间：中转连接关掉")
+
+func _lantest_relay_client(peer: String, plog: String) -> void:
+	Save.map = 0
+	load_map(0)
+	goto_menu()
+	await ticks(10)
+	# --pad-state：Python 房主的 ROOM_STATE 撑到 3 KB 多（模拟 5–8 人的房间），经中转要走 WebSocket，本机照样收
+	_lan_py(peer, ["host"] + _relay_py_args() + ["--name", "PyNetHost", "--room", "Py 联网房", "--map", "FujiSakura", "--mode", "race", "--autostart", "2",
+		"--finish-after", "24", "--rounds", "1", "--no-items", "--center=0,0,0", "--pad-state", "3000", "--log", plog, "--quit-after", "150"])
+	_on_action("lan")
+	_on_action("lan_tab:1")
+	var ok: bool = await _lan_until(func(): return net.relay_rooms.size() > 0, 20.0, "联网房间列表里出现 Python 的房间")
+	if not ok:
+		return
+	var r: Dictionary = net.relay_rooms[0]
+	var code := String(r.get("code", ""))
+	_ck(String(r.get("name", "")) == "Py 联网房" and String(r.get("map", "")) == "FujiSakura" and String(r.get("mode", "")) == "race" and int(r.get("players", 0)) == 1 and not bool(r.get("lock", true)) and code.length() == 4
+		and r.has("chaos") and not bool(r["chaos"]), "房间信息（中转的列表也带 chaos）：%s" % str(r))
+	# 输入房间号（小写也行）
+	_on_action("lan_code")
+	_ck(ui.lan_modal == "text" and ui.lan_edit != null and ui.lan_edit.max_length == 4, "输入房间号的输入框（最多 4 位）")
+	if ui.lan_edit != null:
+		ui.lan_edit.text = code.to_lower()
+	_on_action("lan_text_ok")
+	_ck(net.via_relay and net.joining(), "按房间号加入：%s" % code)
+	ok = await _lan_until(func(): return net.active(), 15.0, "加入联网房间（JOINED → LAN JOIN → JOIN_RESULT）")
+	if not ok:
+		return
+	var hev := _lan_events(plog)
+	var hroom := int(hev.get("host", {}).get("room", -1))
+	_ck(net.slot == 1 and net.relay_code == code and net.join_room == hroom and net.sock == null, "槽 %d，房间号 %s，会话 key 用 JOIN_RESULT 里的房间号 %d（Python 房主 %d），不开局域网端口" % [net.slot, net.relay_code, net.join_room, hroom])
+	_on_action("lan_start")
+	_ck(bool(net.local["ready"]), "准备")
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 50.0, "房主开始 → 加载 → 倒计时 → 开跑")
+	if not ok:
+		return
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	ok = await _lan_until(func(): return puppets.has(0) and puppets[0].visible, 3.0, "看到房主的车")
+	ok = await _lan_until(func(): return net.relay.udp_state == "ok", 5.0, "本机 UDP 加速（服务器开放了 UDP）")
+	await _lan_wait_sec(3.0)
+	# 断一次 WebSocket（模拟手机切网络）：15 秒内自动续上，房间和槽都在
+	var res0 := net.relay.resumed
+	net.relay.debug_drop()
+	_ck(net.relay.state == "lost", "WebSocket 断开 → 等续上")
+	ok = await _lan_until(func(): return net.relay != null and net.relay.resumed > res0 and net.relay.is_ready(), 8.0, "续上（resume）")
+	if not ok:
+		return
+	await _lan_wait_sec(2.0)
+	_ck(net.active() and net.phase() == "race" and net.slot == 1, "续上后还在比赛里（槽 %d）" % net.slot)
+	var rc0 := int(puppets[0].visible) if puppets.has(0) else 0
+	_ck(rc0 == 1 and net.cac.get_score(0) < 6.0 and net.mac_bad == 0, "续上后照常收到房主的车，没有误报，MAC 全对")
+	# 只丢下行 UDP 一会儿（模拟手机换网络）：1.5 秒收不到 UDP 包 → 在 WebSocket 上发 UDP_OFF（服务器全改走 WebSocket）、
+	# 自己 DATA 也改走 WebSocket、重新握手，恢复后再走 UDP；这期间照样收得到房主的车
+	ok = await _lan_until(func(): return net.relay.udp_state == "ok", 5.0, "续上后 UDP 重新握手")
+	var stale0 := int(net.relay.stats.get("udp_stale", 0))
+	var off0 := int(net.relay.stats.get("udp_off", 0))
+	var tx_ws0 := int(net.relay.stats.get("tx_ws", 0))
+	var rx_ws0 := int(net.relay.stats.get("rx_ws", 0))
+	net.relay.debug_udp_blackhole(3.5)
+	ok = await _lan_until(func(): return int(net.relay.stats.get("udp_stale", 0)) > stale0, 3.0, "UDP 1.5 秒没收到包 → 改走 WebSocket、重新握手")
+	_ck(int(net.relay.stats.get("udp_off", 0)) > off0, "在 WebSocket 上发了 UDP_OFF（服务器马上全改走 WebSocket）")
+	await _lan_wait_sec(1.5)
+	_ck(int(net.relay.stats.get("rx_ws", 0)) - rx_ws0 > 20 and puppets.has(0) and puppets[0].visible, "下行 UDP 不通的时候房主的数据从 WebSocket 来（%d 帧），照样看得到房主的车" % (int(net.relay.stats.get("rx_ws", 0)) - rx_ws0))
+	_ck(int(net.relay.stats.get("tx_ws", 0)) - tx_ws0 > 5, "UDP 不通的时候 DATA 改走 WebSocket（%d 帧）" % (int(net.relay.stats.get("tx_ws", 0)) - tx_ws0))
+	ok = await _lan_until(func(): return net.relay.udp_state == "ok" and Net.now() - net.relay.udp_rx < 1.0, 8.0, "UDP 恢复")
+	_ck(net.active() and net.phase() == "race" and net.slot == 1, "UDP 断了又好，比赛照常")
+	_net_finish()
+	ok = await _lan_until(func(): return net.phase() == "results", 30.0, "Python 冲线 → 结算")
+	ok = await _lan_until(func(): return not net.active() and ui.screen == "lan" and ui.lan_modal == "msg", 25.0, "房主结束后关房 → 提示")
+	print("  提示：", ui.lan_msg)
+	_ck(net.relay_browsing and ui.lan_tab == 1, "回到联网房间列表")
+	await _lan_wait_sec(1.0)
+	var ev := _lan_events(plog)
+	var q: Dictionary = ev.get("quit", {})
+	_ck(ev.has("relay_open") and ev.has("relay_peer_in") and ev.has("join") and ev.has("remote_finish"), "Python 房主那边：建房、中转报有人进来、LAN 加入、收到冲线：%s" % str(ev.keys()))
+	_ck(int(q.get("remote_cars", {}).get("1", 0)) > 300 and int(q.get("mac_bad", -1)) == 0, "Python 房主收到本机的车 %d 条（断线续上期间也接得上），MAC 全对" % int(q.get("remote_cars", {}).get("1", 0)))
+	var qr2: Dictionary = q.get("relay", {})
+	_ck(int(qr2.get("tx_big", 0)) > 5 and int(qr2.get("too_big", 0)) == 0, "Python 房主撑大的 ROOM_STATE 走 WebSocket 发了 %d 个，本机照样跟着走完一局" % int(qr2.get("tx_big", 0)))
+	_lan_py_clean(ev, "Python 房主（联网房间）对本机")
+	_ck(ui.lan_msg == "房主关闭了房间", "是房主关了房间，不是本机被踢 / 掉线：%s" % ui.lan_msg)
+
+# --lantest=relay_bg：切后台超过 8 秒再回来（iOS 上必现的“幽灵成员”）。Python 在中转上建房（--no-timeout-kick：像老版本房主，
+# 8 秒超时移除时不让中转踢人），本机按房间号加入；然后模拟切后台：WebSocket 直接断掉（iOS 后台会断套接字）+ 主循环停 9 秒。
+# 回来以后：本机按 8 秒没收到房主判掉线、离开房间（这时连接正在重连，LEAVE 发不出去）；续上后服务器还当我们在房间里 → 补发 LEAVE；
+# 然后马上能建新的联网房间（中转那边不留幽灵成员，也不会报错）
+func _lantest_relay_bg(peer: String, plog: String) -> void:
+	Save.map = 0
+	load_map(0)
+	goto_menu()
+	await ticks(10)
+	_lan_py(peer, ["host"] + _relay_py_args() + ["--name", "PyBgHost", "--room", "Py 切后台", "--map", "FujiSakura", "--mode", "race", "--autostart", "9",
+		"--no-items", "--no-timeout-kick", "--log", plog, "--quit-after", "80"])
+	_on_action("lan")
+	_on_action("lan_tab:1")
+	if net.relay != null:
+		net.relay.use_udp = false          # 只走 WebSocket：切后台时攒在 UDP 套接字里的包不会让本机以为房主还在
+	var ok: bool = await _lan_until(func(): return net.relay_rooms.size() > 0, 20.0, "联网房间列表里出现 Python 的房间")
+	if not ok:
+		return
+	var code := String(net.relay_rooms[0].get("code", ""))
+	_on_action("lan_code")
+	if ui.lan_edit != null:
+		ui.lan_edit.text = code
+	_on_action("lan_text_ok")
+	ok = await _lan_until(func(): return net.active() and net.slot >= 1, 15.0, "按房间号 %s 加入" % code)
+	if not ok:
+		return
+	await _lan_wait_sec(2.0)
+	var link: RelayLink = net.relay
+	var res0 := link.resumed
+	# 切后台：套接字被系统断掉，主循环停 9 秒（超过 8 秒的掉线判定）
+	link.debug_drop()
+	OS.delay_msec(9000)
+	ok = await _lan_until(func(): return not net.active(), 5.0, "回来后按 8 秒没收到房主判掉线、离开房间（这时连接还在重连）")
+	ok = await _lan_until(func(): return net.relay != null and net.relay.resumed > res0 and net.relay.is_ready(), 12.0, "连接续上（resume）")
+	if not ok:
+		return
+	ok = await _lan_until(func(): return int(net.relay.stats.get("leave_late", 0)) >= 1 and net.relay.code == "", 5.0,
+		"续上后服务器还当我们在房间里 → 补发 LEAVE（不留幽灵成员）")
+	await _lan_wait_sec(1.0)
+	var ev := _lan_events(plog)
+	_ck(ev.has("relay_peer_out"), "Python 房主那边：中转报本机离开了房间：%s" % str(ev.get("relay_peer_out", {})))
+	# 马上建一个新的联网房间：不报错、拿到房间号
+	_on_action("lan_create")
+	_on_action("lan_c_mode:0")
+	_on_action("lan_c_priv:0")
+	_on_action("lan_c_ok")
+	ok = await _lan_until(func(): return net.is_host() and net.via_relay and net.relay_code.length() == 4, 10.0, "切后台回来以后马上能建新的联网房间")
+	_ck(net.relay_error == "" and net.relay_code != code, "建房没有报错（%s），新房间号 %s（原来的 %s）" % [net.relay_error, net.relay_code, code])
+	_on_action("lan_leave")
+	await _lan_wait_sec(1.0)
+	_lan_py_clean(ev, "Python 房主（切后台）")
+
+# ------------------------------------------------------------------ 随机效果（联机部分）测试：间隔缩到 4 秒、轮盘 1 秒，按顺序出 freeze、rocket、launch、tp_fwd、swap，
+# “一人 / 最后一名”都选槽 1（--chaos-to 的效果），乾坤大挪移是两人（房主和槽 1）。效果由本机的 Chaos 节点真的加上（chaos_log 另记一份给测试看）。
+# chaos_host：本机当房主，Python 客户端把效果加到它的假车上，本机在它的车辆记录里看到每个效果；乾坤大挪移本机也被换走；反作弊（含房主自查）不误判；
+# chaos_client：Python 当房主，本机按 n 去重收到每个效果、生效时刻间隔对、效果加到本机车上、ROOM_STATE 带 chaos / chaos_next，Python 房主对本机不误判
+const CHAOS_SEQ := ["freeze", "rocket", "launch", "tp_fwd", "swap"]
+
+# JSON 里的数字是 float：比较槽号列表前先转成 int
+static func _int_arr(a: Variant) -> Array:
+	var out: Array = []
+	if a is Array:
+		for x in a:
+			out.append(int(x))
+	return out
+
+func _chaos_test_on() -> void:
+	Net.chaos_every = 4.0
+	Net.chaos_delay_ms = 1000
+	Net.chaos_seq = CHAOS_SEQ.duplicate()
+	Net.chaos_to = 1
+	chaos_log.clear()
+
+func _lantest_chaos_host(peer: String, plog: String) -> void:
+	_chaos_test_on()
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	# 两车极速不同：本机 Falco（290 km/h，车速上限 80.6 × 1.12 + 8 = 98 m/s），Python 开 Agunta（375 km/h）、车速 100 m/s。
+	# 乾坤大挪移把 100 m/s 换给本机：房主自查要按表里 swap 的“速度 ×1.4、5 秒”放宽（不放宽就判车速异常），也不能判加速异常
+	Save.car = 4
+	car.set_car(4, int(Save.paints[4]))
+	load_map(mi)
+	goto_menu()
+	await ticks(10)
+	_on_action("lan")
+	_on_action("lan_create")
+	_on_action("lan_c_map:%d" % mi)
+	_on_action("lan_c_mode:0")
+	_on_action("lan_c_items:0")
+	_on_action("lan_c_chaos:1")
+	_on_action("lan_c_ok")
+	_ck(net.is_host() and bool(net.room.get("chaos", false)) and net._summary().get("chaos", false) == true, "建房时打开随机效果：房间设置和 ROOM 摘要都带 chaos")
+	net.ac.skip_finish = true
+	_lan_py(peer, ["join", "auto", "--name", "PyChaos", "--car", String(GameData.cars[2]["id"]), "--speed", "100", "--ready", "--log", plog, "--quit-after", "90", "--find-timeout", "40"])
+	var ok: bool = await _lan_until(func(): return net.room["players"].size() == 2 and bool(net._player(1).get("ready", false)), 40.0, "Python 加入、准备")
+	if not ok:
+		return
+	_on_action("lan_start")
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 50.0, "加载 → 倒计时 → 开跑")
+	if not ok:
+		return
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	var t_go := net.go_time
+	await ticks(2)
+	_ck(absf(net.chaos_next_in() - 4.0) < 0.3 and int(net._state_json(Net.now()).get("chaos_next", -1)) > 3000, "开跑时“下个效果”倒计时约 4 秒（%.2f），ROOM_STATE 的 chaos_next 对" % net.chaos_next_in())
+	# 每个效果生效后 3.5 秒内，在 Python 的车辆记录里找它的样子（UE 坐标：z 向上）
+	var seen := {}
+	var prev_dist := -1.0
+	var top := float(GameData.cars[2]["top"]) / 3.6
+	var host_hist: Array = []          # [时刻, 房主自己的位置, 水平车速]：乾坤大挪移两边同时换，对方换到的是房主换之前的位置
+	while Net.now() - t_go < 22.0:
+		await get_tree().process_frame
+		var t := Net.now()
+		if not net.host_car.is_empty():
+			var hv: Vector3 = net.host_car["vel"]
+			host_hist.append([t, net.host_car["pos"], Vector2(hv.x, hv.y).length()])
+			if host_hist.size() > 600:
+				host_hist.pop_front()
+		var rec: Dictionary = net._car_of(1)
+		if rec.is_empty():
+			continue
+		for e in chaos_log:
+			var k := String(e["id"])
+			var at := float(e["at"])
+			if seen.has(k) or t < at or t > at + 3.5:
+				continue
+			var v: Vector3 = rec["vel"]
+			var hs := Vector2(v.x, v.y).length()
+			var hit := false
+			match k:
+				"freeze":
+					hit = t > at + 0.2 and hs < 0.5
+				"rocket":
+					hit = hs > top * 1.05
+				"launch":
+					hit = v.z > 4.0 or (rec["pos"] as Vector3).z > 1.5
+				"tp_fwd":
+					hit = prev_dist >= 0.0 and float(rec["dist"]) - prev_dist > 40.0
+				"swap":
+					# 水平距离（Python 的假车高度一直是 0，赛道有高度）；比房主换之前的位置
+					var hp := _pos_before(host_hist, at - 0.05)
+					if hp != Vector3.INF:
+						var pp: Vector3 = rec["pos"]
+						hit = Vector2(pp.x - hp.x, pp.y - hp.y).length() < 25.0
+			if hit:
+				seen[k] = snappedf(t - at, 0.01)
+		prev_dist = float(rec["dist"])
+	var ids: Array = []
+	for e in chaos_log:
+		ids.append(String(e["id"]))
+	_ck(ids.slice(0, 5) == CHAOS_SEQ, "房主按顺序出效果（本机也按同一条处理）：%s" % str(ids))
+	var tos: Array = []
+	for e in chaos_log.slice(0, 5):
+		tos.append(_int_arr(e["to"]))
+	_ck(tos.size() == 5 and tos[0] == [1] and tos[3] == [1] and (tos[4] as Array).size() == 2 and chaos_log[4].has("a") and chaos_log[4].has("b"), "作用对象：%s" % str(tos))
+	var gap_ok := chaos_log.size() >= 5
+	for i in range(1, mini(chaos_log.size(), 5)):
+		gap_ok = gap_ok and absf(float(chaos_log[i]["at"]) - float(chaos_log[i - 1]["at"]) - 4.0) < 0.05
+	_ck(gap_ok and absf(float(chaos_log[0]["at"]) - t_go - 4.0) < 0.05 if chaos_log.size() > 0 else false, "生效时刻：GO 后 4 秒起每 4 秒一个")
+	_ck(seen.size() == 5, "在 Python 的车辆记录里看到每个效果（生效后几秒）：%s" % str(seen))
+	var sw_at := -1.0
+	for e in chaos_log:
+		if String(e["id"]) == "swap":
+			sw_at = float(e["at"])
+	var h0 := _pos_before(host_hist, sw_at - 0.05)
+	var h1 := _pos_before(host_hist, sw_at + 1.0)
+	var hmv := Vector2(h1.x - h0.x, h1.y - h0.y).length() if sw_at > 0.0 and h0 != Vector3.INF and h1 != Vector3.INF else 0.0
+	var ln: int = int(chaos.last_n) if chaos != null else -1
+	_ck(ln >= 4 and hmv > 10.0, "本机的 Chaos 节点处理了每个效果（last_n=%d），乾坤大挪移把房主自己也换走了（%.0f 米）" % [ln, hmv])
+	var my_top := float(GameData.cars[4]["top"]) / 3.6
+	var hs_max := 0.0
+	for e in host_hist:
+		if sw_at > 0.0 and float(e[0]) >= sw_at and float(e[0]) <= sw_at + 2.0:
+			hs_max = maxf(hs_max, float(e[2]))
+	_ck(hs_max > my_top, "换到了更快的车：乾坤大挪移后本机车速 %.0f m/s，超过本机极速 %.0f m/s（下面的反作弊要按放宽判）" % [hs_max, my_top])
+	_ck(net.ac.get_score(1) < 0.5 and net.peers.has(1) and net.ac.get_score(0) < 0.5, "反作弊按放宽窗口判，没有误判（违规分 %.1f / 房主自查 %.1f）" % [net.ac.get_score(1), net.ac.get_score(0)])
+	_on_action("lan_return")
+	ok = await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 5.0, "房主回房间（效果全部结束）")
+	_ck(net.chaos_next_in() < 0.0 and net._effect_out.is_empty() and net.effects_in.is_empty(), "回房间后不再出效果")
+	_on_action("lan_leave")
+	await _lan_wait_sec(1.5)
+	var ev := _lan_events(plog)
+	var n: Dictionary = ev.get("_n", {})
+	_ck(int(n.get("effect_rx", 0)) == chaos_log.size() and int(n.get("effect_apply", 0)) >= 5, "Python 每个效果只收一次（%d / 房主发 %d 个）、到时间加到自己车上（%d）" % [int(n.get("effect_rx", 0)), chaos_log.size(), int(n.get("effect_apply", 0))])
+	_lan_py_clean(ev, "Python 客户端（随机效果）")
+
+# [[时刻, 位置], ...] 里 t 时刻（含）之前最后一个位置；没有返回 INF
+static func _pos_before(h: Array, t: float) -> Vector3:
+	var out := Vector3.INF
+	for e in h:
+		if float(e[0]) > t:
+			break
+		out = e[1]
+	return out
+
+# 局域网房间列表里按名字找（本机上可能还有别的测试在开房）
+func _lan_room_index(nm: String) -> int:
+	for i in net.rooms.size():
+		if String(net.rooms[i].get("name", "")) == nm:
+			return i
+	return -1
+
+func _lantest_chaos_client(peer: String, plog: String) -> void:
+	_chaos_test_on()
+	Save.map = 0
+	load_map(0)
+	goto_menu()
+	await ticks(10)
+	_lan_py(peer, ["host", "--name", "PyChaosHost", "--room", "Py 随机效果", "--map", "FujiSakura", "--mode", "race", "--no-items", "--autostart", "2",
+		"--chaos", "--chaos-every", "4", "--chaos-delay", "1000", "--chaos-seq", ",".join(CHAOS_SEQ), "--chaos-to", "1", "--finish-after", "26",
+		"--rounds", "1", "--center=0,0,0", "--log", plog, "--quit-after", "120"])
+	_on_action("lan")
+	var ok: bool = await _lan_until(func(): return _lan_room_index("Py 随机效果") >= 0, 20.0, "找到 Python 的房间")
+	if not ok:
+		return
+	_ck(bool(net.rooms[_lan_room_index("Py 随机效果")].get("chaos", false)), "房间列表上看到“随机效果”（ROOM 摘要的 chaos）")
+	await _lan_wait_sec(1.5)
+	_on_action("lan_join:%d" % _lan_room_index("Py 随机效果"))
+	ok = await _lan_until(func(): return net.active(), 10.0, "加入")
+	if not ok:
+		return
+	_on_action("lan_start")
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 50.0, "房主开始 → 开跑")
+	if not ok:
+		return
+	car.in_throttle = 0.0
+	car.in_brake = 1.0
+	var t_go := net.go_time
+	await _lan_wait_sec(1.0)
+	_ck(bool(net.room.get("chaos", false)) and net.chaos_next_in() > 1.5 and net.chaos_next_in() < 3.5, "ROOM_STATE 带 chaos，“下个效果”倒计时 %.2f 秒" % net.chaos_next_in())
+	ok = await _lan_until(func(): return chaos_log.size() >= 5, 26.0, "收到 5 个效果")
+	await _lan_wait_sec(1.5)
+	var ns: Array = []
+	var ids: Array = []
+	for e in chaos_log:
+		ns.append(int(e["n"]))
+		ids.append(String(e["id"]))
+	_ck(ns.slice(0, 5) == [0, 1, 2, 3, 4] and ids.slice(0, 5) == CHAOS_SEQ, "每个效果只收一次（连发 3 次按 n 去重）、按顺序：%s %s" % [str(ns), str(ids)])
+	var gap_ok := chaos_log.size() >= 5
+	for i in range(1, mini(chaos_log.size(), 5)):
+		gap_ok = gap_ok and absf(float(chaos_log[i]["at"]) - float(chaos_log[i - 1]["at"]) - 4.0) < 0.3
+	_ck(gap_ok and absf(float(chaos_log[0]["at"]) - t_go - 4.0) < 0.4, "本地生效时刻（收到 + delay）：GO 后约 4 秒起每 4 秒一个")
+	_ck(chaos_log.size() >= 5 and _int_arr(chaos_log[0]["to"]) == [1] and _int_arr(chaos_log[4]["to"]).has(1) and chaos_log[4].has("a") and int(chaos_log[0]["race"]) == net.race_id,
+		"作用对象：前 4 个是本机（槽 1），swap 带 a / b；局号对")
+	_ck(net.relax_w.has(1), "本机也记下放宽窗口（检查别人的车时用）")
+	var ln: int = int(chaos.last_n) if chaos != null else -1
+	_ck(ln >= 4, "本机的 Chaos 节点把每个效果加到了自己车上（last_n=%d）" % ln)
+	_net_finish()
+	ok = await _lan_until(func(): return net.phase() == "results", 30.0, "Python 冲线 → 结算")
+	ok = await _lan_until(func(): return not net.active() and ui.screen == "lan" and ui.lan_modal == "msg", 25.0, "房主关房间")
+	await _lan_wait_sec(1.0)
+	var ev := _lan_events(plog)
+	var n: Dictionary = ev.get("_n", {})
+	_ck(int(n.get("effect_tx", 0)) >= 5, "Python 房主发了 %d 个效果" % int(n.get("effect_tx", 0)))
+	_lan_py_clean(ev, "Python 房主（随机效果）对本机")
+
+# --lantest=cheat：本机开竞速房（不带道具），依次让带 --cheat 的 Python 加入，房主判定后踢掉、原因对；
+# 再让一个不发 DISCOVER 的 Python 靠房主在房间界面的 ROOM 广播 / 反向扫描找到房间加入，它另发的签错的包必须全被丢掉；最后 tamper
+func _lantest_cheat(peer: String, plog: String) -> void:
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	load_map(mi)
+	goto_menu()
+	await ticks(10)
+	_on_action("lan")
+	_on_action("lan_create")
+	_on_action("lan_c_map:%d" % mi)
+	_on_action("lan_c_mode:0")
+	_on_action("lan_c_items:0")
+	_on_action("lan_c_ok")
+	_ck(net.is_host() and String(net.room["mode"]) == "race" and not bool(net.room.get("items", true)), "创建竞速房间（不带道具）")
+	# 1) 车速：记录里报 1.5 倍极速
+	await _lan_cheat_round(peer, plog, 1, ["--cheat", "speed"], "车速异常", true)
+	# 2) 时钟快 10%（变速齿轮）：30 秒以上的窗口、连续 3 次判定才计分（约 40 秒踢掉）
+	await _lan_cheat_round(peer, plog, 2, ["--cheat", "clock"], "游戏速度被修改", true)
+	# 3) 成绩：开跑 6 秒就报冲线（本机知道赛道长）
+	await _lan_cheat_round(peer, plog, 3, ["--finish-after", "6"], "成绩不可能", true)
+	# 4) PLAYER 带 tamper：房间里直接踢
+	await _lan_cheat_round(peer, plog, 4, ["--cheat", "tamper"], "客户端被修改（memory）", false)
+	# 5) 不发 DISCOVER：靠房主在 lobby 阶段的 ROOM 广播 / 反向扫描找到房间；同时另发签错的包（离开、改名、乱飞的车、冲击波）
+	var log5 := plog.replace(".jsonl", "_5.jsonl")
+	var bad0 := net.mac_bad
+	net.last_kick = {}
+	_lan_py(peer, ["join", "auto", "--name", "NoDisc", "--no-discover", "--cheat", "badmac", "--log", log5, "--quit-after", "9", "--find-timeout", "30"])
+	var ok: bool = await _lan_until(func(): return net.room["players"].size() == 2, 30.0, "不发 DISCOVER 的 Python 找到房间并加入")
+	if ok:
+		await _lan_wait_sec(3.0)
+		_ck(net.mac_bad - bad0 >= 10 and net.room["players"].size() == 2 and String(net._player(1).get("name", "")) == "NoDisc" and net.last_kick.is_empty(),
+			"签错的包全丢掉（%d 个），它还在房间里、名字没被改（%s）" % [net.mac_bad - bad0, String(net._player(1).get("name", ""))])
+		ok = await _lan_until(func(): return net.room["players"].size() == 1, 12.0, "它自己正常离开（签对的 LEAVE）")
+		var ev5 := _lan_events(log5)
+		var n5: Dictionary = ev5.get("_n", {})
+		_ck(ev5.has("room") and ev5.has("joined") and int(n5.get("forged", 0)) >= 5 and not ev5.has("kicked"), "Python 那边：没发 DISCOVER（%s）也收到 ROOM、加入，发了 %d 轮签错的包" % [str(ev5.get("client", {}).get("no_discover", "?")), int(n5.get("forged", 0))])
+
+# 一轮作弊测试：带 extra 参数的 Python 加入、准备；race = 要开一局（否则在房间里就该被踢）。踢人原因、房间通知、Python 看到的原因都要对
+func _lan_cheat_round(peer: String, plog: String, n: int, extra: Array, reason: String, race: bool) -> void:
+	var logn := plog.replace(".jsonl", "_%d.jsonl" % n)
+	var argv: Array = ["join", "auto", "--name", "Cheat%d" % n, "--ready", "--log", logn, "--quit-after", "120", "--find-timeout", "30"]
+	argv.append_array(extra)
+	net.last_kick = {}
+	_lan_py(peer, argv)
+	var ok: bool = await _lan_until(func(): return net.room["players"].size() == 2 or not net.last_kick.is_empty(), 30.0, "第 %d 个 Python 加入" % n)
+	if not ok:
+		return
+	if race:
+		ok = await _lan_until(func(): return net.room["players"].size() == 2 and bool(net._player(1).get("ready", false)), 10.0, "它准备好")
+		if not ok:
+			return
+		_on_action("lan_start")
+	ok = await _lan_until(func(): return not net.last_kick.is_empty(), 80.0, "房主判定后踢掉（%s）" % reason)
+	if ok:
+		var want := "反作弊：" + reason
+		var nt: Dictionary = net.room.get("notice", {})
+		_ck(String(net.last_kick.get("reason", "")) == want and net.room["players"].size() == 1, "踢人原因：%s" % String(net.last_kick.get("reason", "")))
+		_ck(String(nt.get("text", "")) == "Cheat%d 因反作弊检测被移出（%s）" % [n, reason], "房间通知：%s" % String(nt.get("text", "")))
+		await _lan_wait_sec(1.0)
+		var ev := _lan_events(logn)
+		_ck(String(ev.get("kicked", {}).get("reason", "")) == want, "Python 那边看到被踢的原因：%s" % str(ev.get("kicked", {})))
+	# 只剩房主一个人比赛不会自己结束：回房间
+	if net.phase() != "lobby":
+		_on_action("lan_return")
+		await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 10.0, "回房间")
+	if lan_peer_pid > 0 and OS.is_process_running(lan_peer_pid):
+		OS.kill(lan_peer_pid)
+	await _lan_wait_sec(0.5)
+
+# ------------------------------------------------------------------ 联机 v2 离线单元测试（--autotest 里调用）
+# MAC 和 Python 参考实现逐字节一致、反作弊判定（伪造的车辆记录序列）、存档纪录签名、本机自检（内存影子、时钟）
+func _ac_rec(t_send: float, pos: Vector3, vel: Vector3, flags := 0, dist := 0.0, fx := 0) -> Dictionary:
+	return {"slot": 1, "flags": flags, "seq": 0, "time": int(round(t_send * 1000.0)) & 0xFFFFFFFF, "pos": pos, "vel": vel, "dist": dist, "fx": fx}
+
+# 喂一串记录（recs[i] 在 recv[i] 时刻收到），返回 {原因: 次数}
+func _ac_feed(ac: AntiCheat, recs: Array, recv: Array, track_len: float, others: Array, uses: Dictionary, check_fx: bool) -> Dictionary:
+	var out := {}
+	for i in recs.size():
+		for v in ac.check(1, recs[i], float(recv[i]), 368.0 / 3.6, track_len, true, others, uses, check_fx, true):
+			out[String(v[0])] = int(out.get(String(v[0]), 0)) + 1
+	return out
+
+# 匀速直线（UE 坐标 +X），30Hz，收到时刻带 0–40ms 抖动；k = 发送方时钟快多少倍；vrep = 记录里报的车速（默认照实）
+func _ac_line(secs: float, v: float, k := 1.0, vrep := -1.0) -> Array:
+	var recs: Array = []
+	var recv: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var n := int(secs * 30.0)
+	for i in n:
+		var t := i / 30.0
+		var rv := v if vrep < 0.0 else vrep
+		recs.append(_ac_rec(100.0 + t * k, Vector3(t * v, 0, 0), Vector3(rv, 0, 0), 0, t * v))
+		recv.append(50.0 + t + rng.randf() * 0.04)
+	return [recs, recv]
+
+func _net_v2_tests() -> void:
+	# ---- MAC：固定输入的已知结果（Python apex_lan_peer.py 算出来写死在这里）
+	var k0h := Guard.k0().slice(0, 8).hex_encode()
+	_ck(k0h == "039ac11d32ed9a9e", "K0 和 Python 一致：%s" % k0h)
+	var ks := Guard.session_key(123456789, "0123456789abcdef", "fedcba9876543210")
+	_ck(ks.slice(0, 8).hex_encode() == "b4ae10993dd032a8", "会话 key 和 Python 一致：%s" % ks.slice(0, 8).hex_encode())
+	var pk := Net.packet(Net.PLAYER, "{\"a\":1}".to_utf8_buffer(), ks)
+	_ck(pk.hex_encode() == "41505844020500007b2261223a317d77e7a87748b80b2a", "PLAYER 包（含包尾 MAC）和 Python 逐字节一致：%s" % pk.hex_encode())
+	var pj := Net.packet(Net.JOIN, "{\"token\":7}".to_utf8_buffer(), Guard.k0())
+	_ck(pj.slice(pj.size() - 8).hex_encode() == "898615c4d0fb4d06", "JOIN 的 MAC（K0）和 Python 一致")
+	_ck(Net.packet(Net.DISCOVER, "{}".to_utf8_buffer(), PackedByteArray()).size() == 10 and Guard.rand_hex64().length() == 16, "DISCOVER / ROOM 不带 MAC；cn / hn 是 16 位十六进制")
+	# ---- 反作弊判定：伪造的车辆记录序列（极速 368 km/h = 102 m/s，超速线 122.5 m/s）
+	var ln := _ac_line(20.0, 25.0)
+	var r := _ac_feed(AntiCheat.new(), ln[0], ln[1], 3000.0, [], {}, true)
+	_ck(r.is_empty(), "反作弊：正常车 20 秒（25 m/s、收包抖动 40ms）没有任何违规：%s" % str(r))
+	ln = _ac_line(3.0, 25.0, 1.0, 150.0)
+	r = _ac_feed(AntiCheat.new(), ln[0], ln[1], 0.0, [], {}, false)
+	_ck(int(r.get("车速异常", 0)) >= 80, "反作弊：报 150 m/s 每条都算超速（%s）" % str(r))
+	ln = _ac_line(50.0, 25.0, 1.10)
+	r = _ac_feed(AntiCheat.new(), ln[0], ln[1], 3000.0, [], {}, false)
+	_ck(int(r.get("游戏速度被修改", 0)) >= 2 and r.size() == 1, "反作弊：发送方时钟快 10%%（变速齿轮）：30 秒窗口、连续 3 次后每次都判，50 秒判两次以上，别的项不误报（%s）" % str(r))
+	ln = _ac_line(50.0, 25.0, 1.04)
+	r = _ac_feed(AntiCheat.new(), ln[0], ln[1], 3000.0, [], {}, false)
+	_ck(r.is_empty(), "反作弊：时钟差 4%% 在容差（±5%%）内（%s）" % str(r))
+	# 瞬移：第 5 秒往前跳 40 m 不带幽灵位算一次；同样的跳带幽灵位（复位后 3 秒）不算
+	for ghost_jump in [false, true]:
+		ln = _ac_line(8.0, 25.0)
+		var recs: Array = ln[0]
+		for i in range(150, recs.size()):
+			var rc: Dictionary = recs[i]
+			rc["pos"] = (rc["pos"] as Vector3) + Vector3(40, 0, 0)
+			if ghost_jump and i < 240:
+				rc["flags"] = Net.F_GHOST
+		r = _ac_feed(AntiCheat.new(), recs, ln[1], 0.0, [], {}, false)
+		_ck(int(r.get("瞬移", 0)) == (0 if ghost_jump else 1), "反作弊：跳 40 m %s → 瞬移 %d 次" % ["带幽灵位（复位）" if ghost_jump else "不带幽灵位", int(r.get("瞬移", 0))])
+	# 手机休眠 3 秒：单调时钟停走（发送方时钟没走、收到时刻走了 3 秒），不该判时钟
+	ln = _ac_line(60.0, 25.0)
+	var rs: Array = ln[0]
+	var rv: Array = ln[1]
+	var keep_r: Array = []
+	var keep_v: Array = []
+	for i in rs.size():
+		if i >= 240 and i < 330:
+			continue                    # 8–11 秒没有包
+		var rc2: Dictionary = rs[i]
+		if i >= 330:
+			rc2["time"] = (int(rc2["time"]) - 3000) & 0xFFFFFFFF
+			rc2["pos"] = (rc2["pos"] as Vector3) - Vector3(75, 0, 0)
+			rc2["dist"] = float(rc2["dist"]) - 75.0
+		keep_r.append(rc2)
+		keep_v.append(rv[i])
+	r = _ac_feed(AntiCheat.new(), keep_r, keep_v, 3000.0, [], {}, false)
+	_ck(r.is_empty(), "反作弊：对方休眠 3 秒（单调时钟停走）后恢复不误报（%s）" % str(r))
+	# 加速：0.1 秒里从 20 跳到 60 m/s 算一次；同样的事旁边 8 米内有车（被撞）不算
+	for near in [false, true]:
+		var recs2: Array = []
+		var recv2: Array = []
+		var x := 0.0
+		for i in 60:
+			var vv := 20.0 if i < 30 else 60.0
+			x += vv / 30.0
+			recs2.append(_ac_rec(10.0 + i / 30.0, Vector3(x, 0, 0), Vector3(vv, 0, 0)))
+			recv2.append(20.0 + i / 30.0)
+		# 别的车：near = 停在跳变处旁边 3 米（x = 22），否则在 500 米外
+		r = _ac_feed(AntiCheat.new(), recs2, recv2, 0.0, [Vector3(22.0, 3.0, 0.0)] if near else [Vector3(500.0, 3.0, 0.0)], {}, false)
+		_ck(int(r.get("加速异常", 0)) == (0 if near else 1), "反作弊：车速突然 +40 m/s %s → 加速异常 %d 次" % ["（旁边有车）" if near else "", int(r.get("加速异常", 0))])
+	# 进度：比赛中 dist 一下多 500 m 算一次
+	ln = _ac_line(4.0, 25.0)
+	var rs3: Array = ln[0]
+	for i in range(60, rs3.size()):
+		var rc3: Dictionary = rs3[i]
+		rc3["dist"] = float(rc3["dist"]) + 500.0
+	r = _ac_feed(AntiCheat.new(), rs3, ln[1], 3000.0, [], {}, false)
+	_ck(int(r.get("进度异常", 0)) == 1, "反作弊：进度一下多 500 m 算一次（%s）" % str(r))
+	# 道具效果：每一段异常只记一次。没有合法 use 一直带氮气位 6 秒：1 秒后记一次（+6），之后不再记；
+	# 有合法 use 的 3 秒不算；没 use 的短暂 0.8 秒（卡顿后效果位多亮一会儿）不算
+	for cs in ["none", "legal", "short"]:
+		ln = _ac_line(6.0 if cs == "none" else 3.0, 25.0)
+		var rs4: Array = ln[0]
+		for i4 in rs4.size():
+			if cs != "short" or i4 < 24:
+				rs4[i4]["fx"] = 1
+		var u4: Dictionary = {"nitro": float(ln[1][0])} if cs == "legal" else {}
+		r = _ac_feed(AntiCheat.new(), rs4, ln[1], 0.0, [], u4, true)
+		var want4 := 1 if cs == "none" else 0
+		_ck(int(r.get("道具异常", 0)) == want4 and r.size() == (1 if want4 > 0 else 0), "反作弊：氮气位（%s）→ 道具异常 %d 次（应 %d）" % [cs, int(r.get("道具异常", 0)), want4])
+	# 时钟大多数车同时偏（房主自己的问题）：两辆车都快 10% 不判；只有一辆快 10% 照判
+	for both in [true, false]:
+		var acx := AntiCheat.new()
+		var l1 := _ac_line(50.0, 25.0, 1.10)
+		var l2 := _ac_line(50.0, 25.0, 1.10 if both else 1.0)
+		var hits := {1: 0, 2: 0}
+		for i5 in (l1[0] as Array).size():
+			for sl in [1, 2]:
+				var lx: Array = l1 if sl == 1 else l2
+				var rc5: Dictionary = (lx[0][i5] as Dictionary).duplicate()
+				rc5["slot"] = sl
+				for v5 in acx.check(sl, rc5, float(lx[1][i5]), 368.0 / 3.6, 3000.0, true, [], {}, false, true):
+					if String(v5[0]) == "游戏速度被修改":
+						hits[sl] = int(hits[sl]) + 1
+		var ok5: bool = (int(hits[1]) == 0 and int(hits[2]) == 0) if both else (int(hits[1]) >= 2 and int(hits[2]) == 0)
+		_ck(ok5, "反作弊：%s → 时钟判定 %s" % ["两辆车都快 10%（房主这边的问题）不判" if both else "只有一辆快 10% 照判", str(hits)])
+	# 车辆记录的数值检查（read_rec）：不合格整条丢掉
+	var rec_ok := {"slot": 1, "flags": 0, "seq": 1, "time": 1000, "pos": Vector3(10, 20, 3), "fwd": Vector3(1, 0, 0), "up": Vector3(0, 0, 1), "vel": Vector3(30, 0, 0),
+		"yaw": 0.1, "steer": 0.0, "thr": 1.0, "rpm": 5000, "gear": 3, "lap": 1, "dist": 100.0, "skid": 0.0, "fx": 0}
+	_ck(not Net.read_rec(Net.write_rec(rec_ok)).is_empty(), "车辆记录：正常的收下")
+	var bad_recs := {"位置 1e6 米": {"pos": Vector3(1e6, 0, 0)}, "速度 1500 m/s": {"vel": Vector3(1500, 0, 0)}, "速度 NaN": {"vel": Vector3(NAN, 0, 0)},
+		"dist 无穷": {"dist": INF}, "朝向和上方向平行": {"up": Vector3(1, 0, 0)}, "朝向是零向量": {"fwd": Vector3.ZERO}}
+	for k6 in bad_recs:
+		var rb: Dictionary = rec_ok.duplicate()
+		rb.merge(bad_recs[k6], true)
+		_ck(Net.read_rec(Net.write_rec(rb)).is_empty(), "车辆记录：%s → 整条丢掉" % k6)
+	var fast := rec_ok.duplicate()
+	fast["vel"] = Vector3(0, 900, 0)
+	_ck(not Net.read_rec(Net.write_rec(fast)).is_empty(), "车辆记录：900 m/s（随机效果火箭引擎会到 600+）照收，交给反作弊判")
+	# 房主补记 use：效果位先到、账本里他正拿着氮气 → 补记、不算违规；之后晚到的 use 也不算违规
+	var nt := Net.new()
+	nt.held_by[1] = "nitro"
+	nt._fx_backfill(1, {"fx": 1}, 10.0)
+	_ck(String(nt.held_by[1]) == "" and float(nt.uses[1]["nitro"]) == 10.0 and nt.backfilled.has(1), "补记 use：效果位先到，账本清空、记下使用时刻")
+	nt.free()
+	# 氮气雨期间手里拿着氮气：效果位来自随机效果（放宽覆盖），不能拿来补记 use（不然他之后真用的时候判“手里没有这个道具”）；
+	# 放宽窗口外的效果位照常补记
+	var nt2 := Net.new()
+	var t2 := Net.now()
+	nt2.held_by[1] = "nitro"
+	nt2._relax_add([1], ChaosTable.find("nitro_rain"), t2)
+	nt2._fx_backfill(1, {"fx": 1}, t2 + 1.0)
+	var kept := String(nt2.held_by[1]) == "nitro" and not nt2.backfilled.has(1)
+	nt2.relax_w.clear()
+	nt2._fx_backfill(1, {"fx": 1}, t2 + 1.0)
+	_ck(kept and String(nt2.held_by[1]) == "" and nt2.backfilled.has(1), "氮气雨期间效果位不补记手里的氮气（放宽窗口外照常补记）")
+	nt2.free()
+	# 随机效果的放宽（Net._relax_for 给的）：火箭（速度×6.6、火焰占氮气位）时报 250 m/s、带氮气位不算违规；
+	# 传送（tp_fwd / swap）时一下跳 60 米不算瞬移 / 进度；不放宽时同样的数据要判
+	for rx7 in [true, false]:
+		ln = _ac_line(3.0, 25.0, 1.0, 250.0)
+		var rs7: Array = ln[0]
+		for i7 in rs7.size():
+			rs7[i7]["fx"] = 1
+			if i7 >= 45:
+				rs7[i7]["pos"] = (rs7[i7]["pos"] as Vector3) + Vector3(60, 0, 0)
+				rs7[i7]["dist"] = float(rs7[i7]["dist"]) + 60.0
+		var acr := AntiCheat.new()
+		var rr := {}
+		for i7 in rs7.size():
+			var rl7: Dictionary = {"speed": 6.6, "fx": 1, "teleport": i7 >= 40 and i7 < 100} if rx7 else {}
+			for v7 in acr.check(1, rs7[i7], float(ln[1][i7]), 368.0 / 3.6, 3000.0, true, [], {}, true, true, rl7):
+				rr[String(v7[0])] = int(rr.get(String(v7[0]), 0)) + 1
+		if rx7:
+			_ck(rr.is_empty(), "随机效果放宽：火箭 250 m/s + 火焰的氮气位、传送 60 米，都不算违规（%s）" % str(rr))
+		else:
+			_ck(rr.has("车速异常") and rr.has("道具异常") and rr.has("进度异常"), "不放宽时同样的数据要判（%s）" % str(rr))
+	# 乾坤大挪移连车速一起换：传送放宽（生效后 2 秒）里水平速度一下从 25 涨到 55 m/s 不算加速异常；不放宽要判
+	for rx8 in [true, false]:
+		ln = _ac_line(3.0, 25.0)
+		var rs8: Array = ln[0]
+		for i8 in range(45, rs8.size()):
+			rs8[i8]["vel"] = Vector3(55, 0, 0)
+		var ac8 := AntiCheat.new()
+		var r8 := {}
+		for i8 in rs8.size():
+			var rl8: Dictionary = {"teleport": i8 >= 40 and i8 < 100} if rx8 else {}
+			for v8 in ac8.check(1, rs8[i8], float(ln[1][i8]), 368.0 / 3.6, 3000.0, true, [], {}, true, true, rl8):
+				r8[String(v8[0])] = int(r8.get(String(v8[0]), 0)) + 1
+		_ck((not r8.has("加速异常")) if rx8 else r8.has("加速异常"), "乾坤大挪移换车速：传送放宽里不判加速、不放宽要判（%s）" % str(r8))
+	# 违规分：每秒减 1，原因取最近 10 秒分数最多的
+	var a2 := AntiCheat.new()
+	a2.add(3, 3.0, "加速异常", 1.0)
+	a2.add(3, 2.0, "车速异常", 1.1)
+	a2.add(3, 2.0, "车速异常", 1.2)
+	a2.decay(2.0)
+	_ck(is_equal_approx(a2.get_score(3), 5.0) and a2.top_reason(3, 1.3) == "车速异常", "违规分每秒减 1、原因取分数最多的（%.1f %s）" % [a2.get_score(3), a2.top_reason(3, 1.3)])
+	_ck(Items.roll_item(1, 1, 0.0) == "nitro" and Items.roll_item(8, 8, 0.999) == "shield" and Items.roll_item(1, 8, 0.2) == "oil" and Items.roll_item(1, 8, 0.5) == "mine", "按名次抽道具的权重表")
+	# ---- 存档纪录签名：被改能发现、对得上照收、旧存档（没签名）照收
+	var keep_best: Dictionary = Save.best.duplicate()
+	var keep_path := Save.path
+	var keep_salt := Save.salt
+	Save.persist = true
+	Save.path = "user://apex_guard_test.cfg"
+	Save.salt = ""
+	Save.best = {"FujiSakura_0": 4321.0}
+	Save.store()
+	Save.best = {}
+	Save.load_cfg()
+	_ck(is_equal_approx(float(Save.best.get("FujiSakura_0", 0.0)), 4321.0) and not Guard.save_reset and Save.salt != "", "存档纪录签名对得上：照收")
+	var cf := ConfigFile.new()
+	cf.load(Save.path)
+	cf.set_value("g", "best", {"FujiSakura_0": 999999.0})
+	cf.save(Save.path)
+	Save.load_cfg()
+	_ck(Save.best.is_empty() and Guard.save_reset, "存档纪录被改（签名对不上）：发现并清掉")
+	Guard.save_reset = false
+	cf.erase_section_key("g", "salt")
+	cf.erase_section_key("g", "best_sig")
+	cf.save(Save.path)
+	Save.salt = ""
+	Save.load_cfg()
+	_ck(is_equal_approx(float(Save.best.get("FujiSakura_0", 0.0)), 999999.0) and not Guard.save_reset, "没有签名的旧存档照收（下次保存补签）")
+	DirAccess.remove_absolute(OS.get_user_data_dir() + "/apex_guard_test.cfg")
+	Save.persist = false
+	Save.path = keep_path
+	Save.salt = keep_salt
+	Save.best = keep_best
+	Guard.save_reset = false
+	# ---- 本机自检：内存影子、手里道具的影子、时钟
+	_ck(Guard.check_memory() == "", "内存影子：没改时都对得上")
+	var top0: Variant = GameData.cars[0]["top"]
+	GameData.cars[0]["top"] = float(top0) + 50.0
+	var bad_k := Guard.check_memory()
+	GameData.cars[0]["top"] = top0
+	_ck(bad_k == "car/%s/top" % String(GameData.cars[0]["id"]) and Guard.check_memory() == "", "内存影子：改了车的极速能发现（%s），改回去又对得上" % bad_k)
+	items.held = "oil"
+	_ck(items.held == "oil" and Guard.tampered == "", "手里道具的影子跟着正常修改走")
+	items._held_x ^= 0x5A5A
+	var _h := items.held
+	_ck(Guard.tampered == "memory", "手里道具在内存里被直接改（影子对不上）能发现")
+	Guard.test_reset()
+	items.held = ""
+	var stc := {}
+	var hit := false
+	for i in 1800:
+		hit = Guard.clock_feed(stc, 100.0 + i / 60.0, 5000.0 + i / 60.0) or hit
+	_ck(not hit, "时钟：正常走 30 秒不报")
+	stc = {}
+	hit = false
+	for i in 1800:
+		hit = Guard.clock_feed(stc, 100.0 + i / 60.0 * 1.1, 5000.0 + i / 60.0) or hit
+	_ck(hit, "时钟：单调时钟比系统时间快 10%（变速齿轮）连续两个 10 秒窗口 → 报")
+	stc = {}
+	hit = false
+	var mono := 100.0
+	var sysc := 5000.0
+	for i in 6000:
+		mono += 1.0 / 60.0
+		sysc += 1.0 / 60.0
+		if i % 1500 == 1499:
+			sysc += 20.0               # 手机休眠 / 切后台：系统时间走了、单调时钟停着
+		if i == 3000:
+			sysc += 7200.0             # 系统时间被手动调了 2 小时
+		if i % 1100 == 1099:
+			mono += 2.5                # 卡了一下（加载）
+			sysc += 2.5
+		hit = Guard.clock_feed(stc, mono, sysc) or hit
+	_ck(not hit, "时钟：100 秒里休眠 / 切后台、手动调系统时间、卡顿都不报")
+	_ck(Guard.tampered == "" and not Guard.records_off, "本机自检测试后状态清干净")
 
 # ------------------------------------------------------------------ 截图（CI，软件 Vulkan）
 func _cap(dir: String, name: String, frames := 6) -> void:
@@ -2055,6 +3454,30 @@ func _shots(dir: String) -> void:
 				await get_tree().physics_frame
 			await _cap(dir, "hud_drift", 2)
 			ui.touches.clear()
+			# 联机道具（离线摆拍）：道具箱、地上的油渍和震荡雷、右上道具格、护盾和氮气效果、漂移加速条
+			items.start(world.track, car.wall_lat)
+			var bx: Dictionary = items.boxes[1]
+			var bp: Vector3 = bx["pos"]
+			world.track.query(bp, -1)
+			var fy := atan2(world.track.q_dir.y, world.track.q_dir.x)
+			var fdir := Vector3(cos(fy), 0.0, sin(fy))
+			car.teleport(bp - fdir * 26.0 - Vector3(0, 0.9, 0), fy, fdir * 6.0)
+			items._add_hazard(1, 900, "oil", bp - fdir * 12.0 - Vector3(0, 1.0, 0) + Vector3(fdir.z, 0, -fdir.x) * 2.5)
+			items._add_hazard(1, 901, "mine", bp - fdir * 9.0 - Vector3(0, 1.0, 0) - Vector3(fdir.z, 0, -fdir.x) * 2.0)
+			items.held = "pulse"
+			items.held_t = 2.0
+			car.use_shield()
+			car.use_nitro()
+			car.drift_charge = 1.8
+			cam.snap()
+			for q in 20:
+				car.in_throttle = 0.3
+				car.in_steer = 0.0
+				car.in_hand = false
+				await get_tree().physics_frame
+			car.drift_charge = 1.8
+			await _cap(dir, "hud_items", 2)
+			items.stop()
 		if mi < 3:
 			for wi in [1, 2]:
 				Save.weather[mi] = wi

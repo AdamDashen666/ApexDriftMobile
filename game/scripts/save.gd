@@ -19,6 +19,8 @@ static var director := true
 static var fullscreen := true    # 只有桌面版用
 static var best: Dictionary = {}
 static var net_name := ""       # 局域网联机显示的名字（第一次进联机时自动起一个）
+static var recent_hosts: Array = []   # 最近成功加入过的房主 IP（最多 8 个，新的在前；找房间时也发 DISCOVER）
+static var salt := ""           # 设备盐（第一次运行随机生成）：纪录签名 HMAC(SECRET, 盐 + 纪录) 用，见 Guard.sign_best
 static var path := "user://apex.cfg"
 static var persist := true
 
@@ -45,8 +47,21 @@ static func load_cfg() -> void:
 	haptics = c.get_value("s", "haptics", haptics)
 	director = c.get_value("s", "director", director)
 	fullscreen = c.get_value("s", "fullscreen", fullscreen)
-	best = c.get_value("g", "best", best)
+	var bv: Variant = c.get_value("g", "best", best)
+	best = bv if bv is Dictionary else {}
 	net_name = String(c.get_value("n", "name", net_name)).substr(0, 16)
+	var rh: Variant = c.get_value("n", "recent", [])
+	recent_hosts = []
+	if rh is Array:
+		for ip in rh:
+			if String(ip).is_valid_ip_address() and recent_hosts.size() < 8:
+				recent_hosts.append(String(ip))
+	# 纪录签名：有盐（新版写过）却对不上 = 存档被改 → 清掉纪录、界面提示一次。没有盐的旧存档照收，下次保存时补签
+	salt = String(c.get_value("g", "salt", ""))
+	if salt != "" and not best.is_empty() and String(c.get_value("g", "best_sig", "")) != Guard.sign_best(salt, best):
+		best = {}
+		Guard.save_reset = true
+		print("[GUARD] ", Guard.SAVE_RESET_TEXT)
 
 static func store() -> void:
 	if not persist:
@@ -68,12 +83,28 @@ static func store() -> void:
 	c.set_value("s", "director", director)
 	c.set_value("s", "fullscreen", fullscreen)
 	c.set_value("g", "best", best)
+	if salt == "":
+		salt = Guard.new_salt()
+	c.set_value("g", "salt", salt)
+	c.set_value("g", "best_sig", Guard.sign_best(salt, best))
 	c.set_value("n", "name", net_name)
+	c.set_value("n", "recent", recent_hosts)
 	c.save(path)
+
+# 加入房间成功：记下房主地址（最多 8 个，新的在前）
+static func add_recent_host(ip: String) -> void:
+	if not ip.is_valid_ip_address() or ip.begins_with("127."):
+		return
+	recent_hosts.erase(ip)
+	recent_hosts.push_front(ip)
+	while recent_hosts.size() > 8:
+		recent_hosts.pop_back()
+	store()
 
 static func record(key: String, v: float, lower_better := false) -> bool:
 	var old: float = best.get(key, 0.0)
-	if v <= 0.0:
+	# 本机自检发现修改（或房主自查发现自己的车数据异常）：本次运行不写纪录
+	if v <= 0.0 or Guard.records_off:
 		return false
 	if old <= 0.0 or (v < old if lower_better else v > old):
 		best[key] = v

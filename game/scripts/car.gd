@@ -5,6 +5,8 @@ extends RigidBody3D
 
 signal impact(strength: float, pos: Vector3, is_prop: bool)
 signal spin_done()
+signal wall_penalty(lost_kmh: float)     # 撞墙掉速（km/h），HUD 提示用
+signal drift_boost(level: int)           # 漂移结束给的加速档位 1–3
 
 const MASS := 1400.0
 const K_SPRING := 46000.0
@@ -16,6 +18,11 @@ const MAX_STEER := 0.60      # rad
 # 拟真档自由滑动甩过 90° 后的回正 / 阻尼（Windows 版 ApexSim::Tune() 的 BackAlign / BackDamp；阻尼 2.2 时甩到 144° 松手会冲过 180° 转回朝前）
 const SIM_BACK_ALIGN := 0.45
 const SIM_BACK_DAMP := 6.0
+# 墙摩擦（v2.12 §1，2026-12-02 审查后加）：每个物理步所有墙接触的法向速度变化之和 × 1.0，从水平切向速度里扣掉；
+# 算作撞击的那一步不扣（撞击扣速已经算了这一下）。贴着外墙高速过弯每步的法向速度只有 v²·dt/R，到不了撞墙惩罚的 hit ≥ 1；
+# 216 km/h 贴着半径 40 米的弯约 −90 m/s²，全油门贴墙只能稳在约 45–55 km/h。最初定 0.3，离线估算 216 km/h 冲进最急的弯贴墙反而更快，改成 1.0
+const WALL_FRIC := 1.0
+const MINE_YAW := 1.6        # 中震荡雷一次性给的横摆角速度（rad/s，方向随机，v2.12 §4）
 
 # ---- 输入
 var in_throttle := 0.0
@@ -71,6 +78,86 @@ var bounds := Rect2()        # 自由场地能开到的范围（Godot x / z）�
 var hint := -1
 var wall_hit_cd := 0.0
 var last_hit := 0.0
+
+# ---- 撞墙惩罚 / 漂移加速 / 道具效果（2026-12，v2.12；和 Windows 版同一套数，见 agent.md“撞墙惩罚与漂移加速”）
+var thr_eff := 0.0           # 本步实际用的油门（失速时打折）
+var stun_t := 0.0            # 失速剩余：撞墙后油门只剩 30%，被道具打中时油门为 0
+var stun_mul := 1.0
+var wall_touch_t := 0.0      # 还贴着墙：擦墙持续减速 6 m/s²
+var wall_scrub_cd := 0.0     # 一次撞击只扣一次速
+var drift_charge := 0.0      # 这段漂移攒下的加速（秒）
+var boost_t := 0.0           # 漂移加速剩余时间
+var boost_a := 0.0           # 漂移加速 m/s²
+var _sliding_prev := false
+var spin_t := 0.0            # 道具打滑剩余时间
+var spin_rate := 0.0         # 道具甩出的横摆（度/秒，右正），按 exp(-2.2t) 衰减
+# 会出现在车辆记录效果位（第 59 字节）里的计时按真实时间（毫秒时钟）到期，不按物理步累计（v2.12 §4）：
+# 手机切后台、来电、卡顿、低帧率时物理时间变慢，按物理步算效果位会比房主预期的久，正常玩家会被判违规
+var hit_t: float:            # 被道具打中的效果还剩多久（fx bit2）
+	get:
+		return _left(_hit_end)
+	set(v):
+		_hit_end = _until(float(v))
+var shield_t: float:         # 护盾剩余（fx bit1）
+	get:
+		return _left(_shield_end)
+	set(v):
+		_shield_end = _until(float(v))
+var nitro_t: float:          # 氮气剩余（fx bit0）
+	get:
+		return _left(_nitro_end)
+	set(v):
+		_nitro_end = _until(float(v))
+var _hit_end := 0
+var _shield_end := 0
+var _nitro_end := 0
+var _hit_kind := ""          # 下一个物理步要施加的道具效果
+var _hit_side := 1.0
+var _mine_yaw := 0.0         # 中震荡雷：这一步末尾一次性加的横摆角速度（rad/s）
+var _launch_cd := 0.0        # 撞击起飞的冷却
+var _bump_s := 0.0           # 下一个物理步要处理的车车互撞强度（m/s）
+var _bump_from := Vector3.ZERO
+var launches := 0            # 起飞次数（测试统计）
+# 每步墙接触的累计（撞墙惩罚、墙摩擦按这一步所有墙接触加起来算，v2.12 §1）
+var _w_dvn := 0.0            # 法向速度变化之和（m/s）
+var _w_away := Vector3.ZERO  # 离墙方向（按冲量加权）
+var _w_sp0 := 0.0            # 碰墙前的水平车速
+var _w_new := false          # 这一步之前 0.12 秒内没有墙接触（这一步碰上就是新接触 = 撞击）
+var wall_fric_sum := 0.0     # 墙摩擦累计扣掉的速度（m/s，测试看）
+var wall_impacts := 0        # 算作撞击的次数（测试看）
+var wall_steps := 0          # 有墙接触的物理步数（测试看）
+
+# ---- 随机效果（chaos.gd，联机“随机效果模式”）。只用这些单独的倍率 / 开关：
+# 不改 info（它就是 GameData.cars 里的字典，有内存影子校验），不改全局重力、Engine.time_scale
+var cx_top := 1.0            # 最高速度倍率
+var cx_acc := 1.0            # 驱动加速度倍率
+var cx_steer := 1.0          # 转向速率倍率
+var cx_grip_lat := 1.0       # 侧向抓地倍率（< 1 冰面：车头照常转，行进方向只跟上一部分 → 侧滑变大；> 1 转得更急）
+var cx_grip_long := 1.0      # 驱动 / 刹车抓地倍率
+var cx_dcharge := 1.0        # 漂移集气倍率
+var cx_dpush := 1.0          # 漂移切向推力倍率
+var cx_no_thr := false       # 熄火：油门无效
+var cx_full_thr := false     # 油门卡死：油门始终 100%
+var cx_no_brake := false     # 刹车失灵（含倒车）
+var cx_swap := false         # 油门刹车互换
+var cx_invert := false       # 方向反转
+var cx_no_drift := false     # 漂移键无效、不能进漂移
+var cx_wave := 0.0           # 醉驾：方向叠加正弦的幅度
+var cx_wave_per := 1.7       # 醉驾：周期（秒）
+var cx_wave_t := 0.0
+var cx_frozen := false       # 冰冻：原地锁住、速度清零、输入无效
+var cx_freeze_xf := Transform3D.IDENTITY
+var cx_acc_v := Vector3.ZERO # 持续的额外加速度 m/s²（磁铁）
+var cx_bleed := false        # 加速类效果刚结束：比极速快就收回来（见 _cx_bleed_step）
+var cx_bleed_wait := 0.0     # 过这么久才开始收（弹射）
+var look_scale := 1.0        # 外观缩放（巨无霸 / 迷你车：只缩外观，碰撞不变）
+var paint_i := 0             # 当前漆色（彩虹车结束时还原）
+var _cx_dv := Vector3.ZERO   # 下一个物理步加上的速度（弹起、冲击波、飞天、跳……）
+var _cx_roll := 0.0          # 下一个物理步加上的横滚角速度（rad/s，绕车头轴）
+var _cx_hmul := 1.0          # 下一个物理步水平速度乘的倍数（急刹、原地陀螺）
+var _cx_fwd := 0.0           # 下一个物理步沿车头加的速度（弹射，m/s）
+var _cx_fcap := 0.0          # 弹射后的水平车速上限（m/s）
+var _cx_hold := 0.0          # 原地陀螺：spin_rate 不衰减的剩余时间
 
 # ---- 自动漂移
 var auto: AutoRun = null
@@ -129,9 +216,17 @@ func _ready() -> void:
 	_cur = global_transform
 	_prev = _cur
 
+# 真实时间计时（毫秒时钟）：到期时刻 / 剩余秒
+static func _until(sec: float) -> int:
+	return Time.get_ticks_msec() + int(maxf(sec, 0.0) * 1000.0)
+
+static func _left(end_ms: int) -> float:
+	return maxf(0.0, float(end_ms - Time.get_ticks_msec()) * 0.001)
+
 # ------------------------------------------------------------------ 外观
 func set_car(i: int, paint: int) -> void:
 	info = GameData.cars[i]
+	paint_i = paint
 	for c in vis.get_children():
 		c.queue_free()
 	wheels.clear()
@@ -225,6 +320,7 @@ func _apply(mi: MeshInstance3D) -> void:
 			mi.set_surface_override_material(s, mats["Dark"])
 
 func set_paint(paint: int) -> void:
+	paint_i = paint
 	var nm := Mats.car_mats(paint, info["id"])
 	for key in nm:
 		if mats.has(key):
@@ -240,6 +336,7 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 	_pending_xf = Transform3D(b, pos)
 	_pending_vel = vel
 	_pending = true
+	cx_freeze_xf = _pending_xf           # 冰冻中被复位：锁在新位置
 	if not is_inside_tree():
 		return
 	global_transform = _pending_xf
@@ -263,6 +360,84 @@ func reset_state() -> void:
 	flip_t = 0.0
 	reverse = false
 	gear = 1
+	stun_t = 0.0
+	stun_mul = 1.0
+	wall_touch_t = 0.0
+	drift_charge = 0.0
+	boost_t = 0.0
+	_sliding_prev = false
+	spin_t = 0.0
+	spin_rate = 0.0
+	hit_t = 0.0
+	nitro_t = 0.0
+	_hit_kind = ""
+	_mine_yaw = 0.0
+	_cx_hold = 0.0
+
+# 联机道具：去掉身上所有效果（换局、回房间）
+func clear_items() -> void:
+	shield_t = 0.0
+	nitro_t = 0.0
+	hit_t = 0.0
+	spin_t = 0.0
+	_hit_kind = ""
+	if stun_mul < 0.01:
+		stun_t = 0.0
+		stun_mul = 1.0
+
+# 被道具打中（协议“道具 / 中招”）：side +1 往右甩、−1 往左。有护盾时挡掉、护盾消失，返回 false
+func item_hit(kind: String, side: float) -> bool:
+	if shield_t > 0.0:
+		shield_t = 0.0
+		return false
+	_hit_kind = kind
+	_hit_side = 1.0 if side >= 0.0 else -1.0
+	return true
+
+# 车车互撞（傀儡碰撞盒 bumped 的强度 s，m/s；from = 对方的位置）：下一个物理步按规格 §3 起飞
+func bump_launch(s: float, from: Vector3) -> void:
+	if s >= 14.0 and s > _bump_s:
+		_bump_s = s
+		_bump_from = from
+
+# 撞击起飞（v2.12 规格 §3）：竖直速度 + 往远离对方 / 墙那边倒的滚转（+ 抬头）。away = 从墙 / 对方指向本车的水平方向。
+# 撞墙和车车互撞共用 0.25 秒冷却，只在自己着地（≥ 2 个轮子）时起飞，旋转轴 = 路面法线 × 离开方向
+func _launch(st: PhysicsDirectBodyState3D, vy: float, roll: float, pitch: float, away: Vector3) -> void:
+	if _launch_cd > 0.0 or grounded < 2 or locked:
+		return
+	_launch_cd = 0.25
+	launches += 1
+	var a := Vector3(away.x, 0.0, away.z)
+	a = a.normalized() if a.length() > 0.01 else Vector3.ZERO
+	var axis := ground_up.cross(a)
+	st.linear_velocity += Vector3.UP * vy
+	st.angular_velocity += axis * roll + st.transform.basis.z.normalized() * pitch
+
+# 道具氮气 1.8 秒；随机效果“氮气雨”每次 1 秒（同样的加速度和上限）
+func use_nitro(sec := 1.8) -> void:
+	nitro_t = maxf(nitro_t, sec)
+
+func use_shield() -> void:
+	shield_t = 8.0
+
+# 车辆记录第 59 字节：bit0 氮气、bit1 护盾、bit2 被道具打中
+func fx_bits() -> int:
+	return (1 if nitro_t > 0.0 else 0) | (2 if shield_t > 0.0 else 0) | (4 if hit_t > 0.0 else 0)
+
+func _stun(sec: float, mul: float) -> void:
+	stun_mul = mul if stun_t <= 0.0 else minf(stun_mul, mul)
+	stun_t = maxf(stun_t, sec)
+
+# 漂移加速 / 氮气的额外加速度（m/s²）。失速时没有；不叠加，取大的
+func _boost_accel(ctop: float) -> float:
+	if stun_t > 0.0:
+		return 0.0
+	var a := 0.0
+	if boost_t > 0.0 and kmh < ctop * 1.05:
+		a = boost_a
+	if nitro_t > 0.0 and kmh < ctop * 1.08:
+		a = maxf(a, 9.0)
+	return a
 
 func heading() -> float:
 	var f := global_transform.basis.x
@@ -290,6 +465,89 @@ func stop_auto(keep_speed := true) -> void:
 	in_steer = 0.0
 	in_hand = false
 	assist_t = 0.5
+
+# ------------------------------------------------------------------ 随机效果的接口（chaos.gd 调；都在下一个物理步生效）
+# 倍率 / 开关全部还原（full：连排队还没施加的速度变化也清掉，用于 clear_all）。漆色、半透明由 chaos.gd 另外还原
+func chaos_clear(full: bool) -> void:
+	cx_top = 1.0
+	cx_acc = 1.0
+	cx_steer = 1.0
+	cx_grip_lat = 1.0
+	cx_grip_long = 1.0
+	cx_dcharge = 1.0
+	cx_dpush = 1.0
+	cx_no_thr = false
+	cx_full_thr = false
+	cx_no_brake = false
+	cx_swap = false
+	cx_invert = false
+	cx_no_drift = false
+	cx_wave = 0.0
+	cx_wave_t = 0.0
+	cx_frozen = false
+	cx_acc_v = Vector3.ZERO
+	_cx_hold = 0.0
+	gravity_scale = 1.0
+	look_scale = 1.0
+	if full:
+		_cx_dv = Vector3.ZERO
+		_cx_roll = 0.0
+		_cx_hmul = 1.0
+		_cx_fwd = 0.0
+		cx_bleed = false
+		cx_bleed_wait = 0.0
+
+func chaos_kick(dv: Vector3) -> void:
+	_cx_dv += dv
+
+func chaos_roll(r: float) -> void:
+	_cx_roll += r
+
+func chaos_hmul(k: float) -> void:
+	_cx_hmul *= k
+
+# 沿车头加 add m/s，加完水平车速不超过 cap（原本就更快的不减）
+func chaos_forward(add: float, cap: float) -> void:
+	_cx_fwd = add
+	_cx_fcap = cap
+
+# 原地陀螺（复用道具打滑）：横摆定在 rate 度/秒 sec 秒（期间不衰减），油门无效
+func chaos_spin(rate: float, sec: float) -> void:
+	spin_t = sec
+	spin_rate = rate
+	_cx_hold = sec
+	_stun(sec, 0.0)
+	drift_on = false
+	sim_free = false
+
+func chaos_freeze(on: bool) -> void:
+	cx_frozen = on
+	if on:
+		cx_freeze_xf = global_transform
+		drift_on = false
+		sim_free = false
+
+# 整车半透明（0 = 不透明）：GeometryInstance3D.transparency，不换材质
+func cx_alpha(a: float) -> void:
+	if vis == null:
+		return
+	for n in vis.find_children("*", "MeshInstance3D", true, false):
+		(n as MeshInstance3D).transparency = a
+
+# 彩虹车：直接改车漆材质的颜色（不建新材质）；cx_paint_reset 按当前漆色还原
+func cx_paint(c: Color) -> void:
+	if mats.has("Paint"):
+		(mats["Paint"] as StandardMaterial3D).albedo_color = c
+	if mats.has("Tex_toppaint"):
+		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = c
+
+func cx_paint_reset() -> void:
+	var pt: Array = GameData.PAINTS[clampi(paint_i, 0, GameData.PAINTS.size() - 1)]
+	var c: Color = pt[1]
+	if mats.has("Paint"):
+		(mats["Paint"] as StandardMaterial3D).albedo_color = c.linear_to_srgb()
+	if mats.has("Tex_toppaint"):
+		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = Color(minf(1.0, c.r * 1.5 + 0.10), minf(1.0, c.g * 1.5 + 0.10), minf(1.0, c.b * 1.5 + 0.10))
 
 # ------------------------------------------------------------------ 物理
 static func accel_at(v_kmh: float, a: float, top: float) -> float:
@@ -331,15 +589,19 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		st.linear_velocity = _pending_vel
 		st.angular_velocity = Vector3.ZERO
 	var dt := minf(st.step, 0.02)
+	_tick_effects(st, dt)
+	if cx_frozen:
+		_frozen_step(st, dt)
+		return
 	var xf := st.transform
 	var v := st.linear_velocity
 	var w := st.angular_velocity
 	var up := xf.basis.y
 	var space := st.get_space_state()
-	# ---- 悬挂
+	# ---- 悬挂（随机效果改了这辆车的重力倍率时，预压跟着变，车身高度不变）
 	grounded = 0
 	var nsum := Vector3.ZERO
-	var fbase := MASS * 9.8 * 0.25
+	var fbase := MASS * 9.8 * 0.25 * gravity_scale
 	for i in 4:
 		var top := xf * (_wl[i] + Vector3(0, RAY_TOP, 0))
 		_rp.from = top
@@ -400,10 +662,20 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		in_brake = 1.0
 		in_steer = 0.0
 		in_hand = false
+	# 随机效果改输入（熄火 / 油门卡死 / 刹车失灵 / 油门刹车互换 / 方向反转 / 醉驾 / 漂移键无效）：
+	# 触屏、手柄、键盘、测试直接设的输入都从这里过；这一步用改过的，步末还原成原始输入（下一帧照常从界面读）
+	var raw_t := in_throttle
+	var raw_b := in_brake
+	var raw_s := in_steer
+	var raw_h := in_hand
+	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0)
+	if cx_in:
+		_chaos_input(dt)
+	thr_eff = in_throttle * (stun_mul if stun_t > 0.0 else 1.0)
 	# 方向平滑
 	var returning := absf(in_steer) < absf(steer) or in_steer * steer < 0.0
 	var hs := clampf(kmh / 260.0, 0.0, 1.0)
-	steer = move_toward(steer, in_steer, dt * float(info.get("agility", 1.0)) * (8.0 if returning else lerpf(5.5, 2.6, hs)))
+	steer = move_toward(steer, in_steer, dt * float(info.get("agility", 1.0)) * cx_steer * (8.0 if returning else lerpf(5.5, 2.6, hs)))
 
 	if grounded >= 2:
 		air_t = 0.0
@@ -425,8 +697,16 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		w += err * minf(5.0 * dt, 1.0)
 		st.angular_velocity = w
 		path_rate = lerpf(path_rate, 0.0, 1.0 - exp(-4.0 * dt))
+	_wall_begin(st)
 	_walls(st)
 	_contacts(st)
+	_wall_end(st)
+	_after_walls(st, dt)
+	_cx_bleed_step(st, dt)
+	if _mine_yaw != 0.0:
+		# 中震荡雷：一次性给横摆角速度（绕车身竖轴），不依赖着地（v2.12 §4）
+		st.angular_velocity += st.transform.basis.y.normalized() * _mine_yaw
+		_mine_yaw = 0.0
 	# 翻车计时
 	if xf.basis.y.y < 0.25 and st.linear_velocity.length() < 4.0:
 		flip_t += dt
@@ -435,16 +715,24 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	wheel_spin_f = vf
 	wheel_spin_r = lerpf(wheel_spin_r, (0.0 if in_hand and grounded > 0 else vf + (6.0 * in_throttle if (drift_on or sim_free) else 0.0)), 1.0 - exp(-14.0 * dt))
 	_engine(dt)
+	if cx_in:
+		in_throttle = raw_t
+		in_brake = raw_b
+		in_steer = raw_s
+		in_hand = raw_h
 
 func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, fwd: Vector3, right: Vector3, vf: float, _vr: float, forward: bool, yaw: float) -> void:
 	var grip: float = info.get("grip", 1.0)
 	var cdrift: float = info.get("drift", 1.0)
-	var cacc: float = info.get("accel", 1.0)
-	var ctop: float = info.get("top", 360.0)
-	var th := in_throttle
+	# 随机效果的倍率乘在局部变量上（info 就是 GameData.cars 里的字典，不能改）
+	var cacc: float = float(info.get("accel", 1.0)) * cx_acc
+	var ctop: float = float(info.get("top", 360.0)) * cx_top
+	var gl := minf(cx_grip_lat, 1.0)     # 冰面：行进方向只跟上车头转动的这一部分、车身扶正也按这个比例变慢
+	var gk := cx_grip_long               # 驱动 / 刹车抓地
+	var th := thr_eff
 	var br := in_brake
 	# 重力沿坡面的分量：横向一律抵消，纵向保留
-	var gt := Vector3(0, -9.8, 0)
+	var gt := Vector3(0, -9.8 * gravity_scale, 0)
 	gt -= gup * gt.dot(gup)
 	var sliding := drift_on or sim_free
 	if not sliding:
@@ -458,14 +746,14 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		if reverse:
 			if th > 0.05 and vf > -0.6:
 				reverse = false
-			a = -7.0 * br * clampf(1.0 + vf / 13.0, 0.0, 1.0) + 14.0 * th
+			a = (-7.0 * br * clampf(1.0 + vf / 13.0, 0.0, 1.0) + 14.0 * th) * gk
 			if br < 0.05 and th < 0.05:
 				a += clampf(-vf * 2.0, -4.0, 4.0)
 		else:
-			a = accel_at(kmh, cacc, ctop) * th
+			a = accel_at(kmh, cacc, ctop) * th * gk
 			if br > 0.05:
 				if vf > 0.4:
-					a -= 14.0 * br
+					a -= 14.0 * br * gk
 				elif not locked:
 					reverse = true
 				else:
@@ -480,7 +768,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 			nv = 0.0
 		if not locked and not (th < 0.02 and br < 0.02):
 			nv += gt.dot(fwd) * 0.0
-		var lat := (vt - fwd * vf) * exp(-10.0 * dt)
+		var lat := (vt - fwd * vf) * exp(-10.0 * gl * dt)
 		vt = fwd * nv + lat
 		var sd := steer * MAX_STEER
 		var want := nv * tan(sd) / WHEELBASE
@@ -503,8 +791,10 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 			return
 	else:
 		sim_free = false
+	if cx_no_drift:
+		drift_on = false                 # 强力胶胎：不能漂移
 	# ---- 进入漂移
-	if forward and kmh > 28.0 and not sim:
+	if forward and kmh > 28.0 and not sim and not cx_no_drift:
 		var hand_entry := in_hand and absf(in_steer) > 0.18
 		if not drift_on:
 			var enter := hand_entry
@@ -548,7 +838,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		if (out and ab < 11.0) or exit_t > 0.35 or kmh < 18.0 or not forward:
 			drift_on = false
 			assist_t = maxf(assist_t, 0.35)
-	var lat_max := grip * ((14.0 if sim else 16.5) + 5.0 * clampf(pow(speed / 70.0, 2.0), 0.0, 1.3)) * (1.0 - 0.15 * br)
+	var lat_max := grip * maxf(cx_grip_lat, 1.0) * ((14.0 if sim else 16.5) + 5.0 * clampf(pow(speed / 70.0, 2.0), 0.0, 1.3)) * (1.0 - 0.15 * br)
 	# 被撞得横过来或调头：车头拧回行进方向
 	if not forward and kmh > 25.0 and not in_hand:
 		var e := rad_to_deg(atan2(vt.dot(right), vt.dot(fwd)))
@@ -561,21 +851,26 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 	var tgt_rate := 0.0
 	var yaw_want := 0.0
 	var stiff := 14.0
+	var vk := 1.0                        # 行进方向跟着 path_rate 转的比例（冰面 < 1）
 	if drift_on:
 		var si2 := in_steer * drift_dir
 		var bt := -drift_dir * drift_ang
 		var closing := ab > drift_ang + 2.0
 		var kk := 4.0 if in_hand else (4.8 if closing else 3.2)
 		var gain := clampf(ab / 30.0, 0.0, 1.1)
-		var lat_a := -signf(b) * 15.6 * lerpf(1.0, grip, 0.6) * gain * (0.84 + 0.30 * maxf(si2, -0.6)) * lerpf(0.72, 1.0, th) * clampf(kmh / 55.0, 0.4, 1.0)
+		var lat_a := -signf(b) * 15.6 * lerpf(1.0, grip, 0.6) * gl * gain * (0.84 + 0.30 * maxf(si2, -0.6)) * lerpf(0.72, 1.0, th) * clampf(kmh / 55.0, 0.4, 1.0)
 		tgt_rate = rad_to_deg(lat_a / maxf(speed, 6.0))
 		path_rate = lerpf(path_rate, tgt_rate, 1.0 - exp(-9.0 * dt))
 		yaw_want = clampf(path_rate + kk * (b - bt), -145.0, 145.0)
 		stiff = 11.0
-		var pa := lerpf(7.0 * cacc, -3.2, clampf((kmh - 60.0) / 130.0, 0.0, 1.0))
-		var ta := lerpf(-3.5, pa, th) - br * 9.0 - (2.6 if in_hand else 0.0)
+		# 漂移给油的切向加速度：v2.12 起全油门稳在约 173km/h（以前 150，漂移比贴墙直冲慢）。
+		# 随机效果：车速轴按极速倍率伸缩，给油的推力乘漂移推力 / 驱动抓地倍率
+		var pa := lerpf(7.2 * cacc, -2.8, clampf((kmh / maxf(cx_top, 0.1) - 65.0) / 150.0, 0.0, 1.0))
+		if pa > 0.0:
+			pa *= cx_dpush * gk
+		var ta := lerpf(-3.5, pa, th) - br * 9.0 * gk - (2.6 if in_hand else 0.0)
 		accel_f = lerpf(accel_f, clampf(ta, -14.0, 13.0), 1.0 - exp(-8.0 * dt))
-		nspeed = maxf(0.0, speed + accel_f * dt)
+		nspeed = maxf(0.0, speed + (accel_f + _boost_accel(ctop)) * dt)
 		steer_vis = clampf(deg_to_rad(b) + in_steer * 0.12, -MAX_STEER, MAX_STEER)
 		skid = clampf((ab - 6.0) / 22.0, 0.0, 1.0)
 	else:
@@ -584,21 +879,22 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		var geo := rad_to_deg(speed * tan(absf(steer) * MAX_STEER) / WHEELBASE)
 		tgt_rate = signf(steer) * minf(absf(steer) * mxy, geo)
 		path_rate = lerpf(path_rate, tgt_rate, 1.0 - exp(-(9.0 if assist_t <= 0.0 else 12.0) * dt))
-		yaw_want = clampf(path_rate + (6.5 + 3.0 * float(assist_t > 0.0)) * b, -160.0, 160.0)
+		yaw_want = clampf(path_rate + (6.5 + 3.0 * float(assist_t > 0.0)) * gl * b, -160.0, 160.0)
 		stiff = lerpf(16.0, 40.0, clampf((speed - 35.0) / 50.0, 0.0, 1.0))
+		vk = gl
 		var ta2 := 0.0
 		if br > 0.05 and vf > 1.0:
-			ta2 = -17.0 * br
+			ta2 = -17.0 * br * gk
 		elif in_hand:
-			ta2 = -7.5
+			ta2 = -7.5 * gk
 		elif th > 0.05:
-			ta2 = accel_at(kmh, cacc, ctop) * th * (1.0 - 0.22 * absf(steer))
+			ta2 = accel_at(kmh, cacc, ctop) * th * (1.0 - 0.22 * absf(steer)) * gk
 			if kmh > ctop:
 				ta2 = -2.0
 		else:
 			ta2 = -1.2 - 0.0009 * speed * speed
 		accel_f = lerpf(accel_f, ta2, 1.0 - exp(-14.0 * dt))
-		nspeed = maxf(0.0, speed + (accel_f + gt.dot(dirv) * 0.35) * dt)
+		nspeed = maxf(0.0, speed + (accel_f + gt.dot(dirv) * 0.35 + _boost_accel(ctop)) * dt)
 		var lim := clampf(rad_to_deg(atan(WHEELBASE * lat_max / maxf(speed * speed, 1.0))) + (4.0 if sim else 5.5), 4.5 if sim else 6.0, 34.0)
 		if sim and steer * b > 0.0:
 			lim = minf(maxf(lim, ab + 4.0), 34.0)     # 拟真：往行进方向打（反打）可以多打一些
@@ -609,7 +905,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		if in_hand and kmh > 20.0:
 			skid = maxf(skid, 0.6)
 	# 速度方向按 path_rate 转，行进方向右转为正
-	var nd := dirv.rotated(gup, -deg_to_rad(path_rate) * dt)
+	var nd := dirv.rotated(gup, -deg_to_rad(path_rate * vk) * dt)
 	st.linear_velocity = nd * nspeed + vn
 	var ny2 := lerpf(yaw, deg_to_rad(yaw_want), 1.0 - exp(-stiff * dt))
 	st.angular_velocity = w - gup * (ny2 - yaw)
@@ -621,7 +917,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, dirv: Vector3, _side: Vector3, yaw: float, forward: bool) -> bool:
 	var cdrift: float = info.get("drift", 1.0)
 	var grip: float = info.get("grip", 1.0)
-	var cacc: float = info.get("accel", 1.0)
+	var cacc: float = float(info.get("accel", 1.0)) * cx_acc
 	var psi := -beta if speed > 2.0 else 0.0     # 车头相对行进方向，右正
 	var yd := rad_to_deg(yaw)
 	if not sim_free:
@@ -644,7 +940,7 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	if in_hand:
 		tq = steer * kk * 1.62 * cdrift
 	elif into:
-		tq = steer * kk * lerpf(0.30, 0.76, in_throttle) * cdrift
+		tq = steer * kk * lerpf(0.30, 0.76, thr_eff) * cdrift
 	else:
 		tq = steer * kk * 0.85
 	# 回正（Windows v2.10）：90° 以内车头朝前稳定（-K·sinψ，v2.5 原样）；约 80°–105° 过渡到车尾朝前稳定
@@ -659,12 +955,14 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 		var cap := 5.2 * ap + 22.0
 		sim_rate = clampf(sim_rate, -cap, cap)
 	var cosp := cos(deg_to_rad(psi))
-	var lat := sinp * lerpf(5.0, 14.0, in_throttle) * lerpf(1.0, grip, 0.6) * clampf(speed / 14.0, 0.3, 1.0)
+	var lat := sinp * lerpf(5.0, 14.0, thr_eff) * lerpf(1.0, grip, 0.6) * minf(cx_grip_lat, 1.0) * clampf(speed / 14.0, 0.3, 1.0)
 	path_rate = lerpf(path_rate, rad_to_deg(lat / maxf(speed, 5.0)), 1.0 - exp(-7.0 * dt))
-	var tn := in_throttle * cacc * lerpf(8.0, 1.0, clampf((speed - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - 1.6 * absf(sinp) - 0.4 - (1.6 if in_hand else 0.0) - in_brake * 9.0 - (1.0 - in_throttle) * 1.5
+	# 随机效果：车速轴按极速倍率伸缩，给油推力乘漂移推力 / 驱动抓地倍率，刹车乘驱动抓地倍率
+	var sk := speed / maxf(cx_top, 0.1)
+	var tn := thr_eff * cacc * cx_dpush * cx_grip_long * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - 1.6 * absf(sinp) - 0.4 - (1.6 if in_hand else 0.0) - in_brake * 9.0 * cx_grip_long - (1.0 - thr_eff) * 1.5
 	accel_f = lerpf(accel_f, clampf(tn, -12.0, 15.0), 1.0 - exp(-8.0 * dt))
 	var nd := dirv.rotated(gup, -deg_to_rad(path_rate) * dt)
-	st.linear_velocity = nd * maxf(0.0, vt.length() + accel_f * dt) + vn
+	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(float(info.get("top", 360.0)) * cx_top)) * dt) + vn
 	var want := deg_to_rad(path_rate + sim_rate)
 	st.angular_velocity = w - gup * ((want - yaw) * (1.0 - exp(-30.0 * dt)))
 	steer_vis = clampf(deg_to_rad(-psi) + steer * 0.16, -MAX_STEER, MAX_STEER) if ap < 95.0 else steer * 0.4
@@ -689,6 +987,237 @@ func _sim_track(psi: float) -> bool:
 			assist_t = maxf(assist_t, 0.30)
 		return true
 	return false
+
+# 随机效果改输入（_integrate_forces 里调，步末还原）
+func _chaos_input(dt: float) -> void:
+	if cx_swap:
+		var t := in_throttle
+		in_throttle = in_brake
+		in_brake = t
+	if cx_no_thr:
+		in_throttle = 0.0
+	elif cx_full_thr:
+		in_throttle = 1.0
+	if cx_no_brake:
+		in_brake = 0.0
+	if cx_invert:
+		in_steer = -in_steer
+	if cx_wave != 0.0:
+		cx_wave_t += dt
+		in_steer = clampf(in_steer + cx_wave * sin(TAU * cx_wave_t / maxf(cx_wave_per, 0.1)), -1.0, 1.0)
+	if cx_no_drift:
+		in_hand = false
+
+# 冰冻（随机效果）：原地锁住、速度清零、输入无效；抵消这辆车的重力，免得每步往下掉一点
+func _frozen_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	st.transform = cx_freeze_xf
+	st.linear_velocity = Vector3.ZERO
+	st.angular_velocity = Vector3.ZERO
+	st.apply_central_force(Vector3.UP * MASS * 9.8 * gravity_scale)
+	speed = 0.0
+	kmh = 0.0
+	beta = 0.0
+	slip_deg = 0.0
+	skid = 0.0
+	steer = 0.0
+	steer_vis = 0.0
+	path_rate = 0.0
+	accel_f = 0.0
+	drift_on = false
+	sim_free = false
+	wheel_spin_f = 0.0
+	wheel_spin_r = 0.0
+	_engine(dt)
+
+# 每个物理步开头：效果计时，施加排队的道具打击（协议“道具 / 中招”）和随机效果的速度变化。
+# 氮气 / 护盾 / 被打中（车辆记录的效果位）按真实时间到期，不在这里减
+func _tick_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	stun_t = maxf(0.0, stun_t - dt)
+	if stun_t <= 0.0:
+		stun_mul = 1.0
+	boost_t = maxf(0.0, boost_t - dt)
+	wall_scrub_cd = maxf(0.0, wall_scrub_cd - dt)
+	_launch_cd = maxf(0.0, _launch_cd - dt)
+	if spin_t > 0.0:
+		spin_t = maxf(0.0, spin_t - dt)
+		if _cx_hold > 0.0:
+			_cx_hold = maxf(0.0, _cx_hold - dt)
+		else:
+			spin_rate *= exp(-2.2 * dt)
+	if _bump_s > 0.0:
+		var s := _bump_s
+		_bump_s = 0.0
+		_launch(st, minf((s - 14.0) * 0.35, 6.5), minf((s - 14.0) * 0.09, 2.0), 0.0, st.transform.origin - _bump_from)
+	_cx_kicks(st, dt)
+	if _hit_kind == "":
+		return
+	var v := st.linear_velocity
+	var k := 1.0
+	match _hit_kind:
+		"oil":
+			k = 0.70
+			spin_t = 1.3
+			spin_rate = 240.0 * _hit_side
+			_stun(1.3, 0.0)
+		"mine":
+			# 向上 4.5 m/s 后车马上离地，打滑（只在着地时有效）执行不了：改成一次性给横摆角速度 ±1.6 rad/s，方向随机（v2.12 §4）
+			k = 0.45
+			v.y += 4.5
+			_mine_yaw = MINE_YAW if randf() < 0.5 else -MINE_YAW
+			_stun(1.0, 0.0)
+		"pulse":
+			k = 0.65
+			_stun(0.9, 0.0)
+	v.x *= k
+	v.z *= k
+	st.linear_velocity = v
+	hit_t = maxf(hit_t, stun_t)
+	drift_on = false
+	sim_free = false
+	drift_charge = 0.0
+	boost_t = 0.0
+	_hit_kind = ""
+
+# 随机效果排队的速度变化（急刹、原地陀螺、弹射、弹起、冲击波、飞天）和持续的加速度（磁铁）。
+# 锁车时（发车倒计时、联机暂停）全部作废，不攒到解锁时一起放：暂停中的车不会被震、被弹、被磁铁拉走
+func _cx_kicks(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	if locked:
+		_cx_hmul = 1.0
+		_cx_fwd = 0.0
+		_cx_dv = Vector3.ZERO
+		_cx_roll = 0.0
+		return
+	if _cx_hmul != 1.0:
+		var hv := st.linear_velocity
+		st.linear_velocity = Vector3(hv.x * _cx_hmul, hv.y, hv.z * _cx_hmul)
+		_cx_hmul = 1.0
+	if _cx_fwd > 0.0:
+		var lv := st.linear_velocity
+		var f := st.transform.basis.x
+		f = Vector3(f.x, 0.0, f.z)
+		f = f.normalized() if f.length() > 0.01 else Vector3.RIGHT
+		var h := Vector3(lv.x, 0.0, lv.z)
+		var cap := maxf(_cx_fcap, h.length())
+		h += f * _cx_fwd
+		var hl := h.length()
+		if hl > cap and hl > 0.001:
+			h *= cap / hl
+		st.linear_velocity = Vector3(h.x, lv.y, h.z)
+		_cx_fwd = 0.0
+	if _cx_dv != Vector3.ZERO:
+		st.linear_velocity += _cx_dv
+		_cx_dv = Vector3.ZERO
+	if _cx_roll != 0.0:
+		st.angular_velocity += st.transform.basis.x.normalized() * _cx_roll
+		_cx_roll = 0.0
+	if cx_acc_v != Vector3.ZERO:
+		st.linear_velocity += cx_acc_v * dt
+
+# 随机效果：极速倍率 < 1 时、或加速类效果刚结束（cx_bleed）时比极速快 → 按 exp(−2t) 收回到极速 × 1.08（氮气的上限）。
+# 效果结束后房主的反作弊只再放宽 3 秒：从 800 km/h 约 1.2 秒回到车速检查的上限（极速 × 1.12 + 8 m/s）以内
+func _cx_bleed_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	if not cx_bleed and cx_top >= 1.0:
+		return
+	if cx_bleed_wait > 0.0:
+		cx_bleed_wait = maxf(0.0, cx_bleed_wait - dt)
+		return
+	var lim := float(info.get("top", 360.0)) * cx_top * 1.08 / 3.6
+	var lv := st.linear_velocity
+	var hsp := Vector2(lv.x, lv.z).length()
+	if hsp > lim + 0.3:
+		var k := (lim + (hsp - lim) * exp(-2.0 * dt)) / hsp
+		st.linear_velocity = Vector3(lv.x * k, lv.y, lv.z * k)
+	elif cx_top >= 1.0:
+		cx_bleed = false
+
+# 护墙之后：擦墙减速、道具打滑的横摆、漂移攒加速 / 结束时给加速
+func _after_walls(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	if wall_touch_t > 0.0:
+		wall_touch_t = maxf(0.0, wall_touch_t - dt)
+		var lv := st.linear_velocity
+		var hs := Vector2(lv.x, lv.z).length()
+		if hs > 5.0 and not locked:
+			var k := maxf(hs - 6.0 * dt, 0.0) / hs
+			st.linear_velocity = Vector3(lv.x * k, lv.y, lv.z * k)
+	if spin_t > 0.0 and grounded >= 2:
+		# 道具打滑：直接定横摆（盖过 _drive 里的车身稳定），行进方向不跟着转 = 甩尾滑出去
+		var gu := ground_up
+		var w3 := st.angular_velocity
+		var cur := -w3.dot(gu)
+		st.angular_velocity = w3 - gu * (deg_to_rad(spin_rate) - cur)
+	# 漂移加速：横滑（均衡 / 专业的漂移、拟真的自由滑动）时攒，结束时按攒的时间给 1–3 档加速。撞墙失速会清掉
+	var sliding := drift_on or sim_free
+	if sliding and not _sliding_prev:
+		drift_charge = 0.0
+	if sliding and grounded >= 2 and kmh >= 45.0 and slip_deg >= 15.0 and slip_deg <= 80.0 and stun_t <= 0.0:
+		drift_charge += dt * clampf((slip_deg - 10.0) / 25.0, 0.4, 1.0) * cx_dcharge
+	if _sliding_prev and not sliding:
+		if drift_charge >= 0.6 and stun_t <= 0.0 and not locked:
+			var lv2 := 1 if drift_charge < 1.4 else (2 if drift_charge < 2.4 else 3)
+			boost_t = [0.8, 1.2, 1.6][lv2 - 1]
+			boost_a = [4.5, 6.0, 7.5][lv2 - 1]
+			drift_boost.emit(lv2)
+		drift_charge = 0.0
+	_sliding_prev = sliding
+
+# 撞墙惩罚（和 Windows 版同一公式，v2.12 §1）：hit = 这一步所有墙接触的法向速度变化之和 m/s，sp = 撞前水平车速 m/s。
+# 掉速 = clamp(0.03·hit + 0.45·hit/max(sp, 8) + 0.01·max(hit − 10, 0), 0, 0.85)；
+# hit > 2.5 时失速 clamp(0.2 + 0.05·hit + 0.08·max(hit − 10, 0), 0, 3) 秒（油门 30%），漂移攒的加速作废。
+# hit > 10 的加项和封顶（以前 0.55 / 1 秒）只管大撞击：拿墙当刹车（不刹车冲进弯、靠撞墙减速）要比好好刹车慢；
+# hit ≤ 6.4 时掉速、hit ≤ 10 时失速和以前完全一样，小擦碰（hit 2–5）手感不变
+func _wall_penalty(st: PhysicsDirectBodyState3D, hit: float, sp: float, away := Vector3.ZERO) -> void:
+	if locked or hit < 1.0 or wall_scrub_cd > 0.0:
+		return
+	wall_scrub_cd = 0.15
+	var big := maxf(hit - 10.0, 0.0)
+	var loss := clampf(0.03 * hit + 0.45 * hit / maxf(sp, 8.0) + 0.01 * big, 0.0, 0.85)
+	var v := st.linear_velocity
+	st.linear_velocity = Vector3(v.x * (1.0 - loss), v.y, v.z * (1.0 - loss))
+	# 高速撞墙起飞（规格 §3）
+	if hit > 12.0 and away != Vector3.ZERO:
+		var roll := minf((hit - 12.0) * 0.10, 2.4)
+		_launch(st, minf((hit - 12.0) * 0.32, 7.0), roll, roll * 0.3, away)
+	if hit > 2.5:
+		_stun(clampf(0.2 + 0.05 * hit + 0.08 * big, 0.0, 3.0), 0.3)
+		drift_charge = 0.0
+		boost_t = 0.0
+	var lost := Vector2(v.x, v.z).length() * loss * 3.6
+	if lost >= 8.0:
+		wall_penalty.emit(lost)
+
+# 这一步的墙接触从零开始记（虚拟护墙 / 游乐场边界在 _wall_response 里记，碰撞体的墙在 _contacts 里记）
+func _wall_begin(st: PhysicsDirectBodyState3D) -> void:
+	_w_dvn = 0.0
+	_w_away = Vector3.ZERO
+	_w_new = wall_touch_t <= 0.0
+	var lv := st.linear_velocity
+	_w_sp0 = Vector2(lv.x, lv.z).length()
+
+# 这一步所有墙接触加起来（v2.12 §1）：
+# - 撞击 = 新接触（之前 0.12 秒内没有墙接触）或这一步 hit ≥ 6（只靠弯道曲率到不了，是真撞上了凸出的墙角）：
+#   才扣速、失速、起飞（按 hit = Δvn 之和，0.15 秒冷却）。持续贴墙每步的 hit 随帧率变，不算撞击；
+# - 墙摩擦：不算撞击的步（持续贴墙）把 Δvn × WALL_FRIC（1.0）从水平切向速度里扣（最多扣到 0），不受 hit 阈值和冷却限制；
+#   算作撞击的那一步不扣（撞击扣速已经算了这一下，两样都扣是重复罚：144 km/h、18° 撞墙会只剩约 23 km/h，不扣约 67 km/h）；
+# - 擦墙减速 6 m/s² 在 _after_walls（wall_touch_t）
+func _wall_end(st: PhysicsDirectBodyState3D) -> void:
+	if _w_dvn <= 0.0:
+		return
+	wall_steps += 1
+	var away := Vector3(_w_away.x, 0.0, _w_away.z)
+	away = away.normalized() if away.length() > 0.001 else Vector3.ZERO
+	if _w_new or _w_dvn >= 6.0:
+		wall_impacts += 1
+		_wall_penalty(st, _w_dvn, _w_sp0, away)
+		return
+	var lv := st.linear_velocity
+	var hv := Vector3(lv.x, 0.0, lv.z)
+	var tv := hv - away * hv.dot(away)
+	var tl := tv.length()
+	if tl > 0.001:
+		var cut := minf(WALL_FRIC * _w_dvn, tl)
+		hv -= tv * (cut / tl)
+		st.linear_velocity = Vector3(hv.x, lv.y, hv.z)
+		wall_fric_sum += cut
 
 func _walls(st: PhysicsDirectBodyState3D) -> void:
 	var xf := st.transform
@@ -733,16 +1262,18 @@ func _walls(st: PhysicsDirectBodyState3D) -> void:
 		st.transform = xf
 		_wall_response(st, n2, xf.origin - n2 * ext)
 
+# 虚拟护墙 / 游乐场边界：法向速度反弹，记进这一步的墙接触（惩罚和墙摩擦在 _wall_end 里按总和算）
 func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> void:
 	var v := st.linear_velocity
 	var vn := v.dot(n)
 	if vn >= 0.0:
 		return
+	wall_touch_t = 0.12
 	v -= n * vn * 1.08
 	var hit := -vn
-	# 擦墙掉一点速
-	v *= 1.0 - clampf(hit * 0.010, 0.0, 0.35)
 	st.linear_velocity = v
+	_w_dvn += hit
+	_w_away += n * hit
 	if hit > 1.2:
 		assist_t = 0.45
 		if hit > 5.0:
@@ -762,13 +1293,28 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 	var now := Time.get_ticks_msec() * 0.001
 	for i in st.get_contact_count():
 		var o := st.get_contact_collider_object(i)
-		var imp := st.get_contact_impulse(i).length() / MASS
+		var iv := st.get_contact_impulse(i)
+		var imp := iv.length() / MASS
 		if o is RigidBody3D:
 			if imp > 0.12 and now - last_hit > 0.06:
 				last_hit = now
 				impact.emit(imp, st.get_contact_collider_position(i), true)
 		elif o is StaticBody3D:
 			var n := st.get_contact_local_normal(i)
+			# 墙（v2.12 §1）：和车所在面的法线夹角大（ground_up：着地时是路面法线，离地时就是车身朝上方向，所以空中撞墙也算；
+			# 翻滚环、半管里车身蹭到的是路面，不算撞墙——只按世界竖直判会把环面当成墙，被墙摩擦打下环），
+			# 并且对世界竖直方向也是侧面（|n.y| < 0.6：车身倾斜时碗沿、半管底的折角面不算墙）。法向冲量记进这一步的墙接触
+			if absf(n.dot(ground_up)) < 0.6 and absf(n.y) < 0.6:
+				wall_touch_t = 0.12
+				var hn := absf(iv.dot(n)) / MASS
+				_w_dvn += hn
+				# 离墙方向 = 接触法线的水平分量（|n.y| < 0.6，水平分量不会太短），正负号按“车心 − 接触点”定成朝车这边。
+				# 不直接用“车心 − 接触点”：只有一个车角擦墙时它和墙面法线能差 60° 以上，墙摩擦按它分解切向会把车往墙里推
+				var nh := Vector3(n.x, 0.0, n.z).normalized()
+				var aw := st.transform.origin - st.get_contact_collider_position(i)
+				if nh.dot(Vector3(aw.x, 0.0, aw.z)) < 0.0:
+					nh = -nh
+				_w_away += nh * hn
 			if absf(n.y) < 0.6 and imp > 0.8:
 				assist_t = 0.4
 				if imp > 4.0:
@@ -830,7 +1376,8 @@ func visual_vel() -> Vector3:
 
 func _process(dt: float) -> void:
 	var xf := visual_xf()
-	vis.global_transform = xf
+	# 随机效果“巨无霸 / 迷你车”：只缩放外观（碰撞盒不变）；原点在车底，放大从地面往上长
+	vis.global_transform = Transform3D(xf.basis * look_scale, xf.origin) if look_scale != 1.0 else xf
 	if wheel_pivots.size() < 4:
 		return
 	var rf: float = info["rf"]
@@ -853,6 +1400,8 @@ func _process(dt: float) -> void:
 	if grounded > 0:
 		blob.visible = true
 		var bb := Basis(xf.basis.x, ground_up, xf.basis.x.cross(ground_up)).orthonormalized()
+		if look_scale != 1.0:
+			bb = bb * Basis.from_scale(Vector3(look_scale, 1.0, look_scale))
 		blob.global_transform = Transform3D(bb, g + ground_up * 0.03)
 	else:
 		blob.visible = false
