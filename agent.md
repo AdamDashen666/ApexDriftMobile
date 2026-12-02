@@ -30,32 +30,26 @@
 - CI `preview`：`--autotest` 逻辑测试（四图静置、自动漂移一圈、三档操控、拟真档场景 `_sim_tests`（对照 UE `-ApexBenchSim` / `-ApexBenchGrip`：直线起步、S60/S120/S180、低速全油门满舵、全刹、手刹甩到 40° 自己回正、甩到 140° 倒着滑、甩起来只给油门维持角度不转圈、按住手刹 360、空中偏航保留 / 俯仰侧倾压住、手刹甩起来起跳滑动不断、倒车、滑动中复位）、坡道、游乐场扩建 8 项（照抄 UE `-ApexBenchRamps`：翻滚环、巨跳 12 / 34、高台 42、长半管、墙骑弯、大碗池、越野环）、撞道具、双击复位、存档写读、菜单每个按钮、用真实触摸点地图卡（含第 4 张训练场）再开赛、返回键各级）+ 联机测试 `--lantest=host|join --peer=tools/net/apex_lan_peer.py`（Godot 进程自己起 Python 对端：host = 本机开竞速房、Python 加入跑完，含撞车、名牌、暂停、名次、结算、回房间；join = Python 开游乐场自由驾驶房、本机按 IP 加入）+ 无参数正常启动两次 + `--shots=<目录>` 截图（另跑一遍 `--lantest=host --lanshots=<目录>` 出 `lan_*.jpg`）。
 - v2.12 起 CI 另跑：`--chaostest`（`Chaos.run_test`：50 个随机效果逐个生效、还原）；`--autotest` 里的 `PhysicsTests`（贴墙过弯 / 拿墙当刹车 / 坡道起飞）；联机场景 `--lantest=host|join|cheat|relay_host|relay_client|relay_bg|chaos_host|chaos_client`（中转场景在 CI 本机起 `apex_relay.py`，先跑它的 `relay_client.py selftest`；各场景要什么见 build.yml 那一步的注释）；`--relaysmoke` 连线上中转只做 HELLO → WELCOME（看 Godot 认不认 Let's Encrypt 的 IP 证书；依赖外网，失败只标红这一步）。
 - `[ipa]` 提交才跑 macOS：导出 Xcode 工程 → 未签名 IPA → 在 macOS 上用 Metal 跑截图、跑导出的 pck、跑分（官方模板的模拟器库只有 x86_64 且不支持 Metal 渲染，所以不用模拟器）。
-- `[mac]` 提交才跑 Mac：导出通用二进制、临时签名，直接跑导出的 app（`--desktest`、Metal 16:10 截图、跑分、正常启动要出现“进入主菜单”），出 `mac-app/ApexDrift-mac-lite.dmg`。下载后复制到 `ApexDrift_Packaged\Mac\ApexDrift-mac-v2.11-lite.dmg`。`--desktest`（真实按键事件测操作和设置页）在 Linux preview 里每次都跑。
+- `[mac]` 提交才跑 Mac：导出通用二进制、临时签名，直接跑导出的 app（`--desktest`、Metal 16:10 截图、跑分、正常启动要出现“进入主菜单”），出 `mac-app/ApexDrift-mac-lite.dmg`。下载后复制到 `ApexDrift_Packaged\Mac\ApexDrift-mac-v<版本>-lite.dmg`。`--desktest`（真实按键事件测操作和设置页）在 Linux preview 里每次都跑。
 - `[apk]` 提交才跑安卓（ubuntu）：gradle 导出 arm64 APK → `apksigner verify`、`aapt2 dump badging`（包名、最低 API 29、只有 arm64-v8a、只有 VIBRATE + INTERNET 权限、桌面入口）、体积 < 200MB → 解出 APK 的 `assets/`，用 Linux 版 Godot `--main-pack assets/assets.sparsepck` 加软件 Vulkan 跑截图 → 另导一个 x86_64 测试包在 API 34 模拟器（SwiftShader Vulkan）里冷启动、按返回键，看游戏日志（Vulkan 初始化、进菜单、首帧画出、刷新率申请的 Java 调用、返回键只提示不退出）。**模拟器测试不稳定、未作为门槛**（`continue-on-error`，结果在 `android-logs/emulator/`）：模拟器截屏多为黑屏或旧帧，不能当画面证据；画面以 Linux 跑 APK 里的 pck 截图为准。
 - 手动触发 workflow 时 iOS 和安卓都出。Windows 上不在本机运行 Godot（权限不允许），全部在 CI 上跑；`scripts/ci-run.sh` 推送并等构建、下载产物到 `out/<run_id>/`。
 
 ## 当前状态
-- Mac 最新包：run 46397845664（2026-11-30），dmg 约 138MB，bundle id `com.adamdashen666.apexdriftlite`，CI 全绿；还没在真 Mac 上开过。
-- 暂停菜单里换页画面不更新（time_scale=0 不重画）已在 `ui.gd` 修好，但下面这个 iOS IPA / 安卓 APK 是修之前出的，要带 `[ipa] [apk]` 重出才有修复。
-- 最新包：run 46284125056（2026-11-29，提交 2ae707e = v2.11 + 局域网联机；之后的提交只改测试和文档）：iOS 未签名 IPA 约 99MB（`out/46284125056/ios-app/`），安卓 APK 约 152MB（versionCode 31，调试签名，权限 INTERNET + VIBRATE，`out/46284125056/android-apk/`）；三个任务全绿，LAN host / join 测试通过，macOS Metal 截图正常。首个 iOS 包是 run 45689037016。
-- 局域网联机 CI 数值（无界面，和 Python 参考实现互联）：房主每秒发出 29 条车辆记录（应 30），最长一帧 17ms；Python 的假车按网络位置还原 27–30 m/s、半径 60.0m（坐标换算对）；撞停着的别人车：16.4m/s 撞上被挡停、竖直速度 ≤0.33m/s（没被撞飞）。截图步骤里那一遍是软件 Vulkan、约 4 帧/秒，每秒只能发约 4 条，不作数。修过的坑：找房间的 /24 扫描太快会让整个游戏每 3 秒卡 2.7 秒（见 net.gd `_tick_browse` 注释、important.md）。
-- 已同步到 Windows v2.10：拟真档回到 v2.5 的做法 + 甩过约 93° 后倒着滑，设置页去掉“牵引力控制”，帮助页拟真说明与 Windows 同文（分两行）。v2.6 的另两个修复移动版不需要：复位 bug 是 UE Chaos `ResetVehicleState` 特有的（移动版没有 Chaos、没有手动挡），第 4 张地图卡移动版本来就能点；两者都有测试。DLSS 不适用。
+- v2.12（2026-12-02，提交 bff2912 起；全绿的 CI 是 run 46895178357 = 提交 453e371）：撞墙惩罚 / 漂移加速、联机 v2（道具、反作弊、本机自检）、联网房间（经广州服务器中转）、随机效果 50 个、联网更新、Mac 画质。CI：逻辑测试（含物理测试）、chaostest 56/56、桌面操作、联机 8 个场景（host / join / cheat / relay_host / relay_client / relay_bg / chaos_host / chaos_client）、连线上中转的 wss 冒烟测试（Godot 自带的 CA 认 Let's Encrypt 的 IP 证书）、正常启动全过；iOS 在 macOS 上的 Metal 截图正常。
+- 最新包（run 46895178357，build 41）：iOS 未签名 IPA 约 99 MB（`out/46895178357/ios-app/`）；安卓 APK 约 152 MB（`out/46895178357/android-apk/`，versionCode 41，临时调试签名）；Mac dmg：这一轮的 Mac 任务没分到 GitHub 的 Mac 构建机、超时作废，已重跑（出来后复制到 `ApexDrift_Packaged\Mac\ApexDrift-mac-v2.12-lite.dmg`）。iOS、安卓的更新包（build 41，native 4.7.2-1）已发布到服务器（安卓带完整 APK，iOS 只有 pck；UE 工程 `python Tools/update/publish_update.py status` 能看到），Mac 的等 dmg 出来再发。
+- CI 联机测试踩过的坑（都修了）：CI 的 Python 3.14 帮助文字里的 `%`；房主多网卡时回包地址会变（CI 上实际触发：客户端连 docker0 的 172.17.0.1、回包从 eth0 来；客户端改用回包地址，协议“加入 / 断线”）；局域网房间列表没抄 `chaos`；测试摆车 / 摆油渍碰到护墙、道具箱（important.md）。乾坤大挪移的接收方取消规则 Python 参考端没实现（它按开跑时间每 20 秒算一圈），测试要让交换落在 20 秒前、两车都离起终点线 40 米以上。
+- 局域网联机 CI 数值（v2.11 时）：房主每秒发出 29 条车辆记录（应 30），最长一帧 17ms；Python 的假车按网络位置还原 27–30 m/s、半径 60.0m（坐标换算对）；撞停着的别人车：60 km/h 撞上被挡停、竖直速度 ≤0.33 m/s（没被撞飞）；v2.12 起 190 km/h 追尾要撞飞（规格 §3）。截图步骤里那一遍是软件 Vulkan、约 4 帧/秒，不作数。
 - 拟真档 CI 数值（APEX GT，训练场平地）：0-100 2.44s、S60（定速）/S120/S180 侧滑 1.0°/0.5°/0.2°、55km/h 全油门满舵 1.0°、150km/h 全刹 0°；100km/h 手刹甩到 40° 全松：最大 71° 后转回朝前；110km/h 甩到 141° 全松：倒着滑满 4 秒（Windows 也是 4 秒）；甩起来只给油门+满舵：维持在 75° 以内不转圈；按住手刹满舵 2.5s 转 682°（记 360 两次）；三辆车手刹+满舵 0.9s 甩过 130–162° 后都稳在倒着滑（172–177°）。
 - v2.11 车辆 / 空中 / 游乐场 CI 数值：空中 0.4 秒偏航 70→70°/s、俯仰侧倾 55→5°/s；拟真手刹甩到 45° 起跳腾空 1.19s，滑动不断、空中横摆 203°/s 保持、落地接着滑。游乐场 8 项（定速开，到时还在空中就等落地稳住再判）最高高度 移动版 / Windows：翻滚环 22.1 / 21.8m（转过顶）、巨跳12 25.2 / 17.3、巨跳34 66.3 / 64.4、高台42 51.1 / 49.2、墙骑弯 12.9 / 12.0；长半管两边都只在管底直开；大碗池两边都开上北侧碗壁后沿碗沿骑（竖直 0.35 / 0.39）；越野环起点在 2.1m 高的土地上（UE 测试按 0.45m 放，车在土地网格底下开、单面碰撞穿出去，那一项 UE 没测到路面），移动版改成先打射线放到地面上后：翻过 4.4m 土包、腾空 1.9s，90km/h 开出土地区不翻。
-- 安卓 v1.0 已交付（最终绿灯 run 45824639448，APK 在 `out/45824639448/android-apk/`）：APK 约 138MB（其中 libgodot_android.so 71MB 不压缩存放），versionName 1.0，最低 Android 10（API 29），target 36，只有 arm64-v8a，权限只有 VIBRATE，横屏 userLandscape，gradle 构建。
 - 安卓签名：默认每次构建临时生成调试密钥库（`androiddebugkey`/`android`），**签名每次不同，覆盖安装前要先卸载旧版**；仓库若配了 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` 三个 secrets 就用用户证书（用户自己运行 `scripts/set-android-signing.sh` 设置）。versionCode = 构建序号。
 - `perf.gd`：动态分辨率 → 到底还掉帧就逐级关 MSAA、再降分辨率、关阴影；低电量锁 60 时自动按 60 跑。
 - 每帧约 140–330 draws、9–19 万三角。CI 的 macOS 虚拟机（Apple 虚拟 GPU，关垂直同步，约 1.39M 像素的 3D 画面）平均 97–216fps，机器波动大，只能看趋势，不代表 iPhone。
-
-- 随机效果 50 个（`chaos.gd`，`--chaostest` = `Chaos.run_test(main)`）、v2.12 撞墙（`car.gd`）、`physics_tests.gd`（`--autotest` 里 `PhysicsTests.run(main)`）已接进 CI。CI 第一轮 run 46869889437（日志 `out/46869889437/preview/test.log`、`chaos.log`）：全部编译通过，autotest 5 项失败、chaostest 54/56。第二轮前已改、**还没在 CI 验证**：
-  - 3 秒加速（Fuji 70 / Kuroshio 68）：起点就在弯口，不打方向直冲约 45 米撞外侧护墙，v2.12 撞击扣速 / 失速压到 70 左右（离线模型 68/69）；不是复位残留失速（所有复位都走 `teleport` → `reset_state`，现在车不在场景树里也清）。测试在竞速图上改成沿赛道打方向（`main.gd` `_drive_track`；游乐场没护墙，照旧直线），阈值 85 不变。
-  - 20° 坡道翻车（最小竖直 0.06、出来 42 km/h）：推测坡顶棱边 / 车底擦碰被当成撞墙（扣速 + 失速 + 起飞），`_wall_kind` 加了车底 / 正离开过滤；测试消息加了撞击 / 起飞 / 墙接触 / 最长失速诊断，第二轮看它们是否为 0。
-  - 火箭 591（要 > 736）、跳跳车第一下 0.16 m：放车只给水平速度，测试直道是 4% 下坡，车先飞 0.8 秒、跑步机挪回后再飞 1.4 秒，空中没有推力；跳跳车按键时还没着地，按设计不跳（第二下才跳，落在量的窗口外）。放车 / 瞬移速度改沿坡度（`Chaos.dir3`，运行时的回溯 / 传送 / 交换也是）；跳跳车测试等着地再按，并检查第一下就跳。
-  - 贴墙用时阈值 1.10 → 1.05（协调方定）；`_corner` 起步速度也沿坡度（各起点 1–7% 下坡，216 km/h 水平给速度要飞 0.3–0.9 秒，正常线刹不了车）。Momiji 高速那遍 216 → 150 km/h（`ENTRY_OVERRIDE`：216 的起点落在最急弯前 S 弯的右弯里，27 米后半径约 80 m，任何走线都刹不住；150 时离线估算拿墙当刹车 1.12 × 正常线、贴墙 1.35 ×）。
 - 贴墙测试设定：最急弯，100 / 216 km/h（Momiji 100 / 150）从“弯前 30 米 + 刹车距离”起步；离线估算贴墙出弯车速是正常线的 0.61–0.66、用时 ≥ 1.18 倍（最紧 Kuroshio 216）。拿墙当刹车（朝弯心打方向、全油门、从不刹车）是用户要求“加强撞墙惩罚，阻止无脑直线加速”的回归测试（要比正常线慢）：离线估算 1.07–1.35 倍（最紧 Fuji 216；CI 第一轮 1.02），决定性的撞击是 hit 17.5–22，所以靠 hit > 10 的加项，光调封顶没用。鱼眼 = 当前水平视野（Cam 按车速算的）+ 35°，最多 150°，每帧按宽高比换成竖直 fov；改过的 fov 在下一帧 Cam 算之前还原（`_pre_cam`，导演镜头是在当前 fov 上插值的）。
 
 ## 未覆盖
-- 局域网联机只在 CI 上和 Python 参考实现互联过（同一台 Linux 机器），没在真 iPhone / 安卓和 Windows 之间试过；iOS 没有多播权限，收发不了广播，靠 /24 单播扫描和手动输入 IP 找房间（理论上够用，未实测）。
+- 联机（局域网和联网房间）只在 CI 上和 Python 参考实现互联过（同一台 Linux 机器，CI 上能触发多网卡换回包地址），没在真 iPhone / 安卓和 Windows 之间试过；iOS 没有多播权限，收发不了广播，靠 /24 单播扫描和手动输入 IP 找房间（理论上够用，未实测）。
+- 联网更新：手机 / Mac 端从服务器下载、验签、挂载 pck 只在 CI 里测过逻辑，没在真机上从服务器升级过（Windows 版的在线更新实测过）。
+- Mac 版没在真的 M 系列芯片上跑过：CI 的 macOS 虚拟机是虚拟显卡（Apple5），MetalFX 超分、路面各向异性这些只在 Apple 芯片上开的路径从没跑到，帧数也不代表真机。用户的 Codemagic 账号（免费每月 500 分钟 Mac mini M2）可以补这一步，2026-12-02 用户说先不用。
 - 移动版给油时不算风阻（只有松油门才有 −1.2−0.0009v²），部分油门（手柄半按）会一直慢慢加速到极速，Windows 版会稳在某个车速；牵涉手感，没改。
 - 拟真档手感没在真机上试过。甩起来只给油门+满舵维持的角度移动版是 75°，Windows 写的是约 50°（同一套力矩公式，轨迹 / 车速模型不同），没调。
 - 没有真机：120fps、重力感应、震动、手柄、声音、发热都没在真机验证；A13 以上走的 Metal 参数缓冲路径 CI 上也跑不到（虚拟 GPU 是 Apple5）。
