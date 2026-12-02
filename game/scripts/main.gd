@@ -1238,6 +1238,21 @@ func hold(sec: float, th: float, br: float, steer: float, hand: bool) -> void:
 	car.in_hand = hand
 	await ticks(int(sec * 120.0))
 
+# 测试用：全油门沿赛道开 sec 秒（对着赛道方向、往中线拉，和 physics_tests 的正常线同一套转向）
+func _drive_track(sec: float) -> void:
+	var tr: Track = world.track
+	var hint := -1
+	for i in int(sec * 120.0):
+		tr.query(car.global_position, hint)
+		hint = tr.q_i
+		var e := wrapf(atan2(tr.q_dir.y, tr.q_dir.x) - car.heading(), -PI, PI)
+		car.in_steer = clampf(rad_to_deg(e) / 10.0 - tr.q_lat * 0.25, -1.0, 1.0)
+		car.in_throttle = 1.0
+		car.in_brake = 0.0
+		car.in_hand = false
+		await get_tree().physics_frame
+	car.in_steer = 0.0
+
 func _moved_report(tag: String) -> void:
 	for i in world.dyn_bodies.size():
 		var d := world.dyn_bodies[i].global_position.distance_to(world.dyn_home[i].origin)
@@ -1650,11 +1665,17 @@ func _autotest() -> void:
 		_ck(a.spins.size() >= 2, "自动 360 次数 %d" % a.spins.size())
 		await ticks(30)
 		_ck(car.auto == null and car.speed < 1.0, "自动跑完复位：车速 %.2f" % car.speed)
-		# 起步直线
+		# 起步加速：竞速图沿赛道打方向全油门 3 秒。Fuji / Kuroshio 的起点就在弯口，不打方向直冲约 45 米（2.7 秒）会撞上外侧护墙，
+		# v2.12 的撞击扣速 / 失速把车速压到 70 左右——那是撞墙惩罚该有的效果，不是加速慢（v2.11 虚拟墙只扣 hit·1%，所以以前直冲也能过）。
+		# 游乐场没有护墙，照旧直线（后面“乱开”的起始状态和以前一样）
 		place_at_start()
 		await ticks(30)
-		await hold(3.0, 1, 0, 0, false)
-		_ck(car.kmh > 85.0, "3 秒加速到 %.0f" % car.kmh)
+		var imp0 := car.wall_impacts
+		if free_map():
+			await hold(3.0, 1, 0, 0, false)
+		else:
+			await _drive_track(3.0)
+		_ck(car.kmh > 85.0, "3 秒加速到 %.0f（%s，撞墙 %d 次，失速剩 %.2fs）" % [car.kmh, "直线" if free_map() else "沿赛道打方向", car.wall_impacts - imp0, car.stun_t])
 		# 撞墙：满舵开 6 秒，不出护墙、不翻、不 NaN
 		await hold(6.0, 1, 0, 1, false)
 		world.track.query(car.global_position, -1)
@@ -1732,6 +1753,11 @@ func _autotest() -> void:
 		var air := 0.0
 		var top := 0.0
 		var minup := 1.0
+		# 诊断（只打印）：这一遍里算作撞击 / 起飞 / 有墙接触的次数和最长失速——坡面、坡顶边沿被当成墙时这里不为 0
+		var imp0 := car.wall_impacts
+		var lau0 := car.launches
+		var ws0 := car.wall_steps
+		var stun := 0.0
 		for i in int(float(r[5]) * 120.0):
 			car.in_throttle = 1.0 if car.kmh < float(r[4]) else 0.3
 			car.in_steer = clampf(wrapf(yaw - car.heading(), -PI, PI) * 3.0, -0.5, 0.5)
@@ -1740,7 +1766,9 @@ func _autotest() -> void:
 				air += 1.0 / 120.0
 			top = maxf(top, car.global_position.y)
 			minup = minf(minup, car.global_transform.basis.y.y)
-		_ck(minup > 0.35 and car.global_transform.basis.y.y > 0.8 and car.global_position.y > -0.6, "坡道 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 结束竖直 %.2f 车速 %.0f" % [r[0], air, top, minup, car.global_transform.basis.y.y, car.kmh])
+			stun = maxf(stun, car.stun_t)
+		_ck(minup > 0.35 and car.global_transform.basis.y.y > 0.8 and car.global_position.y > -0.6, "坡道 %s：腾空 %.2fs 最高 %.1fm 最小竖直 %.2f 结束竖直 %.2f 车速 %.0f（撞击 %d 次、起飞 %d 次、墙接触 %d 步、最长失速 %.2fs）" % [r[0], air, top, minup, car.global_transform.basis.y.y, car.kmh,
+			car.wall_impacts - imp0, car.launches - lau0, car.wall_steps - ws0, stun])
 	# 游乐场扩建（Windows v2.11 -ApexBenchRamps 新增的 8 项，起点、方向、车速、时长照抄）
 	# 种类：j 跳（全程不许歪过竖直 0.35）、s 陡面（半管 / 碗池，只看最后没翻）、l 翻滚环（要转过顶）、w 墙骑弯（绕圆心 (260,960) 半径 70m 开）
 	for r in [["翻滚环", -18.5, 1127.0, 9.8, 120.0, 7.0, "l"], ["巨跳12", 560.0, -1250.0, 0.0, 160.0, 16.0, "j"], ["巨跳34", 560.0, -890.0, 0.0, 200.0, 18.0, "j"], ["高台42", 520.0, 1300.0, 0.0, 180.0, 16.0, "j"], ["长半管", -450.0, 1290.0, 0.0, 100.0, 6.0, "s"], ["墙骑弯", 308.0, 901.0, 63.0, 110.0, 8.0, "w"], ["大碗池", 1200.0, 760.0, 90.0, 90.0, 13.0, "s"], ["越野环", -400.0, -650.0, 83.0, 90.0, 8.0, "j"]]:

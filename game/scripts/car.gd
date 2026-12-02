@@ -23,6 +23,7 @@ const SIM_BACK_DAMP := 6.0
 # 216 km/h 贴着半径 40 米的弯约 −90 m/s²，全油门贴墙只能稳在约 45–55 km/h。最初定 0.3，离线估算 216 km/h 冲进最急的弯贴墙反而更快，改成 1.0
 const WALL_FRIC := 1.0
 const MINE_YAW := 1.6        # 中震荡雷一次性给的横摆角速度（rad/s，方向随机，v2.12 §4）
+const BODY_LOW := 0.41       # 车身碰撞盒底面在车体坐标 y = 0.31，往上 10 cm 以内的接触算“车底”（判墙用，见 _wall_kind）
 
 # ---- 输入
 var in_throttle := 0.0
@@ -337,6 +338,9 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 	_pending_vel = vel
 	_pending = true
 	cx_freeze_xf = _pending_xf           # 冰冻中被复位：锁在新位置
+	# 所有复位 / 放到起点 / 瞬移都走这里：失速、漂移攒的加速、墙接触状态一律清掉（车还没进场景树时也清）
+	hint = -1
+	reset_state()
 	if not is_inside_tree():
 		return
 	global_transform = _pending_xf
@@ -344,8 +348,6 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 	angular_velocity = Vector3.ZERO
 	_prev = _pending_xf
 	_cur = _pending_xf
-	hint = -1
-	reset_state()
 
 func reset_state() -> void:
 	drift_on = false
@@ -363,6 +365,10 @@ func reset_state() -> void:
 	stun_t = 0.0
 	stun_mul = 1.0
 	wall_touch_t = 0.0
+	wall_scrub_cd = 0.0
+	wall_hit_cd = 0.0
+	_launch_cd = 0.0
+	_bump_s = 0.0
 	drift_charge = 0.0
 	boost_t = 0.0
 	_sliding_prev = false
@@ -1291,6 +1297,13 @@ func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> v
 
 func _contacts(st: PhysicsDirectBodyState3D) -> void:
 	var now := Time.get_ticks_msec() * 0.001
+	# 这一步有没有“车身侧面撞上、车正往里开”的墙接触。只碰到车底那一层的（跳台棱边、路面接缝）、
+	# 或者车正离开的（车尾压过跳台尾巴）都不是撞墙；有一个侧面接触，这一步所有墙接触才一起算
+	var side := false
+	for i in st.get_contact_count():
+		if _wall_kind(st, i) == 2:
+			side = true
+			break
 	for i in st.get_contact_count():
 		var o := st.get_contact_collider_object(i)
 		var iv := st.get_contact_impulse(i)
@@ -1301,20 +1314,12 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 				impact.emit(imp, st.get_contact_collider_position(i), true)
 		elif o is StaticBody3D:
 			var n := st.get_contact_local_normal(i)
-			# 墙（v2.12 §1）：和车所在面的法线夹角大（ground_up：着地时是路面法线，离地时就是车身朝上方向，所以空中撞墙也算；
-			# 翻滚环、半管里车身蹭到的是路面，不算撞墙——只按世界竖直判会把环面当成墙，被墙摩擦打下环），
-			# 并且对世界竖直方向也是侧面（|n.y| < 0.6：车身倾斜时碗沿、半管底的折角面不算墙）。法向冲量记进这一步的墙接触
-			if absf(n.dot(ground_up)) < 0.6 and absf(n.y) < 0.6:
+			# 墙（v2.12 §1）：见 _wall_kind。法向冲量记进这一步的墙接触
+			if side and _wall_kind(st, i) > 0:
 				wall_touch_t = 0.12
 				var hn := absf(iv.dot(n)) / MASS
 				_w_dvn += hn
-				# 离墙方向 = 接触法线的水平分量（|n.y| < 0.6，水平分量不会太短），正负号按“车心 − 接触点”定成朝车这边。
-				# 不直接用“车心 − 接触点”：只有一个车角擦墙时它和墙面法线能差 60° 以上，墙摩擦按它分解切向会把车往墙里推
-				var nh := Vector3(n.x, 0.0, n.z).normalized()
-				var aw := st.transform.origin - st.get_contact_collider_position(i)
-				if nh.dot(Vector3(aw.x, 0.0, aw.z)) < 0.0:
-					nh = -nh
-				_w_away += nh * hn
+				_w_away += _wall_nh(st, i, n) * hn
 			if absf(n.y) < 0.6 and imp > 0.8:
 				assist_t = 0.4
 				if imp > 4.0:
@@ -1323,6 +1328,35 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 				if wall_hit_cd <= 0.0:
 					wall_hit_cd = 0.15
 					impact.emit(imp, st.get_contact_collider_position(i), false)
+
+# 一个接触是不是撞墙：0 不是；1 墙面但只碰到车底那一层；2 车身侧面碰到的墙。条件（v2.12 §1）：
+# - 和车所在面的法线夹角大（ground_up：着地时是路面法线，离地时就是车身朝上方向，所以空中撞墙也算；
+#   翻滚环、半管里车身蹭到的是路面，不算撞墙——只按世界竖直判会把环面当成墙，被墙摩擦打下环），
+#   并且对世界竖直方向也是侧面（|n.y| < 0.6：车身倾斜时碗沿、半管底的折角面不算墙）；
+# - 车是往墙里开的：去掉这个接触自己的冲量，接触前的速度朝着墙（车尾压过跳台尾巴、车后面的棱不算）；
+# - 接触点在车身碰撞盒底面往上 10 cm 以内的算“车底”（墙撞的是车身侧面，车底只会碰到跳台棱边、路面接缝）
+func _wall_kind(st: PhysicsDirectBodyState3D, i: int) -> int:
+	if not (st.get_contact_collider_object(i) is StaticBody3D):
+		return 0
+	var n := st.get_contact_local_normal(i)
+	if absf(n.dot(ground_up)) >= 0.6 or absf(n.y) >= 0.6:
+		return 0
+	var nh := _wall_nh(st, i, n)
+	# 接触前的离墙速度 = 现在的 − 这个接触给车的冲量 / 质量。接触冲量总是把车往离墙方向推，取绝对值（不依赖引擎冲量正负号的约定）
+	if st.linear_velocity.dot(nh) - absf(st.get_contact_impulse(i).dot(nh)) / MASS >= 0.0:
+		return 0
+	var xf := st.transform
+	var h := (st.get_contact_local_position(i) - xf.origin).dot(xf.basis.y.normalized())
+	return 2 if h > BODY_LOW else 1
+
+# 离墙方向 = 接触法线的水平分量（|n.y| < 0.6，水平分量不会太短），正负号按“车心 − 接触点”定成朝车这边。
+# 不直接用“车心 − 接触点”：只有一个车角擦墙时它和墙面法线能差 60° 以上，墙摩擦按它分解切向会把车往墙里推
+func _wall_nh(st: PhysicsDirectBodyState3D, i: int, n: Vector3) -> Vector3:
+	var nh := Vector3(n.x, 0.0, n.z).normalized()
+	var aw := st.transform.origin - st.get_contact_collider_position(i)
+	if nh.dot(Vector3(aw.x, 0.0, aw.z)) < 0.0:
+		nh = -nh
+	return nh
 
 # ------------------------------------------------------------------ 发动机（声音和转速表用）
 func _engine(dt: float) -> void:

@@ -19,6 +19,8 @@ const CLOCK_HOST_WIN := 5.0
 const FX_OK := {1: 4.5, 2: 11.5}
 const FX_GRACE := 1.0
 const FX_PTS := 6.0
+# 加速：被道具打中（第 59 字节 bit2）的记录、以及这个位灭掉后这么多秒内（发送方时钟）不查
+const HIT_GRACE := 0.5
 
 var st := {}                     # 槽 -> 检查状态
 var score := {}                  # 槽 -> 违规分
@@ -103,7 +105,7 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 	var out: Array = []
 	if not st.has(slot):
 		st[slot] = {"prev": {}, "ut": 0.0, "win": [], "near": -1e9, "ck": [], "ck_t0": recv_t, "ck_next": 0.0, "ck_bad": 0, "ck_ratio": 1.0, "ck_rt": -1e9,
-			"last_recv": recv_t, "fx1": -1.0, "fx1c": false, "fx2": -1.0, "fx2c": false, "dists": []}
+			"last_recv": recv_t, "fx1": -1.0, "fx1c": false, "fx2": -1.0, "fx2c": false, "dists": [], "hit_ut": -1e9}
 	var s: Dictionary = st[slot]
 	var prev: Dictionary = s["prev"]
 	var rk := float(relax.get("speed", 1.0))
@@ -125,25 +127,33 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 	if hs > top_ms * 1.12 * rk + 8.0:
 		out.append(["车速异常", 2.0])
 	# 加速：水平速度在 ≥ 0.25 秒的窗口里平均增加率 > 32 m/s²，且窗口里 8 米内没有别的车（被撞），每次 +3。
+	# 只看增加：减速不算（撞墙一下扣掉 85% 车速，一帧里的减速度能上千 m/s²）。
 	# 只在竞速比赛中查：游乐场的翻滚环 / 半管 / 碗池壁上竖直和水平速度互相转换，水平速度零点几秒能涨几十 m/s，会误报（赛道上没有这种地形）。
-	# 随机效果放宽速度 / 空中 / 传送的窗口里也不查（效果本身就是突然加速 / 弹起；乾坤大挪移连车速一起换成对方的）
+	# 随机效果放宽速度 / 空中 / 传送的窗口里也不查（效果本身就是突然加速 / 弹起；乾坤大挪移连车速一起换成对方的）；
+	# 被道具打中（第 59 字节 bit2：油渍 / 震荡雷 / 冲击波）的记录、以及这个位灭掉后 HIT_GRACE 秒内也不查（中招会被抛起，落地一弹水平速度会突然涨）。
+	# 不查的时候窗口从头算：之后不拿不查那段的车速来比
 	for o in others:
 		var op: Vector3 = o
 		if op.distance_to(pos) < 8.0:
 			s["near"] = ut
-	var win: Array = s["win"]
-	win.append([ut, hs])
-	while win.size() > 2 and ut - float(win[0][0]) > 1.5:
-		win.pop_front()
-	var i := win.size() - 2
-	while racing and rk <= 1.0 and not r_air and not r_tp and i >= 0:
-		var t0 := float(win[i][0])
-		if ut - t0 >= 0.25:
-			if (hs - float(win[i][1])) / (ut - t0) > 32.0 and float(s["near"]) < t0:
-				out.append(["加速异常", 3.0])
-				s["win"] = [[ut, hs]]
-			break
-		i -= 1
+	if (int(r.get("fx", 0)) & 4) != 0:
+		s["hit_ut"] = ut
+	if not racing or rk > 1.0 or r_air or r_tp or ut - float(s["hit_ut"]) < HIT_GRACE:
+		s["win"] = [[ut, hs]]
+	else:
+		var win: Array = s["win"]
+		win.append([ut, hs])
+		while win.size() > 2 and ut - float(win[0][0]) > 1.5:
+			win.pop_front()
+		var i := win.size() - 2
+		while i >= 0:
+			var t0 := float(win[i][0])
+			if ut - t0 >= 0.25:
+				if (hs - float(win[i][1])) / (ut - t0) > 32.0 and float(s["near"]) < t0:
+					out.append(["加速异常", 3.0])
+					s["win"] = [[ut, hs]]
+				break
+			i -= 1
 	if not prev.is_empty() and not r_tp:
 		var dt := ut - float(s["ut"])
 		var pv: Vector3 = prev["pos"]

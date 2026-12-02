@@ -403,6 +403,7 @@ CLOCK_HOST_WIN = 5.0
 FX_OK = {1: 4.5, 2: 11.5}  # 道具效果位：合法 use 之后多久内带着算正常（氮气 1.8 秒 / 护盾 8 秒，按真实时间留足余量）
 FX_GRACE = 1.0             # 异常持续 1 秒才算，每一段只记一次
 FX_PTS = 6
+HIT_GRACE = 0.5             # 加速：被道具打中（第 59 字节 bit2）的记录、以及这个位灭掉后这么多秒内（发送方时钟）不查
 
 
 class CarCheck:
@@ -445,7 +446,7 @@ class CarCheck:
         s = self.st.get(slot)
         if s is None:
             s = self.st[slot] = dict(prev=None, ut=0.0, win=[], near=-1e9, ck=[], ck_t0=recv_t, ck_next=0.0, ck_bad=0, ck_ratio=1.0,
-                                     ck_rt=-1e9, last_recv=recv_t, fx={1: None, 2: None}, fxc={1: False, 2: False}, dists=[])
+                                     ck_rt=-1e9, last_recv=recv_t, fx={1: None, 2: None}, fxc={1: False, 2: False}, dists=[], hit_ut=-1e9)
         relax = relax or {}
         rk = relax.get("speed", 1.0)
         r_air, r_tp, r_fx = relax.get("air", False), relax.get("teleport", False), relax.get("fx", 0)
@@ -462,21 +463,28 @@ class CarCheck:
         # 车速：水平速度 > 极速 × 1.12（× 随机效果放宽倍率）+ 8
         if hs > tms * 1.12 * rk + 8.0:
             out.append(("车速异常", 2))
-        # 加速：≥ 0.25 秒窗口里平均增加率 > 32 m/s²，且窗口里 8 米内没有别的车。只在竞速比赛中查：
-        # 游乐场的翻滚环 / 半管 / 碗池壁上竖直和水平速度互相转换，水平速度零点几秒能涨几十 m/s，会误报（赛道上没有这种地形）
+        # 加速：≥ 0.25 秒窗口里平均增加率 > 32 m/s²，且窗口里 8 米内没有别的车。只看增加，减速不算（撞墙一下扣掉 85% 车速，
+        # 一帧里的减速度能上千 m/s²）。只在竞速比赛中查：游乐场的翻滚环 / 半管 / 碗池壁上竖直和水平速度互相转换，会误报。
+        # 随机效果放宽速度 / 空中 / 传送的窗口里，以及被道具打中（第 59 字节 bit2）的记录和这个位灭掉后 HIT_GRACE 秒内不查
+        # （中招会被抛起，落地一弹水平速度会突然涨）；不查的时候窗口从头算
         for o in others:
             if dist3(o, pos) < 8.0:
                 s["near"] = ut
-        win = s["win"]
-        win.append((ut, hs))
-        while len(win) > 2 and ut - win[0][0] > 1.5:
-            win.pop(0)
-        for t0, h0 in (reversed(win[:-1]) if racing and rk <= 1.0 and not r_air and not r_tp else ()):
-            if ut - t0 >= 0.25:
-                if (hs - h0) / (ut - t0) > 32.0 and s["near"] < t0:
-                    out.append(("加速异常", 3))
-                    s["win"] = [(ut, hs)]
-                break
+        if rec["fx"] & 4:
+            s["hit_ut"] = ut
+        if not racing or rk > 1.0 or r_air or r_tp or ut - s["hit_ut"] < HIT_GRACE:
+            s["win"] = [(ut, hs)]
+        else:
+            win = s["win"]
+            win.append((ut, hs))
+            while len(win) > 2 and ut - win[0][0] > 1.5:
+                win.pop(0)
+            for t0, h0 in reversed(win[:-1]):
+                if ut - t0 >= 0.25:
+                    if (hs - h0) / (ut - t0) > 32.0 and s["near"] < t0:
+                        out.append(("加速异常", 3))
+                        s["win"] = [(ut, hs)]
+                    break
         if prev is not None and not r_tp:
             dt = ut - s["ut"]
             # 瞬移：位置差 > |v|·dt × 1.5 + 6，且新记录没有幽灵位
@@ -1073,6 +1081,7 @@ class Peer:
         self.use_at = 0.0
         self.nitro_until = 0.0
         self.shield_until = 0.0
+        self.hit_until = 0.0   # 被道具打中（第 59 字节 bit2）到这个时刻（测试 --hit-test 用）
         self.own_hz = []       # 自己放下、还在地上的油渍 / 雷 [(id, kind, p)]
         self.oil_at_used = False
         self.pick_times = sorted(float(x) for x in args.pick_at.split(",") if x.strip()) if args.pick_at else []
@@ -1328,11 +1337,32 @@ class Peer:
         self.use_at = now() + self.a.use_delay
         self.log("give", item=it, box=j.get("box"), late=late)
 
+    def hit_script(self, t, race_t):
+        """测试（--hit-test T）：开跑 T 秒后大撞墙（一下扣掉 85% 车速）；T+3 秒撞雷（被打中位亮 1 秒、水平 × 0.45、向上 4.5 m/s），
+        T+3.8 秒落地一弹（被打中位还亮着）水平车速 +12，T+4.3 秒（位刚灭 0.3 秒）再弹一下 +10。
+        房主的加速检查：减速不算、中招期间和位灭后 0.5 秒内不查，都不该计分"""
+        T = self.a.hit_test
+        car = self.car
+        steps = [("hit_wall", T), ("hit_mine", T + 3.0), ("hit_bounce", T + 3.8), ("hit_bounce2", T + 4.3)]
+        for name, at in steps:
+            if race_t >= at and not self.events.get(name):
+                if name == "hit_wall":
+                    car.spd *= 0.15
+                elif name == "hit_mine":
+                    self.hit_until = t + 1.0
+                    car.spd *= 0.45
+                    car.vz, car.z = 4.5, max(car.z, 0.01)
+                elif name == "hit_bounce":
+                    car.spd += 12.0
+                else:
+                    car.spd += 10.0
+                self.log(name, spd=round(car.spd, 1), hit=t < self.hit_until)
+
     def fx_bits(self):
         if self.a.cheat == "fxbits":
             return 3
         t = now()
-        bits = (1 if t < self.nitro_until else 0) | (2 if t < self.shield_until else 0)
+        bits = (1 if t < self.nitro_until else 0) | (2 if t < self.shield_until else 0) | (4 if t < self.hit_until else 0)
         # 作用到自己的随机效果也会亮效果位（同游戏）：氮气雨、火箭的火焰 → 氮气位；全员护盾 → 护盾位
         if self.fx_cur and t < self.fx_cur["until"]:
             e = CHAOS_FX.get(self.fx_cur["id"]) or {}
@@ -1400,6 +1430,7 @@ class Peer:
         self.wait_until = 0.0
         self.nitro_until = 0.0
         self.shield_until = 0.0
+        self.hit_until = 0.0   # 被道具打中（第 59 字节 bit2）到这个时刻（测试 --hit-test 用）
         self.own_hz = []
         self.oil_at_used = False
         self.pick_i = 0
@@ -2623,6 +2654,8 @@ class Client(Peer):
                     # 测试反证：没有房主的 EFFECT 自己加效果（房主不知道 → 不放宽，应该照判）
                     self.log("chaos_self", id=self.a.chaos_self)
                     self.fx_pending.append((t, dict(id=self.a.chaos_self, dur=30, n=-1), None))
+                if ph == "race" and self.a.hit_test > 0:
+                    self.hit_script(t, race_t)
                 self.fx_tick(t, self.slot, self.car, self.a_phase())
                 self.car.step(dt, self.fx_target(target))
                 if ph != "lobby" and t - last_car >= 1 / 30:
@@ -2737,6 +2770,7 @@ def main():
     ap.add_argument("--relay-udp", action="store_true", help="联网房间：服务器开放了 UDP（WELCOME 的 udp > 0）就做 UDP 加速")
     ap.add_argument("--relay-insecure", action="store_true", help="wss 不校验证书（老系统 / IP 证书校验失败时）")
     ap.add_argument("--private", action="store_true", help="房主：私密房间（不出现在列表里，只能输房间号进）")
+    ap.add_argument("--hit-test", type=float, default=0, help="测试：开跑这么多秒后大撞墙、3 秒后撞雷并落地弹两下（房主不该计加速分）")
     ap.add_argument("--stall-at", type=float, default=0, help="测试：房主开跑这么多秒后主循环停 --stall-for 秒（模拟卡顿，看补发的随机效果）")
     ap.add_argument("--stall-for", type=float, default=0, help="测试：--stall-at 停多少秒")
     ap.add_argument("--no-timeout-kick", action="store_true", help="测试：房主 8 秒超时移除联网房间的人时不发 KICK（模拟老版本房主，测客户端续上后补发 LEAVE）")

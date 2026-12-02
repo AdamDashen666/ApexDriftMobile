@@ -249,7 +249,7 @@ static func mark_booted() -> void:
 
 # 和 boot.gd 同一套验签
 static func verify(raw: String) -> Dictionary:
-	var j = JSON.parse_string(raw)
+	var j = _json(raw)
 	if not (j is Dictionary):
 		return {}
 	var data := Marshalls.base64_to_raw(String(j.get("data", "")))
@@ -264,13 +264,13 @@ static func verify(raw: String) -> Dictionary:
 	hc.update(data)
 	if not Crypto.new().verify(HashingContext.HASH_SHA256, hc.finish(), sig, key):
 		return {}
-	var m = JSON.parse_string(data.get_string_from_utf8())
+	var m = _json(data.get_string_from_utf8())
 	return m if m is Dictionary else {}
 
 static func _read_json(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return {}
-	var v = JSON.parse_string(FileAccess.get_file_as_string(path))
+	var v = _json(FileAccess.get_file_as_string(path))
 	return v if v is Dictionary else {}
 
 # 先写临时文件再改名（和 boot.gd 一样，写到一半被杀不会留下半个 state.json）
@@ -296,3 +296,11 @@ AyX2QcDkGVV8TuCmvQDj1CrNK1fMRAGWQrpXC+XIfw8CdPvogu6kETDn9q8ptjkE
 voEPJzwwrDheiHUnoHtauXCNx/4G7mB9/GBgvTXqs9RvsemITzuFjjUjBbd2ZnMQ
 swIDAQAB
 -----END PUBLIC KEY-----"""
+
+
+# 解析 JSON；坏数据返回 null，不在日志里打 ERROR（JSON.parse_string 遇到坏数据会打引擎错误，测试“坏清单验不过”时刷屏）
+static func _json(s: String):
+	var p := JSON.new()
+	if p.parse(s) != OK:
+		return null
+	return p.data

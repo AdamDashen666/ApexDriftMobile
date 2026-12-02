@@ -611,7 +611,8 @@ func _place_track(goal: float, spd: float) -> void:
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
 	p.y = _ground_y(p, 4.0, 12.0)
-	car.teleport(p + Vector3(0, 0.1, 0), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * spd)
+	# 速度沿赛道带坡度：只给水平速度，高速瞬移到下坡路段时车会先飞出去一段
+	car.teleport(p + Vector3(0, 0.1, 0), yaw, dir3(tr, s) * spd)
 	var sc: Score = main.get("score")
 	if sc != null:
 		sc.bank()
@@ -1339,7 +1340,10 @@ static func run_test(m) -> void:
 	var r_ms := Time.get_ticks_msec() - rm0
 	await _frames(m, 2)
 	hs = c.hud_state()
-	var r3: bool = c.cur_id == "fog" and r_ms > 900 and r_ms < 1300 and not bool(hs["rolling"]) and String(hs["banner"]).begins_with("大雾") and String(hs["line"]).begins_with("大雾")
+	# hud_state() 每次返回同一个字典，后面再调会改掉里面的字，先把要打印的抄下来
+	var r3_banner := String(hs["banner"])
+	var r3_line := String(hs["line"])
+	var r3: bool = c.cur_id == "fog" and r_ms > 900 and r_ms < 1300 and not bool(hs["rolling"]) and r3_banner.begins_with("大雾") and r3_line.begins_with("大雾")
 	await _sec(m, 0.5)
 	var w: World = m.world
 	var fog_on := w.env.fog_density > 0.05
@@ -1350,7 +1354,7 @@ static func run_test(m) -> void:
 	c.clear_all()
 	await _frames(m, 4)
 	var e5 := _neutral(m, c)
-	_extra("roulette", r1 and r2 and r3 and r4 and r5 and e5 == "", "轮盘在转 %s，同一个 n 重发丢掉 %s，%d 毫秒后生效（delay 1000）+ 横幅“%s” + 顶栏“%s” %s，下一个效果生效前大雾全部结束 %s，天旋地转生效 %s，clear_all 还原 %s" % [r1, r2, r_ms, String(hs["banner"]), String(hs["line"]), r3, r4, r5, "是" if e5 == "" else e5])
+	_extra("roulette", r1 and r2 and r3 and r4 and r5 and e5 == "", "轮盘在转 %s，同一个 n 重发丢掉 %s，%d 毫秒后生效（delay 1000）+ 横幅“%s” + 顶栏“%s” %s，下一个效果生效前大雾全部结束 %s，天旋地转生效 %s，clear_all 还原 %s" % [r1, r2, r_ms, r3_banner, r3_line, r3, r4, r5, "是" if e5 == "" else e5])
 	ntot += 1
 	npass += 1 if r1 and r2 and r3 and r4 and r5 and e5 == "" else 0
 	# ---- 时长按真实时间：熄火 4 秒
@@ -1465,6 +1469,8 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			var low := 99.0
 			var moves := 0
 			var got_nan := false
+			var air := 0.0
+			var imp0 := car.wall_impacts
 			for i in 480:
 				_inputs(car, 1.0, 0.0, _steer_to_track(m), false)
 				await m.get_tree().physics_frame
@@ -1475,16 +1481,21 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 				tr.query(p, car.hint)
 				low = minf(low, p.y - tr.q_y)
 				vmax = maxf(vmax, car.kmh)
-				# 直道不够长（4 秒要跑 700 多米）：快到头就挪回直道起点，车速、横偏不变（跑步机）
+				if car.grounded < 2:
+					air += 1.0 / 120.0
+				# 直道不够长（4 秒要跑 700 多米）：快到头就挪回直道起点，车速、横偏不变（跑步机）；速度沿坡度给，不然下坡路段会飞出去
 				if fposmod(tr.q_s - _s0, tr.length) > _slen - 80.0:
+					var ql := clampf(tr.q_lat, -3.0, 3.0)
+					var q := tr.point(_s0 + 10.0, ql)
+					tr.query(q, -1)
 					var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
-					var q := tr.point(_s0 + 10.0, clampf(tr.q_lat, -3.0, 3.0))
-					car.teleport(Vector3(q.x, _gy(car, q) + 0.1, q.z), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * car.speed)
+					car.teleport(Vector3(q.x, _gy(car, q) + 0.1, q.z), yaw, dir3(tr, _s0 + 10.0, ql) * car.speed)
 					moves += 1
 			await _frames(m, 2)
 			var fl: bool = c._flames.visible
 			await _shot(m, shots, id)
-			_msg = "从原极速 %.0f km/h 起 4 秒最高 %.0f km/h（要 > 2 倍 %.0f；从 0 起约 6 秒），离路面最低 %.2f m，连续碰撞检测 %s，尾焰 %s，跑步机挪回 %d 次" % [top, vmax, top * 2.0, low, car.continuous_cd, fl, moves]
+			_msg = "从原极速 %.0f km/h 起 4 秒最高 %.0f km/h（要 > 2 倍 %.0f；从 0 起约 6 秒），离路面最低 %.2f m，没着地 %.2f 秒，撞墙 %d 次，连续碰撞检测 %s，尾焰 %s，跑步机挪回 %d 次" % [
+				top, vmax, top * 2.0, low, air, car.wall_impacts - imp0, car.continuous_cd, fl, moves]
 			if got_nan:
 				return "出现 NaN"
 			if not (vmax > top * 2.0 and low > -0.6 and car.continuous_cd and fl):
@@ -1751,9 +1762,16 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			await _place(m, c, 60.0)
 			var j0 := int(c.stat["jump"])
 			_apply(c, id, [0])
-			await _frames(m, 2)
+			# 着地才跳（设计如此）：放车后车先落下、悬挂稳住，连续 3 帧四轮里至少两轮着地再按（最多等 1 秒）
+			var gnd := 0
+			for gi in 120:
+				await m.get_tree().physics_frame
+				gnd = gnd + 1 if car.grounded >= 2 else 0
+				if gnd >= 3:
+					break
 			var k1 := c.jump_key()
-			var r: Dictionary = await _run(m, 0.5, 0.4, 0.0, 0.0, false, true)
+			var n0 := int(c.stat["jump"]) - j0
+			var r: Dictionary = await _run(m, 0.6, 0.4, 0.0, 0.0, false, true)
 			var k2 := c.jump_key()
 			var n1 := int(c.stat["jump"]) - j0
 			await _land(m, 3.0)
@@ -1761,8 +1779,8 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			c.jump_key()
 			var n2 := int(c.stat["jump"]) - j0
 			var hs: Dictionary = c.hud_state()
-			_msg = "道具键归跳跃 %s / %s，跳起 %.2f m，冷却中不跳（%d 次），1.5 秒后再跳（共 %d 次），HUD 道具键显示跳 %s" % [k1, k2, float(r["hmax"]), n1, n2, bool(hs["jump"])]
-			if not (k1 and k2 and n1 == 1 and n2 == 2 and float(r["hmax"]) > 1.2 and bool(hs["jump"])):
+			_msg = "道具键归跳跃 %s / %s，第一下就跳 %s，跳起 %.2f m，冷却中不跳（%d 次），1.5 秒后再跳（共 %d 次），HUD 道具键显示跳 %s" % [k1, k2, n0 == 1, float(r["hmax"]), n1, n2, bool(hs["jump"])]
+			if not (k1 and k2 and n0 == 1 and n1 == 1 and n2 == 2 and float(r["hmax"]) > 1.2 and bool(hs["jump"])):
 				return "跳不对"
 		"stop":
 			await _place(m, c, 120.0)
@@ -2121,7 +2139,7 @@ static func _gy(car: Car, p: Vector3) -> float:
 	var h := car.get_world_3d().direct_space_state.intersect_ray(q)
 	return (h["position"] as Vector3).y if not h.is_empty() else p.y
 
-# 放到测试路段 _s0 + ds 处（横偏 lat）、沿赛道、车速 kmh；先 clear_all
+# 放到测试路段 _s0 + ds 处（横偏 lat）、沿赛道（速度带坡度，见 dir3）、车速 kmh；先 clear_all
 static func _place(m, c: Chaos, kmh: float, ds := 20.0, lat := 0.0) -> void:
 	c.clear_all()
 	var car: Car = m.car
@@ -2130,7 +2148,7 @@ static func _place(m, c: Chaos, kmh: float, ds := 20.0, lat := 0.0) -> void:
 	var p := tr.point(_s0 + ds, lat)
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
-	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * (kmh / 3.6))
+	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, dir3(tr, _s0 + ds, lat) * (kmh / 3.6))
 	var cm: Variant = m.cam
 	if cm is Cam:
 		(cm as Cam).snap()
@@ -2144,8 +2162,14 @@ static func _park(m) -> void:
 	var p := tr.point(_s0 + 20.0, 0.0)
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
-	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * 11.0)
+	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, dir3(tr, _s0 + 20.0) * 11.0)
 	await _frames(m, 2)
+
+# 赛道 s 米处（横偏 lat）沿赛道、带坡度的方向。放车给速度要用它：只给水平速度的话，在下坡路段车会先“飞”出去
+# （Fuji 的测试直道是 4% 下坡：100 m/s 时离开路面约 0.8 秒，这段时间没抓地，不能加速也不能刹车）
+static func dir3(tr: Track, s: float, lat := 0.0) -> Vector3:
+	var d := tr.point(s + 2.0, lat) - tr.point(s - 2.0, lat)
+	return d.normalized() if d.length() > 0.01 else Vector3.RIGHT
 
 # 假傀儡放到车前 14 米、左边 3.5 米（截图里看得见）
 static func _fake_near(m) -> void:
