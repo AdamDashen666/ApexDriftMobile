@@ -2910,7 +2910,7 @@ func _lantest_chaos_host(peer: String, plog: String) -> void:
 		if not net.host_car.is_empty():
 			var hv: Vector3 = net.host_car["vel"]
 			host_hist.append([t, net.host_car["pos"], Vector2(hv.x, hv.y).length(), score.progress_m(world.track)])
-			if host_hist.size() > 600:
+			if host_hist.size() > 6000:      # 整段 22 秒都要留：交换前的进度从这里找（600 条在 CI 约 145 帧/秒下只够 4 秒，第四轮就找不到了）
 				host_hist.pop_front()
 		var rec: Dictionary = net._car_of(1)
 		if rec.is_empty():
