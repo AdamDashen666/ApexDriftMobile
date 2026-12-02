@@ -2440,19 +2440,30 @@ class Client(Peer):
                     except ValueError:
                         pass
                     continue
-                if not self.host or addr != self.host or ptype == T["DISCOVER"]:
+                if not self.host or ptype == T["DISCOVER"]:
+                    continue
+                # 房主有多块网卡时 JOIN_RESULT 的源地址由它的路由决定，不一定是我们发 JOIN 的那个（LAN_PROTOCOL.md“加入”）：
+                # 还没加入时端口对就看，token 和房间号都对上才认，并改用回包的地址
+                moved = (addr != self.host and ptype == T["JOIN_RESULT"] and self.slot < 0 and self.relay is None
+                         and isinstance(addr, tuple) and isinstance(self.host, tuple) and addr[1] == self.host[1])
+                if addr != self.host and not moved:
                     continue
                 if ptype == T["JOIN_RESULT"]:
                     if not mac_ok(K0, signed, mac):
                         self.note_mac_bad(ptype, addr)
                         continue
-                    last_heard = t
                     try:
                         j = json.loads(pl.decode("utf-8"))
                     except ValueError:
                         continue
                     if not isinstance(j, dict) or j.get("token") != self.token:
                         continue
+                    if moved:
+                        if not j.get("ok") or "room" not in j or j.get("room") != self.room_id:
+                            continue
+                        self.log("host_moved", old="%s:%d" % self.host, new="%s:%d" % addr)
+                        self.host = addr
+                    last_heard = t
                     if self.slot >= 0:
                         if j.get("ok") and j.get("hn") != self.hn:
                             self.log("hn_mismatch", hn=j.get("hn"))

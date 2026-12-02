@@ -12,14 +12,17 @@
 - 安卓包里的工程数据是 sparse pck：`assets/assets.sparsepck` 只是目录，文件散在 `assets/` 下；Linux 编辑器版 Godot 用 `--main-pack <解包目录>/assets/assets.sparsepck` 能直接跑。
 - glTF 顶点色被 Godot 导入时编码成 sRGB，shader 里用网格 `COLOR` 要先 `pow(2.2)`；SurfaceTool 自建网格不用。
 - 天空 HDR（`sky/*.hdr`）和 JPG 的经度差 90°，`SKY` shader 的 cubemap 分支里已补偿。
-- shader 里不要用 `filter_*_anisotropic`：A12 及更老的机型走 Metal 直接绑定，采样器只有 16 个槽，各向异性那个会越界，整个材质不显示（2026-11 路面和平场中过招）。软件 Vulkan 查不出，改 shader 后要看 macOS Metal 那一步。
+- shader 里不要用 `filter_*_anisotropic`：A12 及更老的机型走 Metal 直接绑定，采样器只有 16 个槽，各向异性那个会越界，整个材质不显示（2026-11 路面和平场中过招）。软件 Vulkan 查不出，改 shader 后要看 macOS Metal 那一步。唯一例外是 Mac 的 Apple 芯片（`Desk.apple_gpu()`，CI 的 macOS 虚拟机是 Apple5，不算）。
+- Godot 的 Mobile 渲染器没有 FSR 1.0（只在 Forward+ 里）：Mac 低于原生分辨率时，Apple 芯片用 MetalFX 空间超分，其余（Intel Mac、CI 虚拟机）只能双线性（`desk.gd`）。
 - `audio/general/ios/session_category`：3 = Playback（静音开关打开也有声）；1 是 Multi Route，别用错。
 - Windows 上 `gh` 的输出行尾带 `\r`，脚本里判断状态前先 `tr -d '\r'`。
 - 局域网联机协议三端共用（UE、移动版、Python 参考实现），版本号 `Net.CONTENT` 必须和 Windows / Mac 版的 `ApexNet::ContentVersion` 一样，否则列表里显示“版本不同”不能加入；改了车辆 id 或地图 id 也要三端一致。
 - CI 的 Logic tests 一失败，后面的 LAN 测试步骤就不跑（Screenshots 步骤仍会跑，里面的 `lanshots.log` 有一遍 host 测试结果可看）。
-- Godot 的 `PacketPeerUDP.put_packet` 在发送缓冲满时原地空转等待（不会丢包返回）。给不存在的局域网地址发包，Linux / 安卓上包要等约 3 秒 ARP 超时才释放、一直占着缓冲；所以 /24 扫描必须限速（每秒约 32 个）、只扫主网段、建房 / 进房后停扫，否则整个游戏每 3 秒卡 2.7 秒。
+- Godot 的 `PacketPeerUDP.put_packet` 在发送缓冲满时原地空转等待（不会丢包返回）。给不存在的局域网地址发包，Linux / 安卓上包要等约 3 秒 ARP 超时才释放、一直占着缓冲；所以 /24 扫描必须限速（每秒约 32 个）、只扫主网段，客户端进房后停扫，房主只在 lobby / free 阶段反向扫描（比赛中不扫），否则整个游戏每 3 秒卡 2.7 秒。
 - 测试里把车传送到游乐场某处要先向下打射线放到地面上：越野区土地比平地高（起点处 2.1m），地图碰撞是双面的，放在土地下面会在网格底下开、到边缘被土地底面卡住（UE `-ApexBenchRamps` 的越野环就是这样放的）。另外移动版给油时没有风阻，测试想保持车速要按目标速度定速给油，不能照搬 UE 的“到速后 0.25 油门”。
 - 传送车并给速度时，速度要沿路面坡度（`chaos.gd` 的 `dir3`：取赛道前后各 2 米两点的方向）：只给水平速度，下坡路段车会先飞出去（4% 下坡、100 m/s 约 0.8 秒），空中没有驱动、刹车和抓地，测试数值会被拖垮（CI 第一轮火箭、跳跳车、Momiji / Fuji 216 正常线都栽在这）。
+- 竞速图的起点不一定在直道上：黑潮起点在半径约 80 m 的弯上，沿车头直线约 44 m 就到护墙（半宽 8.95 m），Fuji 起点也在弯口。测试要沿赛道打方向（`main.gd` `_drive_track`），或者把直线开的距离 / 摆东西的位置放在护墙内（CI 第一轮“3 秒加速”、第一二轮“190 km/h 追尾”都是车先撞了护墙）。
+- CI 的 Python 是 3.14：argparse 在 `add_argument` 时就按 % 格式检查帮助文字，帮助里的百分号要写 `%%`（本机 3.10 查不出；v2.12 头两轮 CI 所有联机场景的 Python 对端都因此一启动就退出，日志里只有“等待超时：Python …”）。
 - 用户要求（2026-11-30）：Mac 版用本工程出 dmg（iOS 同款画质），不再靠削减 UE 版；`Desk.active` 为假时行为必须和手机版一致。
 - 暂停时 `Engine.time_scale = 0`，所有 `_process` 的 dt 都是 0：靠累加 dt 触发的逻辑（界面重画等）在暂停里会停住。
 - Godot 发布版的 print 有缓冲，强杀进程日志就没了：CI 里验证启动要让游戏自己退出（`--quit-after`）。

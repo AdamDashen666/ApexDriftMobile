@@ -380,8 +380,10 @@ func _handle(type: int, pl: PackedByteArray, ip: String, p: int, who: int) -> vo
 			if role == Role.HOST:
 				_host_join(_json(pl), ip, p)
 		JOIN_RESULT:
-			if from_host:
-				_client_join_result(_json(pl))
+			# 房主有多块网卡时，回包的源地址由它的路由决定，不一定是我们发 JOIN 的那个地址（同一网段的有线 + 无线、docker 等虚拟网卡；
+			# 协议“加入”）：还没加入时端口对就交给 _client_join_result，token、房间号都对上才认，并改用回包的地址
+			if from_host or (role == Role.CLIENT and slot < 0 and not via_relay and host_ip != "" and p == host_port):
+				_client_join_result(_json(pl), ip)
 		PLAYER:
 			if role == Role.HOST and who >= 0:
 				_host_player(_json(pl), ip, p, who)
@@ -732,6 +734,7 @@ func _on_room(j: Dictionary, ip: String, p: int) -> void:
 	for k in ["name", "host_name", "map", "mode", "phase", "plat", "c"]:
 		r[k] = String(j.get(k, ""))
 	r["items"] = bool(j.get("items", false))
+	r["chaos"] = bool(j.get("chaos", false))
 	r["players"] = int(j.get("players", 0))
 	r["max"] = int(j.get("max", 8))
 	r["seen"] = now()
@@ -2087,9 +2090,12 @@ func _client_tick(t: float, dt: float) -> void:
 		b.put_u32(ms())
 		_send_host(PING, b.data_array)
 
-func _client_join_result(j: Dictionary) -> void:
+func _client_join_result(j: Dictionary, from_ip := "") -> void:
 	if j.is_empty() or slot >= 0 or int(j.get("token", 0)) != token:
 		return
+	var moved := from_ip != "" and from_ip != host_ip
+	if moved and not j.get("ok", false):
+		return                             # 拒绝不带房间号，核对不了：换了地址的只认成功的（协议“加入”）
 	if j.get("ok", false):
 		var hn := String(j.get("hn", ""))
 		if hn == "":
@@ -2106,6 +2112,11 @@ func _client_join_result(j: Dictionary) -> void:
 			log_line("JOIN_RESULT room=%s, 列表里是 %d" % [str(rv), join_room])
 			_end("房间已变化，请重新加入")
 			return
+		if moved:
+			if rv == null:
+				return                     # 换地址必须能核对房间号（老版本房主不带房间号：只认原地址）
+			log_line("房主从 %s 回包（加入时连的是 %s），之后都用这个地址" % [from_ip, host_ip])
+			host_ip = from_ip
 		slot = int(j.get("slot", -1))
 		ses_key = Guard.session_key(join_room, cn, hn)
 		last_heard = now()
