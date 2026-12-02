@@ -2215,10 +2215,12 @@ func _lantest(role: String, args: PackedStringArray) -> void:
 	get_tree().quit(0 if fails == 0 else 1)
 
 # 撞车：前方停一辆别人的车（傀儡碰撞盒）。60 km/h 滑行撞上去：两车等质量，不该把车撞飞；
-# 190 km/h 撞上去：v2.12 起要飞起来（规格 §3：互撞强度 ≥ 14 m/s 起飞）
+# 190 km/h 撞上去：v2.12 起要飞起来（规格 §3：互撞强度 ≥ 14 m/s 起飞）。
+# 两次都放在正前方 30 m：黑潮起点在半径约 80 m 的弯上，沿车头直线约 44 m 处就到护墙（半宽 8.95 m），
+# 放 60 m 的话对方车在墙外，车先擦墙减速、被墙弹起一点，根本撞不到它（CI 第一、二轮就是这样）。
 func _lantest_bump() -> void:
 	await _lantest_bump_at(16.7, 30.0, false)
-	await _lantest_bump_at(52.8, 60.0, true)
+	await _lantest_bump_at(52.8, 30.0, true)
 
 func _lantest_bump_at(v_in: float, dist: float, expect_fly: bool) -> void:
 	st = St.PLAY

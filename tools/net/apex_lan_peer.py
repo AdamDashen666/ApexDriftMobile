@@ -2757,7 +2757,7 @@ def main():
     ap.add_argument("--fake-pulse-at", type=float, default=0, help="开跑这么多秒后发一个手里没有的冲击波（应被房主拒绝）")
     ap.add_argument("--hit-own-at", type=float, default=0, help="开跑这么多秒后报自己吃掉了自己最近放的油渍 / 雷")
     ap.add_argument("--cheat", choices=["speed", "accel", "clock", "teleport", "item", "fxbits", "progress", "badmac", "tamper", "badrec"], default="",
-                    help="故意发异常数据：speed 1.5 倍极速、accel 车速来回跳、clock 时钟快 10%、teleport 每 1.5 秒平移 60 米、"
+                    help="故意发异常数据：speed 1.5 倍极速、accel 车速来回跳、clock 时钟快 10%%、teleport 每 1.5 秒平移 60 米、"
                          "item 手里没道具也每 0.5 秒报一次放油渍（同 UE）、fxbits 不用道具就一直带氮气 / 护盾位、progress 进度乱跳、badmac 另发签错的包、tamper PLAYER 带 tamper、"
                          "badrec 每 10 条发一条数值不合格的记录（应被整条丢掉）")
     ap.add_argument("--chaos", action="store_true", help="房主：开随机效果（每 30 秒一个，CHAOS_EFFECTS.md）")
