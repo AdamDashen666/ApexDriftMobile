@@ -99,6 +99,23 @@ static func look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictionary:
 					l.merge({"sun": 0.06, "hf": 0.16, "hf_h": 1.4, "sat": 1.0, "con": 1.04, "agx_sat": 1.06, "agx_con": 1.31}, true)
 				_:
 					l.merge({"sat": 1.08, "agx_sat": 1.16}, true)
+		# 两张新图都不开高度雾：银岭峠有隧道、冰湖盆地，星汐湾有海底隧道和贴着海面的路，高度雾只看高度，雾顶以下（隧道里）不管多近都一样雾
+		"GinreiPass":
+			match idx:
+				1:   # 雪山黄昏：朝太阳的雾发暖（粉紫晚霞）
+					l.merge({"ap": 0.55, "sun": 0.22, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
+				2:   # 飘雪阴天：雪雾本来就浓，空气透视少一点、不加太阳散射；低饱和低对比（UE 0.92 / 0.98）
+					l.merge({"ap": 0.35, "sat": 0.95, "con": 0.99, "agx_sat": 1.0, "agx_con": 1.25}, true)
+				_:   # 晴空雪原：满眼白雪，饱和度比别的晴天低一点（UE 1.04），不然雪发蓝
+					l.merge({"sat": 1.04, "agx_sat": 1.10}, true)
+		"HoshishioBay":
+			match idx:
+				1:   # 雨夜（夜里开泛光，_post）：雨雾浓，空气透视少一点
+					l.merge({"ap": 0.35, "sat": 1.06, "con": 1.04, "agx_sat": 1.15, "agx_con": 1.38}, true)
+				2:   # 蓝调黄昏（灯亮了，不开泛光）：朝落日方向的雾发暖
+					l.merge({"ap": 0.55, "sun": 0.18, "sat": 1.05, "con": 1.04, "agx_sat": 1.12, "agx_con": 1.37}, true)
+				_:   # 星夜霓虹（夜里开泛光）：同黑潮的午夜霓虹
+					l.merge({"ap": 0.4, "sat": 1.10, "con": 1.06, "agx_sat": 1.20, "agx_con": 1.40}, true)
 		_:   # 表里没写的图（新图）：不开高度雾（不知道哪里是水、雾顶会不会盖到路）；按天气的夜里 / 暖色调一个大概，新图定稿后照上面加一段
 			if wx.get("night", false):
 				l.merge({"ap": 0.4, "sat": 1.08, "con": 1.05, "agx_sat": 1.18, "agx_con": 1.40}, true)
@@ -112,6 +129,12 @@ const SKY_AVG := {
 	"FujiClear": Color(0.384, 0.454, 0.603),
 	"FujiCloudy": Color(0.370, 0.397, 0.416),
 	"FujiSunset": Color(0.438, 0.351, 0.389),
+	"GinreiClear": Color(0.594, 0.736, 0.963),
+	"GinreiDusk": Color(0.437, 0.349, 0.443),
+	"GinreiSnowfall": Color(0.449, 0.453, 0.450),
+	"HoshiDusk": Color(0.233, 0.264, 0.337),
+	"HoshiNight": Color(0.095, 0.108, 0.106),
+	"HoshiRain": Color(0.076, 0.081, 0.090),
 	"KuroNight": Color(0.082, 0.099, 0.126),
 	"KuroSunset": Color(0.383, 0.439, 0.470),
 	"MomijiClear": Color(0.453, 0.477, 0.445),

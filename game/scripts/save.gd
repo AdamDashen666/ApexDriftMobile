@@ -5,7 +5,7 @@ extends RefCounted
 static var map := 0
 static var car := 0
 static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 每辆车的漆色，长度 = 车数（fit_paints 按 cars.json 补齐）；默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
-static var weather: Array = [0, 0, 0, 0]
+static var weather: Array = [0, 0, 0, 0, 0, 0]   # 每张图的天气序号，按 GameData.MAPS 的下标，长度 = 地图数（fit_weather 补齐；v2.13 的存档只有 4 张图）
 static var mode := 0
 static var assist := 0
 static var steer_mode := 0       # 0 滑动 1 按键 2 重力感应
@@ -45,8 +45,19 @@ static func fit_paints() -> void:
 	if paints.size() > n:
 		paints.resize(n)
 
+# 地图数变了（v2.14 起 6 张：两张新图排在最后，老图的下标不变）：短了补 0（老存档前面几张的天气保留），长了截掉；每项夹在 0–2
+static func fit_weather() -> void:
+	var n := GameData.MAPS.size()
+	while weather.size() < n:
+		weather.append(0)
+	if weather.size() > n:
+		weather.resize(n)
+	for i in n:
+		weather[i] = clampi(int(weather[i]), 0, 2)
+
 static func load_cfg() -> void:
 	fit_paints()
+	fit_weather()
 	var c := ConfigFile.new()
 	if c.load(path) != OK:
 		return
@@ -56,9 +67,11 @@ static func load_cfg() -> void:
 	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
 		paints = (p as Array).duplicate()
 	fit_paints()
-	var w: Array = c.get_value("g", "weather", weather)
-	if w.size() == GameData.MAPS.size():
-		weather = w
+	# 天气：老存档（4 张图）也照收，fit_weather 按地图数补齐（以前长度不对整个丢掉）
+	var w: Variant = c.get_value("g", "weather", weather)
+	if w is Array and not (w as Array).is_empty():
+		weather = (w as Array).duplicate()
+	fit_weather()
 	mode = clampi(c.get_value("g", "mode", mode), 0, GameData.MODES.size() - 1)
 	assist = clampi(c.get_value("s", "assist", assist), 0, 2)
 	steer_mode = clampi(c.get_value("s", "steer_mode", steer_mode), 0, 2)

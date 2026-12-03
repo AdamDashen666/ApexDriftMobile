@@ -305,11 +305,29 @@ static func _unit() -> void:
 	var r: Color = Gfx.SKY_AVG["FujiClear"]
 	var back := Color(0.5 * f.r + 0.5 * r.r, 0.5 * f.g + 0.5 * r.g, 0.5 * f.b + 0.5 * r.b)
 	_ck(back.is_equal_approx(wx["fog"]), "G1 空气透视的雾色补偿：各方向平均回到天气雾色 %s" % str(back))
+	# 每张图每种天气的数据（v2.14 两张新图的 A/B 截图不跑：没有 v2.13 可比，画面看 --shots）：天空图在 sky.json 和 SKY_AVG 里、
+	# 雾色补偿不被压到 0（天气雾色 ≥ ap × 地平线平均色）、泛光规则（星汐湾两档夜里开、蓝调黄昏不开；银岭峠不开）、只有银岭峠飘雪阴天下雪
+	var bad: Array = []
+	for mi in GameData.MAPS.size():
+		var id := String(GameData.MAPS[mi]["id"])
+		for wi in 3:
+			var w := GameData.weather(id, wi)
+			var lk := Gfx.look(id, wi, w)
+			var sky := String(w["sky"])
+			var fb := Gfx.fog_base(w, float(lk["ap"]))
+			if not GameData.sky_info.has(sky) or not Gfx.SKY_AVG.has(sky) or minf(fb.r, minf(fb.g, fb.b)) < 0.005:
+				bad.append("%s/%d 天空 %s 雾色 %s" % [id, wi, sky, str(fb)])
+			var glow: bool = w["night"] and w.get("glow", true)
+			var want_glow: bool = (id == "KuroshioCircuit" and wi == 1) or (id == "TrainingPark" and wi == 2) or (id == "HoshishioBay" and wi < 2)
+			var want_snow := 1.0 if id == "GinreiPass" and wi == 2 else 0.0
+			if glow != want_glow or not is_equal_approx(float(w["snow"]), want_snow) or float(lk["hf"]) > 0.0 and (id == "GinreiPass" or id == "HoshishioBay"):
+				bad.append("%s/%d 泛光 %s 降雪 %.1f 高度雾 %.3f" % [id, wi, glow, float(w["snow"]), float(lk["hf"])])
+	_ck(bad.is_empty(), "%d 张图 × 3 种天气的天空 / 雾色补偿 / 泛光 / 降雪数据：%s" % [GameData.MAPS.size(), "都对" if bad.is_empty() else str(bad)])
 
 # 雾、调色、泛光在新画面里的设定（每张图每种天气的追车机位后查一次）
 static func _check_env(m, w: World, mi: int, wi: int) -> void:
 	var e := w.env
-	var night: bool = w.wx["night"]
+	var night: bool = w.wx["night"] and w.wx.get("glow", true)     # 同 World._post：夜里天气写了 glow = false 的不开泛光
 	var ok := e.fog_aerial_perspective > 0.0 and absf(e.fog_density - float(w.wx["fog_d"])) < 0.000001 and e.fog_sky_affect == 0.0
 	ok = ok and e.adjustment_enabled == w.adjust_base() and (e.glow_enabled == (night or Desk.hq(w.quality)))
 	var hf := e.fog_height_density > 0.0

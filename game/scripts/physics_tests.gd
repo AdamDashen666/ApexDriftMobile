@@ -1,7 +1,7 @@
 class_name PhysicsTests
 extends RefCounted
 # 物理回归测试（CI，无界面）：main 的 --autotest 里 await PhysicsTests.run(self)，结果走 main._ck（计入 fails）。跑完换回原来的地图。
-# 1. 贴墙过弯（v2.12 §1 墙摩擦 1.0·Δvn、算作撞击的那一步不扣；“撞击”只算新接触或 hit ≥ 6）：每张竞速图找最急的弯（60 米窗口转角最大），
+# 1. 贴墙过弯（v2.12 §1 墙摩擦 1.0·Δvn、算作撞击的那一步不扣；“撞击”只算新接触或 hit ≥ 6）：每张竞速图（三张老图，WALL_MAPS）找最急的弯（60 米窗口转角最大），
 #    分别以 100 km/h 和 216 km/h 入弯（MomijiTouge 是 100 / 150 km/h，理由见 ENTRY_OVERRIDE），同一起点、同一车速各跑一遍：
 #    贴墙：从外侧护墙边上起步，全油门、不打方向、不刹车，让护墙把车“导”过弯（“无脑直冲”）；
 #    正常线：沿中线打方向，往前看 180 米按曲率收油 / 刹车（侧向 13.5 m/s² 以内，刹车按 12 m/s² 预留）。
@@ -33,6 +33,7 @@ const ENTRY_KMH := [100.0, 216.0]
 # 150 km/h 在弯前 81 米起步：起步 27 米到左弯最紧处（半径约 62 m，中线最多约 119 km/h），刹车要 27 米，来得及。
 # 150 km/h 估算：好走线 5.48 s、正常线 5.76 s（都不碰墙），拿墙当刹车 6.46 s（1.12 × 正常线），贴墙 7.77 s（1.35 ×、车速比 0.61）
 const ENTRY_OVERRIDE := {"MomijiTouge": [100.0, 150.0]}
+const WALL_MAPS := ["FujiSakura", "MomijiTouge", "KuroshioCircuit"]   # 跑贴墙 / 拿墙当刹车的图（游乐场不是竞速图；新图见 run）
 const LEAD_M := 30.0          # 弯窗口前至少 30 米起步（入弯越快越往前）
 const AFTER_M := 90.0         # 量到起点之后 起步距离 + 90 米（60 米弯窗口 + 出弯 30 米）
 const LOOK := 60              # 正常线往前看 60 个采样（约 180 米）
@@ -49,7 +50,9 @@ static func run(m) -> void:
 	var keep: int = m.loaded_map
 	var keep_assist := car.assist
 	for mi in GameData.MAPS.size():
-		if String(GameData.MAPS[mi]["id"]) == "TrainingPark":
+		# 只跑三张老竞速图（阈值按它们的最急弯定的）：v2.14 两张新图的最急弯是 R≈26 m 的连续发夹 / 螺旋桥，216 km/h 的起步点会落进上一个发夹，
+		# 要先像红枫那样按图定入弯车速（ENTRY_OVERRIDE）再加进来
+		if not WALL_MAPS.has(String(GameData.MAPS[mi]["id"])):
 			continue
 		m.load_map(mi)
 		await m.get_tree().physics_frame

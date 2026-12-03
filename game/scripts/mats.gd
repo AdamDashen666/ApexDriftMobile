@@ -41,6 +41,13 @@ uniform float wet = 0.0;
 uniform float center_dash = 1.0;
 uniform vec3 line_col = vec3(0.62, 0.62, 0.60);
 uniform float ice = 0.0;     // 随机效果“冰面”：路面泛蓝白、变亮滑（0 = 平时）
+// v2.14 新图（规格14 §5 / MAPS_v2.14_plan §6.6）：路灯光斑烘成俯视照度图（星汐湾 spots.png），夜里按天气的 spots 加到路面上；别的图 spots = 0
+uniform sampler2D spot_tex : hint_default_black, filter_linear_mipmap, repeat_disable;
+uniform vec4 spot_box = vec4(0.0);    // 光斑图铺的范围：x0, z0, 1/宽, 1/高（Godot x / z，米）
+uniform float spots = 0.0;
+uniform vec3 spot_col : source_color = vec3(1.0, 0.90, 0.74);
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	float lat = (UV.x - 0.5) * 15.0;
 	float s = UV.y * 15.0;
@@ -75,6 +82,11 @@ void fragment() {
 	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
 	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
 	SPECULAR = mix(SPECULAR, 0.65, ice);
+	if (spots > 0.0) {
+		// 光斑图存的是（照度 / 参考照度）^(1/2.2)：平方近似回到照度，当作灯照在路面上的漫反射（反照率 × 照度）
+		float lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).r;
+		EMISSION += ALBEDO * spot_col * (lx * lx * 7.0 * spots);
+	}
 }
 """
 
@@ -113,9 +125,13 @@ uniform vec2 fmax = vec2(1.0);       // 5 m 网格的最大下标（nx - 1, ny -
 uniform float skirt = 2.0;
 uniform vec4 gbox = vec4(0.0, 0.0, 1.0, 1.0);   // ground.jpg 铺的范围：x0, z0, 1/宽, 1/高
 uniform float gain = 1.0;
+uniform float detail_k = 0.85;    // 近处细节图（草）的强度；雪地图调低（map.json terrain_detail）
 global uniform float lava;           // 随机效果“地板是岩浆”：0 平时、1 全是岩浆（见 Mats.ensure_globals）
 varying vec3 wp;
 float hat(ivec2 c) { return texelFetch(hmap, clamp(c, ivec2(0), ivec2(csize) - ivec2(1)), 0).r; }
+// 地形洞（隧道 / 地堑口）：高度图里写 -10000。算法线时洞点换成本点高度；洞点本身的位置写成 NaN，
+// 连着它的三角形被光栅化之前丢掉（裁剪时 NaN 比较全为假）。用比较不用 isnan()：Metal 的快速数学会把 isnan 优化掉
+float hs(ivec2 c, float h0) { float v = hat(c); return v < -9000.0 ? h0 : v; }
 // 岩浆的裂纹：Voronoi 最近两点的距离差（F2 − F1），越小越靠近裂纹。哈希不用 sin（手机上大坐标的 sin 精度差，会出条纹）
 vec2 lava_h2(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -148,18 +164,23 @@ void vertex() {
 	ivec2 c = ivec2(cf);
 	vec2 p = org + min(cf * fstep, fmax) * 5.0;
 	float h = hat(c);
-	NORMAL = normalize(vec3(hat(c - ivec2(1, 0)) - hat(c + ivec2(1, 0)), 2.0 * cell, hat(c - ivec2(0, 1)) - hat(c + ivec2(0, 1))));
+	bool hole = h < -9000.0;
+	float hn = hole ? 0.0 : h;
+	NORMAL = normalize(vec3(hs(c - ivec2(1, 0), hn) - hs(c + ivec2(1, 0), hn), 2.0 * cell, hs(c - ivec2(0, 1), hn) - hs(c + ivec2(0, 1), hn)));
 	VERTEX.x += p.x - w.x;
 	VERTEX.z += p.y - w.z;
-	VERTEX.y = h - (VERTEX.y < -0.5 ? skirt : 0.0);
+	VERTEX.y = hn - (VERTEX.y < -0.5 ? skirt : 0.0);
 	wp = vec3(p.x, VERTEX.y, p.y);
 	UV = (p - gbox.xy) * gbox.zw;
+	if (hole) {
+		VERTEX = vec3(uintBitsToFloat(uint(2143289344)));
+	}
 }
 void fragment() {
 	vec3 g = texture(ground, UV).rgb;
 	float d = texture(detail, wp.xz * 0.23).r;
 	float f = clamp(1.0 - length(VERTEX) / 140.0, 0.0, 1.0);
-	ALBEDO = g * gain * mix(1.0, 0.25 + d * 1.5, f * 0.85 + 0.1);
+	ALBEDO = g * gain * mix(1.0, 0.25 + d * 1.5, (f * 0.85 + 0.1) * (detail_k / 0.85));
 	ROUGHNESS = 1.0;
 	if (lava > 0.0) {
 		// 地板是岩浆（规格14 §8.7 82）：越野地面先变成暗色的冷却壳，再从裂纹里透出橙红的光（约 3.6 m 一块，慢慢明暗起伏）。
@@ -278,6 +299,7 @@ shader_type spatial;
 render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float wind = 1.0;
+uniform float frost = 0.0;    // 积雪（银岭峠，map.json frost）：朝上的叶面盖雪
 varying vec3 tint;
 void vertex() {
 	tint = INSTANCE_CUSTOM.r > 0.0 ? INSTANCE_CUSTOM.rgb : vec3(1.0);
@@ -295,6 +317,11 @@ void fragment() {
 	ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(tex, 0));
 	ROUGHNESS = 1.0;
 	BACKLIGHT = t.rgb * tint * 0.25;
+	if (frost > 0.0) {
+		float up = clamp((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y * 0.8 + 0.35, 0.0, 1.0);
+		ALBEDO = mix(ALBEDO, vec3(0.80, 0.84, 0.90), frost * up * 0.8);
+		BACKLIGHT *= 1.0 - frost * up * 0.7;
+	}
 }
 """
 
@@ -303,6 +330,7 @@ shader_type spatial;
 render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float gain = 1.18;
+uniform float frost = 0.0;    // 积雪（银岭峠）：远处的树整体偏白
 void vertex() {
 	vec4 r = INSTANCE_CUSTOM;
 	UV = r.xy + vec2((UV.x * 0.5 + UV2.x * 0.5) * r.z, UV.y * r.w);
@@ -310,6 +338,7 @@ void vertex() {
 void fragment() {
 	vec4 t = texture(tex, UV);
 	ALBEDO = t.rgb * gain * COLOR.rgb;
+	ALBEDO = mix(ALBEDO, vec3(0.78, 0.82, 0.88) * (0.8 + 0.3 * t.g), frost * 0.5);
 	if (!FRONT_FACING) NORMAL = -NORMAL;
 	ALPHA = t.a;
 	ALPHA_SCISSOR_THRESHOLD = 0.12;
@@ -427,6 +456,219 @@ void fragment() {
 	float tread = 0.8 + 0.2 * step(0.5, fract(UV.x * 5.0));
 	ALBEDO = vec3(0.012);
 	ALPHA = COLOR.a * e * tread;
+}
+"""
+
+# ------------------------------------------------------------------ v2.14 两张新图（规格14 §5、MAPS_v2.14_plan §6.6）
+# 下面几个材质只有新图的 map.glb 用（X_<键> → world.mats[键]，见 world.gd _make_mats）。按天气的 uniform 由 world.set_weather 推：
+# wet 路面湿、spots 路灯光斑、lights_on = 天气的 emit（白天 0.35、黄昏 0.9–1.5、夜里 2.2：灯、窗、招牌多亮）
+
+# 街道 / 铺砖 / 港区混凝土（UV = 世界坐标 / 10）。kind：0 沥青（没有车道线，标线是单独的 Marks_ 网格）、1 人行道和广场的铺砖、2 港区混凝土板
+const PAVED := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
+uniform sampler2D spot_tex : hint_default_black, filter_linear_mipmap, repeat_disable;
+uniform vec4 spot_box = vec4(0.0);
+uniform float spots = 0.0;
+uniform vec3 spot_col : source_color = vec3(1.0, 0.90, 0.74);
+uniform float kind = 0.0;
+uniform float wet = 0.0;
+uniform float ice = 0.0;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	vec4 dt = texture(detail, UV * 1.9);
+	float d = dt.r;
+	float m = texture(macro_t, UV * 0.27).r;
+	float px = max(fwidth(wp.x), fwidth(wp.z));
+	vec3 c;
+	float rough;
+	if (kind < 0.5) {
+		c = vec3(0.090, 0.091, 0.096) * (0.34 + d * 1.32) * (0.68 + m * 0.64);
+		rough = mix(0.80, 0.92, d);
+	} else if (kind < 1.5) {
+		// 铺砖：30 × 15 cm 错缝；远了砖缝淡掉（不闪）
+		vec2 q = wp.xz * vec2(3.3333, 6.6667);
+		q.x += mod(floor(q.y), 2.0) * 0.5;
+		vec2 fq = fract(q);
+		vec2 e = min(fq, 1.0 - fq) * vec2(0.30, 0.15);
+		float seam = (1.0 - smoothstep(0.006, 0.006 + px, min(e.x, e.y))) * clamp(0.02 / max(px, 0.02), 0.0, 1.0);
+		float tone = fract(sin(dot(floor(q), vec2(12.9898, 78.233))) * 43758.5453);
+		c = mix(vec3(0.30, 0.28, 0.26), vec3(0.38, 0.36, 0.34), tone) * (0.72 + d * 0.56) * (0.8 + m * 0.4) * (1.0 - 0.45 * seam);
+		rough = 0.85;
+	} else {
+		// 港区混凝土：5 m 一块，块缝
+		vec2 q = wp.xz / 5.0;
+		vec2 e = min(fract(q), 1.0 - fract(q)) * 5.0;
+		float seam = (1.0 - smoothstep(0.012, 0.012 + px, min(e.x, e.y))) * clamp(0.03 / max(px, 0.03), 0.0, 1.0);
+		c = vec3(0.24, 0.235, 0.225) * (0.55 + d * 0.9) * (0.75 + m * 0.5) * (1.0 - 0.4 * seam);
+		rough = 0.9;
+	}
+	float ao = pow(COLOR.r, 2.2);
+	float pud = smoothstep(0.52, 0.64, m) * wet;
+	float ww = clamp(wet * 0.55 + pud, 0.0, 1.0);
+	ALBEDO = c * mix(1.0, 0.55, ww) * ao;
+	ROUGHNESS = mix(mix(rough, rough * 0.6, wet), 0.12, pud);
+	SPECULAR = mix(0.3, 0.5, ww);
+	NORMAL_MAP = vec3(dt.g, dt.b, 1.0);
+	NORMAL_MAP_DEPTH = 0.6 * (1.0 - pud) * (1.0 - 0.85 * ice);
+	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
+	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
+	if (spots > 0.0) {
+		float lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).r;
+		EMISSION += ALBEDO * spot_col * (lx * lx * 7.0 * spots);
+	}
+}
+"""
+
+# 不受光的顶点色（隧道、防雪棚里面：手机的太阳阴影只到 46 m，隧道里不能被太阳照亮）
+const UNLIT := """
+shader_type spatial;
+render_mode unshaded, shadows_disabled;
+void fragment() { ALBEDO = pow(COLOR.rgb, vec3(2.2)); }
+"""
+
+# 发光的顶点色：COLOR.a = 1 常亮（隧道灯、起点门灯条），< 1 只在灯亮的天气亮（路灯头、LED、航空障碍灯），白天是灯罩的暗色
+const GLOW := """
+shader_type spatial;
+render_mode unshaded, shadows_disabled;
+uniform float lights_on = 0.35;
+uniform float gain = 2.6;
+void fragment() {
+	vec3 c = pow(COLOR.rgb, vec3(2.2));
+	float k = COLOR.a > 0.99 ? 1.0 : clamp((lights_on - 0.35) / 1.85, 0.0, 1.0);
+	ALBEDO = c * (0.22 + gain * k);
+}
+"""
+
+# 楼（盒子）：COLOR.rgb 外墙底色，COLOR.a 每栋随机数；UV.x = 沿墙米数，UV.y = 离楼底米数。窗格程序画：层高 3.5 m，一层 4.2 m 是店面。
+# 夜里一部分窗亮（每栋亮的比例、暖 / 冷色随机），远了窗子小于一个像素时换成平均值（不闪；远处天际线只剩一片灯光）。屋顶（法线朝上）不画窗
+const FACADE := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform float lights_on = 0.35;
+uniform float wet = 0.0;
+varying vec3 wn;
+float band(float v, float a, float b, float w) { return smoothstep(a - w, a + w, v) * (1.0 - smoothstep(b - w, b + w, v)); }
+float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+void vertex() { wn = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz; }
+void fragment() {
+	vec3 base = pow(COLOR.rgb, vec3(2.2));
+	float rnd = COLOR.a;
+	float roof = step(0.5, wn.y);
+	float night = clamp((lights_on - 0.35) / 1.85, 0.0, 1.0);
+	float x = UV.x;
+	float y = UV.y;
+	float colw = mix(2.4, 3.6, fract(rnd * 7.13));
+	float fy = (y - 4.2) / 3.5;
+	vec2 cf = vec2(fract(x / colw), fract(fy));
+	float px = (fwidth(x) + fwidth(y)) * 0.5;
+	float aa = px / colw + 0.01;
+	float upper = step(4.2, y) * (1.0 - roof);
+	float win = band(cf.x, 0.16, 0.84, aa) * band(cf.y, 0.24, 0.84, px / 3.5 + 0.01) * upper;
+	float far_k = smoothstep(0.35, 1.4, px);
+	float frac_lit = mix(0.22, 0.62, fract(rnd * 3.71));
+	float h = hash3(vec3(floor(fy), floor(x / colw), rnd * 97.0));
+	float lit = mix(step(h, frac_lit), frac_lit, far_k);
+	win = mix(win, 0.37 * upper, far_k);
+	vec3 warm = mix(vec3(1.0, 0.76, 0.46), vec3(0.72, 0.86, 1.0), step(0.62, fract(h * 13.1 + rnd)));
+	warm = mix(warm, vec3(0.92, 0.84, 0.72), far_k);
+	float shop = step(0.3, y) * (1.0 - step(3.9, y)) * (1.0 - roof);
+	vec3 glass = vec3(0.045, 0.055, 0.07);
+	vec3 c = mix(base, glass, win);
+	c = mix(c, vec3(0.05, 0.05, 0.055), shop * 0.7);
+	c = mix(c, base * 0.42, roof);
+	ALBEDO = c;
+	ROUGHNESS = mix(mix(0.86, 0.22, win), 0.5, wet * (1.0 - roof) * 0.5);
+	SPECULAR = mix(0.3, 0.55, win);
+	EMISSION = (win * lit * warm * 1.5 + shop * vec3(1.0, 0.86, 0.62) * 0.8) * night;
+}
+"""
+
+# 招牌 / 路牌：图集贴图（地图目录的 signs.png），夜里发光（glow_k：星汐湾的霓虹招牌亮，银岭峠的路牌只有一点反光）
+const SIGN := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_disabled;
+uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform float lights_on = 0.35;
+uniform float glow_k = 1.8;
+void fragment() {
+	vec3 t = texture(tex, UV).rgb * pow(COLOR.rgb, vec3(2.2));
+	float night = clamp((lights_on - 0.35) / 1.85, 0.0, 1.0);
+	ALBEDO = t;
+	ROUGHNESS = 0.55;
+	EMISSION = t * glow_k * mix(0.12, 1.0, night);
+}
+"""
+
+# 大屏 / 屋顶广告：广告图集（ads.png，grid = 列, 行, 张数），每 9 秒换一张；COLOR.a = 起始张（每块屏不同步）。不受光，夜里更亮
+const SCREEN := """
+shader_type spatial;
+render_mode unshaded, shadows_disabled;
+uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform vec3 grid = vec3(4.0, 3.0, 12.0);
+uniform float lights_on = 0.35;
+void fragment() {
+	float cell = mod(floor(TIME / 9.0 + COLOR.a * grid.z + 0.5), grid.z);
+	vec2 off = vec2(mod(cell, grid.x), floor(cell / grid.x)) / grid.xy;
+	vec3 t = texture(tex, UV + off).rgb;
+	float night = clamp((lights_on - 0.35) / 1.85, 0.0, 1.0);
+	ALBEDO = t * mix(0.85, 1.7, night);
+}
+"""
+
+# 冰湖（银岭峠，能开 = 越野）：不透明的冰，深色透底 + 细节图等值线当裂纹 + 积雪斑
+const ICE := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float d = texture(detail, wp.xz * 0.045).r;
+	float d2 = texture(detail, wp.xz * 0.011 + vec2(0.37, 0.71)).r;
+	float px = max(fwidth(wp.x), fwidth(wp.z));
+	float cr = (1.0 - smoothstep(0.0, 0.018 + px * 0.01, abs(d - 0.5))) * clamp(0.08 / max(px, 0.08), 0.0, 1.0);
+	float snowp = smoothstep(0.56, 0.74, d2);
+	vec3 c = mix(vec3(0.13, 0.26, 0.36), vec3(0.50, 0.64, 0.75), 0.35 + 0.45 * d);
+	c *= 1.0 - 0.35 * cr * (1.0 - snowp);
+	c = mix(c, vec3(0.84, 0.88, 0.93), snowp * 0.85);
+	ALBEDO = c;
+	ROUGHNESS = mix(0.07, 0.75, snowp);
+	SPECULAR = 0.6;
+}
+"""
+
+# 海面上的灯光倒影（星汐湾；Mobile 没有 SSR）：每条 4 个顶点都在灯下方的水面上（UV = (±1, 0..1)），顶点着色器把它拉成一条朝镜头的光带，
+# 越远越长越宽；夜里才有，雨夜更亮。加色混合、不写深度。world.gd 给 Refl_ 节点加大包围盒（顶点都缩在根部）
+const REFL := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+uniform float lights_on = 0.35;
+uniform float wet = 0.0;
+varying vec4 col;
+varying float fade;
+void vertex() {
+	vec3 root = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 cam = INV_VIEW_MATRIX[3].xyz;
+	vec2 to = cam.xz - root.xz;
+	float dist = max(length(to), 0.001);
+	vec2 dir = to / dist;
+	vec2 side = vec2(-dir.y, dir.x);
+	float slen = clamp(dist * 0.35, 4.0, 42.0);
+	float wdt = clamp(dist * 0.012, 0.35, 2.2);
+	vec2 p = root.xz + side * UV.x * wdt + dir * UV.y * slen;
+	POSITION = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(p.x, root.y, p.y, 1.0));
+	col = COLOR;
+	fade = 1.0 - smoothstep(900.0, 1800.0, dist);
+}
+void fragment() {
+	float night = clamp((lights_on - 0.35) / 1.85, 0.0, 1.0);
+	float a = (1.0 - abs(UV.x)) * smoothstep(0.0, 0.12, UV.y) * (1.0 - smoothstep(0.35, 1.0, UV.y));
+	float flick = 0.72 + 0.28 * sin(TIME * 2.3 + UV.y * 9.0 + col.a * 31.0);
+	ALBEDO = pow(col.rgb, vec3(2.2)) * a * col.a * night * flick * fade * (1.2 + 0.8 * wet);
 }
 """
 
