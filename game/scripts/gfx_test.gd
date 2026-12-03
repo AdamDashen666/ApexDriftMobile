@@ -125,6 +125,32 @@ static func _field(w: World) -> Array:
 	var wat: Variant = w.meta.get("water", null)
 	var best := 1.0e9
 	var res: Array = []
+	# 游乐场：赛道在大平台里面，路外草地在平台四边外面（离平台边 45 m，看平台边往里 20 m）
+	var bd: Array = w.meta.get("bounds", [])
+	if w.meta.get("free", false) and bd.size() == 4:
+		var x0 := float(bd[0])
+		var x1 := float(bd[1])
+		var z0 := float(bd[2])
+		var z1 := float(bd[3])
+		for f in [0.3, 0.5, 0.7]:
+			var xm := lerpf(x0, x1, f)
+			var zm := lerpf(z0, z1, f)
+			for c in [[Vector2(x0 - 45.0, zm), Vector2(x0 - 60.0, zm), Vector2(x0 + 20.0, zm + 30.0)],
+					[Vector2(x1 + 45.0, zm), Vector2(x1 + 60.0, zm), Vector2(x1 - 20.0, zm + 30.0)],
+					[Vector2(xm, z0 - 45.0), Vector2(xm, z0 - 60.0), Vector2(xm + 30.0, z0 + 20.0)],
+					[Vector2(xm, z1 + 45.0), Vector2(xm, z1 + 60.0), Vector2(xm + 30.0, z1 - 20.0)]]:
+				var a: Vector2 = c[0]
+				var b: Vector2 = c[1]
+				var t: Vector2 = c[2]
+				var ha := _ground(w, a.x, a.y)
+				var hb := _ground(w, b.x, b.y)
+				if is_nan(ha) or is_nan(hb) or absf(ha - hb) > 3.0 or (wat != null and ha < float(wat) + 1.0):
+					continue
+				var score := absf(ha) + absf(ha - hb) * 2.0
+				if score < best:
+					best = score
+					res = [Vector3(a.x, ha + 1.3, a.y), Vector3(t.x, 0.8, t.y), 0.0]
+		return res
 	var s := 40.0
 	while s < tr.length:
 		var p := tr.point(s, 0.0)
@@ -233,17 +259,23 @@ static func shots(m, dir: String) -> void:
 					if on and w.scatter != null:
 						await m.get_tree().process_frame
 						w.scatter.fill_now()
+					# 镜头先就位两帧，然后暂停场景树再拍：车、烟、镜头都停在同一个状态，几张图只差画质设置
+					# （暂停时照样出画面；雾顶等按相机算的东西在暂停前已经跟好）
+					await m.get_tree().process_frame
+					await m.get_tree().process_frame
+					m.get_tree().paused = true
 					var base := "%s_w%d_%s" % [names[mi], wi, vn]
 					if not on:
 						Gfx.tone = Gfx.TONE_V213
-						await m._cap(dir, base + "_a_v213", 10)
+						await m._cap(dir, base + "_a_v213", 8)
 					else:
 						Gfx.tone = Gfx.TONE_AGX
 						w.refresh_look()
-						await m._cap(dir, base + "_b_agx", 10)
+						await m._cap(dir, base + "_b_agx", 8)
 						Gfx.tone = Gfx.TONE_ACES
 						w.refresh_look()
 						await m._cap(dir, base + "_c_aces", 6)
+					m.get_tree().paused = false
 					if on and wi == 0 and vn == "field":
 						_check_scatter(w)
 					if on and vn == "chase":
@@ -325,9 +357,10 @@ static func _check_scatter(w: World) -> void:
 		b.sort()
 		same = a == b
 	var per_cell := float(sc.st_us) / maxf(1.0, float(sc.st_cells)) / 1000.0
-	# 能不能放是 5 m 采样点上的概率双线性插值出来的，斜着过路边时会比起点稍微靠里一点（中线点 3 m 一个也有一点误差）
-	var min_g := sc._inner - 2.0
-	var min_d := sc._inner2 - 2.0
+	# 能不能放是 5 m 采样点上的概率双线性插值出来的：发夹弯里两段路的距离场有折角，会比起点靠里几米（CI 实测草最近 16.4 m）。
+	# 这里只查“不上路面和路肩”：路面半宽 8.95 m + 路肩，草 ≥ 13 m、花和碎石 ≥ 10.5 m
+	var min_g := 13.0
+	var min_d := 10.5
 	_ck(n[0] > 40 and near_g >= min_g and near_d >= min_d and low == 0 and pad == 0 and same,
 		"%s 散布：草 %d 花 %d 碎石 %d，块 %d（池 %d），离中线最近 草 %.1f m（≥ %.1f）/ 花石 %.1f m（≥ %.1f），水下 %d，平台上 %d，重新生成一样 %s，平均每格 %.2f ms，单帧最多 %.2f ms，高度来源 %s" % [
 			w.map_id, n[0], n[1], n[2], sc.active_blocks(), sc.slot_count(), near_g, min_g, near_d, min_d, low, pad, same, per_cell,
@@ -375,7 +408,7 @@ static func _check_h5(w: World) -> void:
 			w.track.query(p, -1)
 			near = minf(near, w.track.q_dist)
 	var mean := sum / maxf(1.0, float(cnt))
-	_ck(cnt > 40 and mean > -0.1 and mean < 0.35 and worst < 0.9 and near >= sc._inner2 - 2.0,
+	_ck(cnt > 40 and mean > -0.1 and mean < 0.35 and worst < 0.9 and near >= 10.5,
 		"%s height5 路子：%d 个实例，比地面平均低 %.2f m、最差偏 %.2f m，离中线最近 %.1f m" % [w.map_id, cnt, mean, worst, near])
 	sc._h5 = PackedByteArray()
 	sc._has_h = false

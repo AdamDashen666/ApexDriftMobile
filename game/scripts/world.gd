@@ -860,7 +860,7 @@ func _radiance_size() -> Sky.RadianceSize:
 
 # 色调映射和雾（G1 / G4）。雾密度、fog_sky_affect 仍是天气原值（随机效果的还原检查按它们查）
 func _env_look() -> void:
-	look = Gfx.look(map_id, weather_i) if Gfx.on else {}
+	look = Gfx.look(map_id, weather_i, wx) if Gfx.on else {}
 	var ap := float(look.get("ap", 0.0))
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 0.80 * float(wx["exposure"])

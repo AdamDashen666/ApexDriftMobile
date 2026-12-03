@@ -64,41 +64,46 @@ static func apple_gen(adapter := "") -> int:
 # sat / con：ACES 方案的饱和度 / 对比度；agx_sat / agx_con：AgX 方案的饱和度和 AgX 对比度参数（引擎默认 1.25）
 # Godot 的高度雾只看像素的世界高度、不看距离：雾顶以下的东西不管多近都一样雾。所以红枫晨雾的雾顶跟着相机（总在路面以下十来米，
 # 往下看山谷是一层雾，脚下的路和路边不雾）；富士湖面的薄雾用绝对高度，只盖住湖面和湖岸，雾顶低于湖边的路
-static func look(map_id: String, idx: int) -> Dictionary:
-	var l := {"ap": 0.5, "sun": 0.0, "hf": 0.0, "hf_h": 0.0, "hf_cam": 0.0, "sat": 1.06, "con": 1.03, "agx_sat": 1.14, "agx_con": 1.28}
+static func look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictionary:
+	var l := {"ap": 0.5, "sun": 0.0, "hf": 0.0, "hf_h": 0.0, "hf_cam": 0.0, "sat": 1.06, "con": 1.03, "agx_sat": 1.14, "agx_con": 1.33}
 	match map_id:
 		"MomijiTouge":
 			match idx:
 				1:   # 山谷晨雾：雾本来就浓，空气透视少一点（浓雾里透出天空不好看），朝太阳的雾发亮，山谷里一层雾
-					l.merge({"ap": 0.35, "sun": 0.30, "hf": 0.025, "hf_cam": 14.0, "sat": 0.97, "con": 1.0, "agx_sat": 1.03, "agx_con": 1.20}, true)
+					l.merge({"ap": 0.35, "sun": 0.30, "hf": 0.025, "hf_cam": 14.0, "sat": 0.97, "con": 1.0, "agx_sat": 1.03, "agx_con": 1.25}, true)
 				2:   # 夕照红叶
-					l.merge({"ap": 0.55, "sun": 0.25, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.32}, true)
+					l.merge({"ap": 0.55, "sun": 0.25, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
 				_:
-					l.merge({"sat": 1.07, "agx_sat": 1.15, "agx_con": 1.30}, true)
+					l.merge({"sat": 1.07, "agx_sat": 1.15, "agx_con": 1.35}, true)
 		"KuroshioCircuit":
 			match idx:
 				1:   # 午夜霓虹（夜里开泛光，_post）
-					l.merge({"ap": 0.4, "sat": 1.10, "con": 1.06, "agx_sat": 1.20, "agx_con": 1.35}, true)
+					l.merge({"ap": 0.4, "sat": 1.10, "con": 1.06, "agx_sat": 1.20, "agx_con": 1.40}, true)
 				2:
 					l.merge({"sat": 1.07, "agx_sat": 1.15}, true)
 				_:   # 黄金日落
-					l.merge({"sun": 0.25, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.30}, true)
+					l.merge({"sun": 0.25, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.35}, true)
 		"TrainingPark":
 			match idx:
 				1:   # 湖畔日落
-					l.merge({"ap": 0.55, "sun": 0.22, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.32}, true)
+					l.merge({"ap": 0.55, "sun": 0.22, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
 				2:   # 夜间灯光
-					l.merge({"ap": 0.4, "sat": 1.06, "con": 1.04, "agx_sat": 1.15, "agx_con": 1.32}, true)
+					l.merge({"ap": 0.4, "sat": 1.06, "con": 1.04, "agx_sat": 1.15, "agx_con": 1.37}, true)
 				_:
 					l.merge({"sat": 1.08, "agx_sat": 1.16}, true)
-		_:   # 富士（新图没写的也按它）
+		"FujiSakura":
 			match idx:
 				1:   # 金色黄昏：朝太阳的雾发暖，湖面一层薄雾
-					l.merge({"ap": 0.55, "sun": 0.22, "hf": 0.12, "hf_h": 1.0, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.32}, true)
+					l.merge({"ap": 0.55, "sun": 0.22, "hf": 0.12, "hf_h": 1.0, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
 				2:   # 雨后初霁：湖面的雾更明显
-					l.merge({"sun": 0.06, "hf": 0.16, "hf_h": 1.4, "sat": 1.0, "con": 1.04, "agx_sat": 1.06, "agx_con": 1.26}, true)
+					l.merge({"sun": 0.06, "hf": 0.16, "hf_h": 1.4, "sat": 1.0, "con": 1.04, "agx_sat": 1.06, "agx_con": 1.31}, true)
 				_:
 					l.merge({"sat": 1.08, "agx_sat": 1.16}, true)
+		_:   # 表里没写的图（新图）：不开高度雾（不知道哪里是水、雾顶会不会盖到路）；按天气的夜里 / 暖色调一个大概，新图定稿后照上面加一段
+			if wx.get("night", false):
+				l.merge({"ap": 0.4, "sat": 1.08, "con": 1.05, "agx_sat": 1.18, "agx_con": 1.40}, true)
+			elif float(wx.get("warm", 0.0)) > 0.3:
+				l.merge({"ap": 0.55, "sun": 0.22, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
 	return l
 
 # 天空辐射度图在水平方向（最模糊几层）的平均色，sky_gain = 1 时。scripts/gfx_sky_ap.py 从 assets/sky/<天空>_rad.png
