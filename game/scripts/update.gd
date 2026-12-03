@@ -45,10 +45,11 @@ func _ready() -> void:
 	add_child(_http)
 	_http.request_completed.connect(_on_done)
 
+# 版本号格式和 UE 主菜单右下角一样：v<内容版本> · <build>（ui_parity H1）
 func version_text() -> String:
 	var t := "v%s" % String(info.get("content", "?"))
 	if int(info.get("build", 0)) > 0:
-		t += " · build %d" % int(info.get("build", 0))
+		t += " · %d" % int(info.get("build", 0))
 	return t
 
 # 正式包才检查（CI 写进 build.json 的平台是 mac / ios / android）

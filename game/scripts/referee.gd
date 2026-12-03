@@ -26,7 +26,7 @@ const SAMPLE := 1.0 / 30.0        # 30Hz 采样（裁判时钟）
 const RESET_GRACE := 2.0          # 复位 / 开局摆车后不查瞬移、进度、加速
 const LAUNCH_GRACE := 1.5         # 撞墙起飞后不查加速
 const LAND_GRACE := 0.5           # 落地后不查加速
-const NOTE_MS := 5000             # HUD 上方“本次成绩不计入纪录”显示多久（毫秒，真实时间）
+const NOTE_MS := 6000             # HUD 上方“本次成绩不计入纪录”显示多久（毫秒，真实时间；和 UE 一样 6 秒）
 # 存档纪录的上下限（§3.5）。移动版的纪录只有三分钟挑战的漂移总分（没有最快圈纪录，规格13 §5 第 6 条）：
 # 下限 > 0；上限 = 180 秒 × 每秒理论最多的分。每秒最多：连击 520 × 1.65（角度）× 2.1（车速）× 1.25（漂移区）× 5（倍率）≈ 1.13 万
 # + 360° 每次 1500 × 5、按每秒 3 次算 2.25 万 + 擦墙每 2 秒 500 × 5 + 撞道具每 0.06 秒 50 ≈ 3.6 万，放宽到 4 万（宁松勿紧）
@@ -143,9 +143,12 @@ func tick(dt: float, playing: bool, paused: bool) -> void:
 		relax["teleport"] = true
 	if gt - _launch_t < LAUNCH_GRACE or gt - _air_t < LAND_GRACE:
 		relax["air"] = true
+	# 单机三圈竞速（ui_parity A1）：和联机房主一样查加速和比赛进度（赛道长 / 进度由计圈那边给）
+	var racing: bool = main.solo_race()
+	var tl: float = main.world.track.length if racing and main.world != null and main.world.track != null else 0.0
 	var r := {"slot": 0, "flags": 0, "time": int(gt * 1000.0) & 0xFFFFFFFF, "pos": Net.to_ue(car.global_position),
-		"vel": Net.to_ue(car.visual_vel()), "dist": 0.0, "fx": 0}
-	for v in ac.check(0, r, gt, top_ms(car), 0.0, false, [], {}, false, false, relax):
+		"vel": Net.to_ue(car.visual_vel()), "dist": (main.score as Score).progress_m(main.world.track) if tl > 0.0 else 0.0, "fx": 0}
+	for v in ac.check(0, r, gt, top_ms(car), tl, tl > 0.0, [], {}, false, false, relax):
 		var sc := ac.add(0, float(v[1]), String(v[0]), gt)
 		if log_on:
 			print("[REF] %s +%d -> %.1f" % [String(v[0]), int(v[1]), sc])
@@ -234,8 +237,10 @@ static func ratio_feed(st: Dictionary, steps: int, fdt: float, max_steps: int) -
 	return int(st["bad"]) >= 2
 
 # ------------------------------------------------------------------ 存档纪录（§3.5）
-# 键 "<地图>_<模式>"：三分钟挑战（_1）0 < 分 ≤ 180 × SCORE_RATE；别的模式（自由漂移不限时）只要 > 0。不是有限的数一律不合格
-static func record_ok(key: String, v: Variant) -> bool:
+# 键见 GameData（rec_key）：三分钟挑战（_1）0 < 分 ≤ 180 × SCORE_RATE；自由漂移（_0，不限时）> 0；
+# 三圈竞速最快圈（_lap14，规格14 §1.12）≥ L_min ÷ (这辆车的极速 × 1.12 + 8)、≤ 一天（不认识的车 / 没有车型按 400 km/h）；
+# 最佳单漂 single > 0；最大角度 peak 0–180；最高倍率 combo 1–5.01（同 UE ClampRecords）。不是有限的数一律不合格
+static func record_ok(key: String, v: Variant, meta: Variant = {}) -> bool:
 	if not (v is float or v is int):
 		return false
 	var f := float(v)
@@ -243,6 +248,20 @@ static func record_ok(key: String, v: Variant) -> bool:
 		return false
 	if key.ends_with("_1"):
 		return f <= SCORE_RATE * CHALLENGE_S
+	if key.ends_with("_" + GameData.LAP_KEY):
+		if f > 86400.0:
+			return false
+		var top := 400.0
+		var cid := String((meta as Dictionary).get("car", "")) if meta is Dictionary else ""
+		for c in GameData.cars:
+			if cid != "" and String((c as Dictionary).get("id", "")) == cid:
+				top = float((c as Dictionary).get("top", 400.0))
+		var lmin := GameData.lap_len_min(key.trim_suffix("_" + GameData.LAP_KEY))
+		return lmin <= 0.0 or f >= lap_min(lmin, top)
+	if key == "peak":
+		return f <= 180.0
+	if key == "combo":
+		return f >= 1.0 and f <= 5.01
 	return true
 
 # 这个包的 build 号（res://build.json，CI 写成运行序号；本机开发 0）：写进纪录的证明

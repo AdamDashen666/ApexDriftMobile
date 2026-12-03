@@ -61,6 +61,10 @@ var reverse := false
 var gear := 1
 var rpm := 900.0
 var shift_t := 0.0
+# 手动挡（ui_parity A8，照 UE：自己升降挡；转速低没劲、顶到红线断油，不升挡车速就上不去）。只用这几个单独的变量，不改 info（Guard 有内存影子）
+var manual := false
+const GEAR_RATIOS := [0.0, 0.20, 0.34, 0.50, 0.68, 0.85, 1.04]   # 每挡红线时的车速 / 极速
+const RPM_MAX := 7800.0
 var air_t := 0.0
 var flip_t := 0.0
 var wheel_comp := PackedFloat32Array([0, 0, 0, 0])
@@ -1026,7 +1030,7 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 			in_brake = 0.0
 			in_steer = 0.0
 			in_hand = false
-	thr_eff = in_throttle * (stun_mul if stun_t > 0.0 else 1.0)
+	thr_eff = in_throttle * (stun_mul if stun_t > 0.0 else 1.0) * _manual_k()
 	# 方向平滑
 	var returning := absf(in_steer) < absf(steer) or in_steer * steer < 0.0
 	var hs := clampf(kmh / 260.0, 0.0, 1.0)
@@ -1922,10 +1926,54 @@ func _wall_nh(st: PhysicsDirectBodyState3D, i: int, n: Vector3) -> Vector3:
 		nh = -nh
 	return nh
 
+# ------------------------------------------------------------------ 手动挡
+# 自动漂移自己选挡（同 UE），只有玩家开车时按手动
+func manual_on() -> bool:
+	return manual and auto == null
+
+func shift_up() -> void:
+	if locked or not manual_on() or reverse or gear >= 6:
+		return
+	gear += 1
+	shift_t = 0.22
+
+func shift_down() -> void:
+	if locked or not manual_on() or reverse or gear <= 1:
+		return
+	gear -= 1
+	shift_t = 0.18
+
+# 这一挡按车速算的转速比例（0..1.05，1 = 红线）
+func gear_load() -> float:
+	if gear < 1:
+		return 0.0
+	var top: float = float(info.get("top", 360.0)) * cx_top * it_top
+	return clampf(kmh / maxf(top, 1.0) / float(GEAR_RATIOS[mini(gear, 6)]), 0.0, 1.05)
+
+# 手动挡的油门系数（UE UpdateHandling 的手动段）：转速 3600 以下没劲（最少 25%），顶到红线断油；换挡那一下也断一下
+func _manual_k() -> float:
+	if not manual_on() or reverse:
+		return 1.0
+	if gear_load() >= 0.985:
+		return 0.0
+	var k := clampf(rpm / 3600.0, 0.25, 1.0)
+	return k * (0.35 if shift_t > 0.1 else 1.0)
+
+# HUD 的换挡提示（同 UE ShiftHint）：1 升挡、−1 降挡、0 没有
+func shift_hint() -> int:
+	if not manual_on() or reverse or gear <= 0:
+		return 0
+	var u := rpm / RPM_MAX
+	if gear < 6 and u > 0.90:
+		return 1
+	if gear > 1 and u < 0.30 and in_throttle > 0.4:
+		return -1
+	return 0
+
 # ------------------------------------------------------------------ 发动机（声音和转速表用）
 func _engine(dt: float) -> void:
 	var top: float = info.get("top", 360.0)
-	var ratios := [0.0, 0.20, 0.34, 0.50, 0.68, 0.85, 1.04]
+	var ratios := GEAR_RATIOS
 	shift_t = maxf(0.0, shift_t - dt)
 	var r := kmh / top
 	if reverse:
@@ -1934,6 +1982,18 @@ func _engine(dt: float) -> void:
 		return
 	if gear < 1:
 		gear = 1
+	if manual_on():
+		# 手动：不自动换挡，转速按这一挡的车速算（漂移空转时照样往上走），到红线就顶住
+		var mt := gear_load()
+		var mw := lerpf(1500.0, RPM_MAX, mt)
+		if gear == 1 and kmh < 20.0:
+			mw = maxf(mw, 1000.0 + in_throttle * 3800.0)
+		if (drift_on or sim_free) and in_throttle > 0.3:
+			mw = maxf(mw, minf(RPM_MAX, mw + 900.0 * in_throttle))
+		mw = maxf(900.0, mw - (900.0 if shift_t > 0.12 else 0.0))
+		rpm = lerpf(rpm, minf(mw, RPM_MAX * 1.01), 1.0 - exp(-11.0 * dt))
+		boost = lerpf(boost, in_throttle * clampf((rpm - 2400.0) / 5000.0, 0.0, 1.0), 1.0 - exp(-4.0 * dt))
+		return
 	var lo: float = ratios[gear - 1] * 0.82
 	var hi: float = ratios[gear]
 	if shift_t <= 0.0:

@@ -210,6 +210,12 @@ jobs:
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/shots" > "$OUT/shots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/shots.log" | head -60 || true
+          # v2.14 界面（ui_parity A–I）：手机 1334x616 一遍、Mac（--desktop 桌面模式，16:10）一遍，ui_*.jpg
+          mkdir -p "$OUT/shots_ui" "$OUT/shots_mac"
+          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 --fixed-fps 60 -- --uishots="$OUT/shots_ui" > "$OUT/uishots.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[APEX\] shot" "$OUT/uishots.log" | head -60 || true
+          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1280x800 --fixed-fps 60 -- --desktop --uishots="$OUT/shots_mac" > "$OUT/uishots_mac.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[APEX\] shot" "$OUT/uishots_mac.log" | head -60 || true
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 -- --lantest=host --peer="$PWD/tools/net/apex_lan_peer.py" --lanshots="$OUT/shots" > "$OUT/lanshots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|  FAIL|LANTEST|\[APEX\] shot" "$OUT/lanshots.log" | head -40 || true
           # 随机效果的画面 / 外观类各一张（chaos_<id>.jpg），只出图、不算结果

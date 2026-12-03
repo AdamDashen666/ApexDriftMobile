@@ -4,7 +4,7 @@ extends RefCounted
 
 static var map := 0
 static var car := 0
-static var paints: Array = [0, 5, 6, 3, 2, 4, 7]
+static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
 static var weather: Array = [0, 0, 0, 0]
 static var mode := 0
 static var assist := 0
@@ -12,11 +12,20 @@ static var steer_mode := 0       # 0 滑动 1 按键 2 重力感应
 static var steer_sens := 1.0
 static var auto_throttle := false
 static var quality := 1
-static var show_fps := true
-static var sound := true
+static var show_fps := false     # 规格14 §3：两端默认关
+static var sound := true         # 声音总开关（= 主音量 > 0；旧存档的“声音 关”读成主音量 0）
 static var haptics := true
 static var director := true
 static var fullscreen := true    # 只有桌面版用
+static var manual := false       # 变速箱：手动（UE 设置“变速箱”）；只换挡逻辑和 HUD，不改 car.info
+static var fov_off := 0.0        # 视野：相对默认的水平视野（度，−10…+15；手机横屏默认已经很宽，不套 UE 的绝对值）
+static var vol_master := 1.0     # 声音四个滑条（UE 设置“声音”）：主音量、引擎、轮胎、音效
+static var vol_engine := 1.0
+static var vol_tire := 1.0
+static var vol_sfx := 1.0
+static var map_heading := false  # 小地图车头朝上（默认北朝上）
+static var keys: Dictionary = {} # 改过的键（动作 id -> 物理键码，只存改过的，见 keys.gd）
+static var touch_tips := 0       # 手机开局触屏按钮说明已经显示过几局（前 2 局显示）
 static var best: Dictionary = {}
 static var best_meta: Dictionary = {}   # 纪录的证明（规格13 §3.5）：键 -> {"car": 车型 id, "build": build, "t": 写入时间（Unix 秒）}，一起签进 best_sig
 static var net_name := ""       # 局域网联机显示的名字（第一次进联机时自动起一个）
@@ -31,13 +40,13 @@ static func load_cfg() -> void:
 		return
 	map = clampi(c.get_value("g", "map", map), 0, GameData.MAPS.size() - 1)
 	car = clampi(c.get_value("g", "car", car), 0, GameData.cars.size() - 1)
-	var p: Array = c.get_value("g", "paints", paints)
+	var p: Array = c.get_value("g", "paints", GameData.default_paints())
 	if p.size() == GameData.cars.size():
 		paints = p
 	var w: Array = c.get_value("g", "weather", weather)
 	if w.size() == GameData.MAPS.size():
 		weather = w
-	mode = clampi(c.get_value("g", "mode", mode), 0, 1)
+	mode = clampi(c.get_value("g", "mode", mode), 0, GameData.MODES.size() - 1)
 	assist = clampi(c.get_value("s", "assist", assist), 0, 2)
 	steer_mode = clampi(c.get_value("s", "steer_mode", steer_mode), 0, 2)
 	steer_sens = clampf(c.get_value("s", "steer_sens", steer_sens), 0.5, 2.0)
@@ -45,6 +54,17 @@ static func load_cfg() -> void:
 	quality = clampi(c.get_value("s", "quality", quality), 0, 2)
 	show_fps = c.get_value("s", "show_fps", show_fps)
 	sound = c.get_value("s", "sound", sound)
+	vol_master = clampf(float(c.get_value("s", "vol_master", 1.0 if sound else 0.0)), 0.0, 1.0)
+	vol_engine = clampf(float(c.get_value("s", "vol_engine", vol_engine)), 0.0, 1.0)
+	vol_tire = clampf(float(c.get_value("s", "vol_tire", vol_tire)), 0.0, 1.0)
+	vol_sfx = clampf(float(c.get_value("s", "vol_sfx", vol_sfx)), 0.0, 1.0)
+	sound = vol_master > 0.001
+	manual = bool(c.get_value("s", "manual", manual))
+	fov_off = clampf(float(c.get_value("s", "fov_off", fov_off)), -10.0, 15.0)
+	map_heading = bool(c.get_value("s", "map_heading", map_heading))
+	var kv: Variant = c.get_value("s", "keys", {})
+	keys = kv if kv is Dictionary else {}
+	touch_tips = int(c.get_value("s", "touch_tips", touch_tips))
 	haptics = c.get_value("s", "haptics", haptics)
 	director = c.get_value("s", "director", director)
 	fullscreen = c.get_value("s", "fullscreen", fullscreen)
@@ -73,7 +93,7 @@ static func load_cfg() -> void:
 # 没有对应纪录的证明也去掉
 static func check_records() -> void:
 	for k in best.keys():
-		if not Referee.record_ok(str(k), best[k]):
+		if not Referee.record_ok(str(k), best[k], best_meta.get(k, {})):
 			print("[GUARD] 纪录不合理，清掉：%s = %s" % [str(k), str(best[k])])
 			best.erase(k)
 			best_meta.erase(k)
@@ -98,6 +118,15 @@ static func store() -> void:
 	c.set_value("s", "quality", quality)
 	c.set_value("s", "show_fps", show_fps)
 	c.set_value("s", "sound", sound)
+	c.set_value("s", "vol_master", vol_master)
+	c.set_value("s", "vol_engine", vol_engine)
+	c.set_value("s", "vol_tire", vol_tire)
+	c.set_value("s", "vol_sfx", vol_sfx)
+	c.set_value("s", "manual", manual)
+	c.set_value("s", "fov_off", fov_off)
+	c.set_value("s", "map_heading", map_heading)
+	c.set_value("s", "keys", keys)
+	c.set_value("s", "touch_tips", touch_tips)
 	c.set_value("s", "haptics", haptics)
 	c.set_value("s", "director", director)
 	c.set_value("s", "fullscreen", fullscreen)
@@ -121,20 +150,23 @@ static func add_recent_host(ip: String) -> void:
 		recent_hosts.pop_back()
 	store()
 
-static func record(key: String, v: float, lower_better := false) -> bool:
-	var old: float = best.get(key, 0.0)
+# 写一项纪录（比原来好才写）。save_now = false 时只改内存，调用方最后 store() 一次（一局结束时几项一起写）
+static func record(key: String, v: float, lower_better := false, save_now := true) -> bool:
+	var old: float = float(best.get(key, 0.0))
 	# 本机自检发现修改（或房主自查发现自己的车数据异常）：本次运行不写纪录；本机裁判判这一局无效（规格13 §3.1）：这一局不写
 	if v <= 0.0 or Guard.records_off or Referee.session_void != "":
 		return false
-	# 写入前也查上下限（规格13 §3.5）
-	if not Referee.record_ok(key, v):
+	# 纪录的证明：车型 id、build、写入时间，一起签进去（store 里的 best_sig）
+	var cid := String(GameData.cars[car].get("id", "")) if car >= 0 and car < GameData.cars.size() else ""
+	var meta := {"car": cid, "build": Referee.build_no(), "t": int(Time.get_unix_time_from_system())}
+	# 写入前也查上下限（规格13 §3.5；最快圈按这辆车的极速查下限）
+	if not Referee.record_ok(key, v, meta):
 		print("[GUARD] 纪录不合理，不写：%s = %s" % [key, str(v)])
 		return false
 	if old <= 0.0 or (v < old if lower_better else v > old):
 		best[key] = v
-		# 纪录的证明：车型 id、build、写入时间，一起签进去（store 里的 best_sig）
-		var cid := String(GameData.cars[car].get("id", "")) if car >= 0 and car < GameData.cars.size() else ""
-		best_meta[key] = {"car": cid, "build": Referee.build_no(), "t": int(Time.get_unix_time_from_system())}
-		store()
+		best_meta[key] = meta
+		if save_now:
+			store()
 		return true
 	return false
