@@ -8,7 +8,8 @@ static func reset() -> void:
 	cache.clear()
 
 # 全局着色器参数（不写进 project.godot：native 号不变，运行时注册）。现在只有 lava：随机效果“地板是岩浆”（规格14 §8.7 82），
-# 0 平时、1 全是岩浆，Chaos214B.lava_view 按 fade_s 过渡设；地形变岩浆，路边的草和地表散布缩没。
+# 0 平时、1 全是岩浆，Chaos214B.lava_view 按 fade_s 过渡设；地形和远景环变岩浆，路边的草和地表散布缩没
+#（路面、路肩、游乐场平台、Solid_ 按规格14 §1.8 算路面，水也不算，都不变）。
 # 运行时引擎不让列出 / 读取全局参数（global_shader_parameter_get_list 只在编辑器里能用，别处报错），重复 add 也报错，
 # 所以整个进程只在这里加一次：编读它的着色器之前（_shader）和 Chaos214B 设值之前都调这个
 static var _globals_ok := false
@@ -215,10 +216,20 @@ void fragment() {
 }
 """
 
+# 远景环（Far_，近景地形外面的远山 / 海岸，只看不撞）。地板是岩浆时也变暗壳 + 均匀的暗红光（远处看不清裂纹，按地形裂纹的平均亮度），
+# 车开到比赛区域边上时近处的岩浆地形和远景接得上
 const VCOL_FLAT := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
-void fragment() { ALBEDO = pow(COLOR.rgb, vec3(2.2)); ROUGHNESS = 1.0; }
+global uniform float lava;
+void fragment() {
+	ALBEDO = pow(COLOR.rgb, vec3(2.2));
+	ROUGHNESS = 1.0;
+	if (lava > 0.0) {
+		ALBEDO = mix(ALBEDO, vec3(0.05, 0.032, 0.026), smoothstep(0.0, 0.7, lava));
+		EMISSION = vec3(0.9, 0.2, 0.03) * 0.3 * smoothstep(0.2, 1.0, lava);
+	}
+}
 """
 
 const RAIL := """
