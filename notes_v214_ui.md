@@ -15,7 +15,8 @@
   - 试合并（`git merge-tree`）：和 race 只冲突 `_ready` 里测试参数那一块（并起来：`--uishots=` + `--racetest`），和 assets 只冲突文件末尾两边各加的函数（都留）；gfx / cars / items 不冲突（main.gd 的 `load_map`、`_physics_process` 都能自动合）。
 - `score.gd`：只改计分规则（衔接 2.4、漂移区 ×1.25 / 贴弯 ×1.65、擦墙 1.8–6.8 / 断连击 ≥ 8.5、撞道具不加分、事件文案中英）、影子 `best` / `peak` / `max_mult`、`map_id`、`clip_points()`、`fmt_lap()`。race 也改了 score.gd：试合并只冲突逆行那一行（都是 18 km/h，用 race 的 `RaceGates.WRONG_KMH` 那行），其余自动合。
 - `referee.gd`：`record_ok(key, v, meta)` 加新键的上下限、`NOTE_MS` 6 秒。`tick()` 已退回原样（竞速的加速 / 进度检查用 race 的版本：`score.race.on`、L_route）。
-- `car.gd`：手动挡。`cam.gd`：4 个机位、按住后视、视野偏移、5 机位运镜、菜单拖动环视、**机位抬到地形以上**（`_above_ground`：有 `world.terrain_height` 才处理；车自己在地形下面时——隧道、桥下——不抬）。
+- `car.gd`：手动挡。`cam.gd`：4 个机位、按住后视、视野偏移、5 机位运镜、菜单拖动环视、**机位抬到地形以上**（`_above_ground`：有 `world.terrain_height` 才处理；车自己在地形下面时——隧道、桥下——不抬）、**高车按车高抬高拉远**（`_tall()` = max(cars.json `height` − 1.25, 0)，系数照 UE 弹簧臂：追车高度 +0.64 ×、距离 +0.59 ×、看的点 +0.55 ×，菜单环绕半径 +1.2 ×、看的点 +0.3 ×；OGRE 2.27 m 要看截图再调）。
+- `save.gd` 漆色：`fit_paints()` 按 cars.json 的车数补齐 / 截断（v2.14 起 11 辆，新车用 `paint` 字段）；老存档 7 辆的漆色保留前 7 个。选车界面本来就按 `GameData.cars.size()` 显示 n / 11 和序号点。
 - 新文件 `keys.gd`；`save.gd`、`game_data.gd`、`sfx.gd`、`puppet.gd`、`update.gd`、CI `build.yml`（截图步骤加两遍 `--uishots`）。
 
 ## 定下来的做法

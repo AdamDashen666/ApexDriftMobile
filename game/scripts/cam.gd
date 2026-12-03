@@ -41,6 +41,10 @@ func _above_ground(p: Vector3) -> Vector3:
 		p.y = th + GROUND_CLEAR
 	return p
 
+# 车比普通车高出多少米：max(车高 − 1.25, 0)（同 UE 的 Geo.Height − 125 cm；目前只有 OGRE 明显大于 0）
+func _tall() -> float:
+	return maxf(float(car.info.get("height", 1.1)) - 1.25, 0.0)
+
 func snap() -> void:
 	_init_done = false
 	_cine_reset = true
@@ -71,8 +75,9 @@ func _process(dt: float) -> void:
 	var pos := xf.origin
 	if orbit:
 		orbit_yaw += dt * 0.16
-		var r := 6.4
-		var c := pos + Vector3(0, 0.62, 0)
+		# 高车（OGRE）环绕半径和看的高度跟着加（同 UE 展厅弹簧臂：臂长 +1.2 ×、支点 +0.3 × 高出的米数）
+		var r := 6.4 + 1.2 * _tall()
+		var c := pos + Vector3(0, 0.62 + 0.3 * _tall(), 0)
 		global_position = _above_ground(c + Vector3(cos(orbit_yaw) * r, orbit_h, sin(orbit_yaw) * r))
 		look_at(c + Vector3(0, 0.15, 0), Vector3.UP)
 		# 给右侧面板让位
@@ -115,6 +120,12 @@ func _process(dt: float) -> void:
 		dist = 3.9 + 0.8 * spd
 		height = 1.48 + 0.14 * spd
 		look_h = 0.85
+	# 高车（OGRE 2.27 m）抬高、拉远，免得车顶的皮划艇挡住前面的路。同 UE：追车弹簧臂支点 +0.55 ×、臂长 +0.6 ×（车高 − 1.25 m），
+	# 臂朝下约 9°，换成这里的量是高度 +0.64 ×、距离 +0.59 ×、看的点 +0.55 ×
+	var tall := _tall()
+	dist += 0.59 * tall
+	height += 0.64 * tall
+	look_h += 0.55 * tall
 	# 巨无霸（车模约 11 × 2.7 米）：镜头距离、高度、看的高度一起放大，不然会被车挡住或钻进车里；效果结束 _ls 平滑回到 1
 	dist *= _ls
 	height *= _ls

@@ -1934,7 +1934,7 @@ func _draw_menu() -> void:
 		_txt(f_body, String(s[0]), Vector2(sx + 12, sy - 4), 12, Color(PAPER, 0.72))
 		_txt(f_num, String(s[1]), Vector2(sx + 11, sy + 20), 24, PAPER)
 		sx += maxf(maxf(_tw(f_body, String(s[0]), 12), _tw(f_num, String(s[1]), 24)) + 36.0, 104.0)
-	# ---- 右侧车库：选择车辆 GARAGE、n / 7、车名、类别色块、简介、5 条性能条（极速条旁写 km/h）、序号点、上一辆 / 下一辆、漆色和名字
+	# ---- 右侧车库：选择车辆 GARAGE、n / 车数（v2.14 起 11 辆）、车名、类别色块、简介、5 条性能条（极速条旁写 km/h）、序号点、上一辆 / 下一辆、漆色和名字
 	var c: Dictionary = GameData.cars[Save.car]
 	var px := rx - 300
 	var cy0 := 70.0

@@ -2282,12 +2282,23 @@ func _autotest() -> void:
 	Save.store()
 	Save.map = 0
 	Save.car = 0
-	Save.paints = [0, 0, 0, 0, 0, 0, 0]
+	Save.paints = []
+	for i in GameData.cars.size():
+		Save.paints.append(0)
 	Save.weather = [0, 0, 0, 0]
 	Save.best = {}
 	Save.steer_sens = 1.0
 	Save.load_cfg()
 	_ck(Save.map == 2 and Save.car == 3 and int(Save.paints[3]) == 6 and int(Save.weather[2]) == 1 and is_equal_approx(Save.steer_sens, 1.35) and is_equal_approx(float(Save.best.get("FujiSakura_0", 0.0)), 12345.0), "存档写读")
+	# 老存档（v2.13 只有 7 辆车的漆色）：前 7 辆保留，后面的车按 cars.json 的默认漆补齐，选到哪辆都不越界
+	var old_cfg := ConfigFile.new()
+	old_cfg.load(Save.path)
+	old_cfg.set_value("g", "paints", [1, 1, 1, 1, 1, 1, 1])
+	old_cfg.save(Save.path)
+	Save.load_cfg()
+	var dp := GameData.default_paints()
+	_ck(Save.paints.size() == GameData.cars.size() and int(Save.paints[6]) == 1 and (GameData.cars.size() <= 7 or int(Save.paints[GameData.cars.size() - 1]) == int(dp[GameData.cars.size() - 1])),
+		"老存档 7 辆的漆色补到 %d 辆：%s" % [Save.paints.size(), str(Save.paints)])
 	Save.persist = false
 	Save.map = keep[0]
 	Save.car = keep[1]
@@ -2393,7 +2404,8 @@ func _v214_ui_tests() -> void:
 	Save.best = {}
 	Save.best_meta = {}
 	# 默认漆色 = 车表（A15）、模式 3 项（A1）、衔接 2.4 秒（A4）
-	_ck(GameData.default_paints() == [0, 5, 3, 2, 3, 6, 0] and GameData.MODES.size() == 3 and is_equal_approx(Score.GRACE, 2.4), "默认漆色 %s、模式 %d 项、衔接 %.1f 秒" % [str(GameData.default_paints()), GameData.MODES.size(), Score.GRACE])
+	_ck(GameData.default_paints().size() == GameData.cars.size() and GameData.default_paints().slice(0, 7) == [0, 5, 3, 2, 3, 6, 0] and GameData.MODES.size() == 3 and is_equal_approx(Score.GRACE, 2.4),
+		"默认漆色 %s、模式 %d 项、衔接 %.1f 秒" % [str(GameData.default_paints()), GameData.MODES.size(), Score.GRACE])
 	# 计分规则（规格14 §3，同 UE）：≥ 8.5 断连击、1.8–6.8 擦墙 +500 × 倍率、撞道具不加分
 	# 用 main 的 score（影子是全局按名字存的，另建一个 Score 会让两边的影子打架）
 	var sc := score

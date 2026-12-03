@@ -4,7 +4,7 @@ extends RefCounted
 
 static var map := 0
 static var car := 0
-static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
+static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 每辆车的漆色，长度 = 车数（fit_paints 按 cars.json 补齐）；默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
 static var weather: Array = [0, 0, 0, 0]
 static var mode := 0
 static var assist := 0
@@ -35,15 +35,27 @@ static var salt := ""           # 设备盐（第一次运行随机生成）：�
 static var path := "user://apex.cfg"
 static var persist := true
 
+# 车数变了（v2.14 起 11 辆）：短了按 cars.json 的默认漆补齐（老存档前面几辆保留），长了截掉
+static func fit_paints() -> void:
+	var n := GameData.cars.size()
+	if n <= 0:
+		return
+	while paints.size() < n:
+		paints.append(int((GameData.cars[paints.size()] as Dictionary).get("paint", 0)))
+	if paints.size() > n:
+		paints.resize(n)
+
 static func load_cfg() -> void:
+	fit_paints()
 	var c := ConfigFile.new()
 	if c.load(path) != OK:
 		return
 	map = clampi(c.get_value("g", "map", map), 0, GameData.MAPS.size() - 1)
 	car = clampi(c.get_value("g", "car", car), 0, GameData.cars.size() - 1)
-	var p: Array = c.get_value("g", "paints", GameData.default_paints())
-	if p.size() == GameData.cars.size():
-		paints = p
+	var p: Variant = c.get_value("g", "paints", [])
+	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
+		paints = (p as Array).duplicate()
+	fit_paints()
 	var w: Array = c.get_value("g", "weather", weather)
 	if w.size() == GameData.MAPS.size():
 		weather = w
