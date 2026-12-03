@@ -146,9 +146,10 @@ func tick(t: float) -> void:
 	if t - pend_t >= CONFIRM_S:
 		trigger(net.cac.top_reason(0, t))
 
-# 到 20 就开始待确认（同 UE：收到房主的车辆记录、记完分马上看一次，每帧 tick 再看）。这里只开始待确认、不离开（收包循环里不能 leave）
+# 到 20 就开始待确认（同 UE：收到房主的车辆记录、记完分马上看一次，每帧 tick 再看）。这里只开始待确认、不离开（收包循环里不能 leave）。
+# 当场判定的（instant，“成绩不可能”）不走待确认：同一帧里房主的车辆记录排在 ROOM_STATE 后面到达时，这里会把正好 20 分记成待确认，tick 就不会当场离开
 func _arm(t: float) -> void:
-	if done or pend_t >= 0.0 or net.slot < 0 or host_flag() < LEAVE_AT:
+	if done or instant != "" or pend_t >= 0.0 or net.slot < 0 or host_flag() < LEAVE_AT:
 		return
 	pend_t = t
 	pend_n += 1

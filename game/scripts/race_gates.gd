@@ -2,8 +2,8 @@ class_name RaceGates
 extends RefCounted
 # 自己这辆车的检查点状态（规格14 §1.3–§1.6、§1.9、§1.11、§1.13；各端只判自己的车）。Score 持有一份（score.race）：
 # 竞速模式（score.laps_total > 0）、不是游乐场、这张图有门（Track.cp，K ≥ 2）时 on。每个物理帧 Score.update 调 step()；
-# 复位（main.reset_car / 自动复位）调 put()，挪车（瞬移、时光弹、tp_fwd / tp_back、黑洞……）先 warp_s() 算位置、放好车后 warp_done()，
-# swap 放好车后 take_over()。这几种之后 b_ref 都按新位置重新取（§1.5）。
+# 复位（main.reset_car / 自动复位）调 put()：进度回到 R_k（§1.6）。挪车（瞬移、时光弹、tp_fwd / tp_back、黑洞……）先 warp_s() 算位置、
+# 放好车后 warp_done()，swap 放好车后 take_over()：进度接着算（§1.5，按目标进度 p* 反推 b_ref，挪完那一刻进度正好是 p*）。
 # 车中心 = 车辆记录里的位置（Godot car.global_position，车底中心）。门的个数、位置全看数据（K 个门，线门 / 点区都支持）。
 
 const NONE := 0
@@ -21,10 +21,11 @@ const MISS_M := 60.0          # §1.13：样条位置已经超过下一个门 60
 const EDGE_M := 30.0          # §1.11：挪车不跨门 0：往前最远门 0 前 30 m，往后最远门 0 后 30 m
 const SWAP_LINE_M := 40.0     # §1.11：swap 离门 0（进度按圈取模）40 m 内取消
 const START_AHEAD_M := 60.0   # 开始时车已经在门 0 前面（数据不对，门 0 应该在所有发车格前面）：60 m 内、门宽以内当作已经出发
-# 挪车 / swap 之后 b_ref 怎么取。false = 规格14 §1.5 / §1.11 原文：b_ref = 新位置的 b，进度回到 R_k（段内比例从 0 重新算）。
-# true = 让进度接着新的样条位置（进度 = 样条位置换算的进度）：门少、段长时（正式数据只有终点门 + 折返点）挪车后名次不会掉一大截、
-# 段内进度增长也不会远超车速。改成 true 要三端一起改（见 notes_v214_race.md），现在按原文
-const WARP_KEEP_PROGRESS := false
+# 挪车 / swap 之后进度接着算（规格14 §1.5，三端一样）：目标进度 p*（挪车 = 新样条位置换算的进度，swap = 对方的进度）定最后过的门 k，
+# b_ref = b / (1 − (p* − 圈偏移 − R_k) / seg_k)，分母小于 KEEP_MIN_DEN 按它算（b_ref 至少 1 m）。复位回门照旧 R_k。
+# false = 规格最初的写法（b_ref 取新位置的 b，进度掉回 R_k；门少、段长时名次掉一大截），只留着对照
+const WARP_KEEP_PROGRESS := true
+const KEEP_MIN_DEN := 0.05
 
 var cp: Checkpoints = null
 var on := false
@@ -124,7 +125,8 @@ func warp_s(dist: float) -> float:
 		hi = maxf(u, -EDGE_M)
 	return fposmod(cp.gs[0] + clampf(u + dist, lo, hi), cp.L)
 
-# 挪车放好之后：按新位置重算门的状态（往前越过的门记为已过，往后退到哪个门之前就从那个门重新算），b_ref 重新取
+# 挪车放好之后：按新位置重算门的状态（往前越过的门记为已过，往后退到哪个门之前就从那个门重新算）；
+# 进度接着算（§1.5）：目标进度 p* = 新样条位置换算的进度（这一圈里的路线米），按它反推 b_ref
 func warp_done(s_new: float, p: Vector3, teleports: int) -> void:
 	if not on:
 		return
@@ -132,19 +134,21 @@ func warp_done(s_new: float, p: Vector3, teleports: int) -> void:
 		put(0, false, p, teleports)
 		return
 	if WARP_KEEP_PROGRESS:
-		_put_at_s(s_new, p, teleports)
+		_put_prog(cp.s_to_prog(s_new, 1), p, teleports)
 	else:
 		put(cp.gate_at_u(cp.u_of(s_new)), true, p, teleports)
 
-# 已出发、车在样条 ss 处：最后过的门 = ss 之前的那个门，b_ref 取成让进度正好是 ss 换算的进度（进度接着样条位置）
-func _put_at_s(ss: float, p: Vector3, teleports: int) -> void:
-	var g := cp.gate_at_u(cp.u_of(ss))
+# 已出发、这一圈里的目标进度是 lp（路线米，不含圈偏移）：按 lp 定最后过的门 k（R_k ≤ lp 的最后一个门），
+# 反推 b_ref = b / (1 − (lp − R_k) / seg_k)（分母小于 KEEP_MIN_DEN 按它算，b_ref 至少 1 m），这一刻的进度正好是 lp（§1.5）
+func _put_prog(lp: float, p: Vector3, teleports: int) -> void:
+	var l := clampf(lp, 0.0, cp.route_m)
+	var g := cp.seg_of(l)
 	put(g, true, p, teleports)
-	var f := clampf((cp.s_to_prog(ss, 1) - cp.R[g]) / cp.seg[g], 0.0, 0.995)
-	if f > 0.0:
-		b_ref = maxf(cp.gap(next, p) / (1.0 - f), 1.0)
+	var den := maxf(1.0 - (l - cp.R[g]) / cp.seg[g], KEEP_MIN_DEN)
+	b_ref = maxf(cp.gap(next, p) / den, 1.0)
 
-# swap（§1.11）：车已经放到对方的位置；接过对方的比赛状态（他车辆记录里的圈数和进度，按 R_k 算出他最后过的门）
+# swap（§1.11）：车已经放到对方的位置；接过对方的比赛状态（他车辆记录里的圈数和进度，按 R_k 算出他最后过的门），
+# 进度接着对方的进度算（§1.5：p* = 对方的进度）
 func take_over(o_prog: float, o_lap: int, p: Vector3, teleports: int) -> void:
 	if not on:
 		return
@@ -152,12 +156,10 @@ func take_over(o_prog: float, o_lap: int, p: Vector3, teleports: int) -> void:
 	if lp < 0.0:
 		put(0, false, p, teleports)
 		return
-	var g := cp.seg_of(minf(lp, cp.route_m))
-	put(g, true, p, teleports)
 	if WARP_KEEP_PROGRESS:
-		var f := clampf((lp - cp.R[g]) / cp.seg[g], 0.0, 0.995)
-		if f > 0.0:
-			b_ref = maxf(cp.gap(next, p) / (1.0 - f), 1.0)
+		_put_prog(lp, p, teleports)
+	else:
+		put(cp.seg_of(minf(lp, cp.route_m)), true, p, teleports)
 
 # swap 的取消条件：进度按圈取模离门 0 不到 40 m
 func near_line(prog: float) -> bool:
@@ -170,7 +172,7 @@ func near_line(prog: float) -> bool:
 func sync_at(ss: float, p: Vector3, teleports: int) -> void:
 	if not on:
 		return
-	_put_at_s(ss, p, teleports)
+	_put_prog(cp.s_to_prog(ss, 1), p, teleports)
 
 # §1.9 逆行（竞速模式）：在路附近按样条切线判（tan_wrong）；越野时速度方向和“车 → 下一个门中心”夹角 > 120°，连续 1 秒以上才算
 func wrong_way(dt: float, near: bool, tan_wrong: bool, p: Vector3, vel: Vector3, kmh: float) -> bool:

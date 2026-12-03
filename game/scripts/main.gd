@@ -489,6 +489,12 @@ func _race_reset() -> void:
 	car.teleport(p + Vector3(0, 0.1, 0), cp.gate_yaw(rg.last))
 	rg.put(rg.last, true, car.global_position, car.teleports)
 
+# 测试：临时关掉 / 打开真实的护栏碰撞带（规格14 §2.3；素材那一路的 world.set_walls_enabled，老 world.gd 没有这个方法时什么都不做）。
+# 立虚拟护墙测贴墙 / 拿墙当刹车 / 弹球护墙时关掉，免得车先撞上危险路段的真实碰撞带
+func _real_walls(on: bool) -> void:
+	if world != null and world.has_method("set_walls_enabled"):
+		world.call("set_walls_enabled", on)
+
 # 往下打射线找地面（打不到返回 p.y）
 func _ground_y(p: Vector3, above: float, below: float) -> float:
 	var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, above, 0), p - Vector3(0, below, 0), 1)
@@ -1851,9 +1857,11 @@ func _autotest() -> void:
 		else:
 			await _drive_track(3.0)
 		_ck(car.kmh > 85.0, "3 秒加速到 %.0f（%s，撞墙 %d 次，失速剩 %.2fs）" % [car.kmh, "直线" if free_map() else "沿赛道打方向", car.wall_impacts - imp0, car.stun_t])
-		# 撞墙：满舵开 6 秒，不出护墙、不翻、不 NaN。规格14 §1.1 起游戏里没有护墙：竞速图这一段测试自己立一道虚拟护墙（car.wall_lat，同以前的护墙），测完拆掉
+		# 撞墙：满舵开 6 秒，不出护墙、不翻、不 NaN。规格14 §1.1 起游戏里没有护墙：竞速图这一段测试自己立一道虚拟护墙（car.wall_lat，同以前的护墙），
+		# 真实的护栏碰撞带（§2.3，只在危险路段）临时关掉，免得车先撞上它（撞真实碰撞带的结算在 --racetest 里单独测），测完拆掉 / 打开
 		if not free_map():
 			car.wall_lat = Track.ROAD_HW
+			_real_walls(false)
 		await hold(6.0, 1, 0, 1, false)
 		world.track.query(car.global_position, -1)
 		# 游乐场满舵乱开会开上倾角椭圆（坡面最陡约 60°），只要求没翻
@@ -1861,6 +1869,7 @@ func _autotest() -> void:
 		if not free_map():
 			await _wall_test()
 		car.wall_lat = 0.0
+		_real_walls(true)
 	# ---- 操控（训练场平地）
 	for asst in 3:
 		for ci in [0, 2, 6]:

@@ -453,8 +453,10 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			if not (car.cx_fence_hits >= f1 and vb3 > 0.0 and va3 < vb3 * 0.85 and absf(lat_a) < fence + 0.6 and fvis and out_ok):
 				return "撞栏没扣速 / 没拦住"
 		"pinball":
-			# 规格14 §1.1 起游戏里没有护墙：测试自己立一道虚拟护墙（car.wall_lat = 路面半宽，和以前的护墙一样），测完拆掉
+			# 规格14 §1.1 起游戏里没有护墙：测试自己立一道虚拟护墙（car.wall_lat = 路面半宽，和以前的护墙一样），测完拆掉；
+			# 真实的护栏碰撞带（§2.3，危险路段才有）这期间关掉
 			car.wall_lat = Track.ROAD_HW
+			m._real_walls(false)
 			await _place_h(m, c, 100.0, 30.0, 5.0, 0.35)
 			var a: Dictionary = await _wall_run(m, 1.2)
 			await _place_h(m, c, 100.0, 30.0, 5.0, 0.35)
@@ -463,6 +465,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var i0 := car.wall_impacts
 			var b: Dictionary = await _wall_run(m, 1.2)
 			car.wall_lat = 0.0
+			m._real_walls(true)
 			_msg("100 km/h 斜 20° 撞护墙：平时 %.0f → %.0f km/h（失速 %.2f 秒）；弹球 %.0f → %.0f km/h（失速 %.2f 秒，反弹 %d 次，算撞墙 %d 次）" % [
 				float(a["vb"]) * 3.6, float(a["va"]) * 3.6, float(a["stun"]), float(b["vb"]) * 3.6, float(b["va"]) * 3.6, float(b["stun"]), car.cx_bounces - b0p, car.wall_impacts - i0])
 			if not (bool(a["hit"]) and bool(b["hit"]) and car.cx_bounces > b0p and car.wall_impacts == i0 and float(b["va"]) > float(b["vb"]) * 0.9 and float(b["stun"]) <= 0.0

@@ -2366,7 +2366,7 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			tr.query(car.global_position, -1)
 			var lat := tr.q_lat
 			var v1 := car.kmh
-			# 进度：有门时最后过的门 = 对方进度按 R_k 算出来的门；规格原文 b_ref 在新位置重新取，进度 = R_k（WARP_KEEP_PROGRESS 时接着对方的进度）
+			# 进度：有门时最后过的门 = 对方进度按 R_k 算出来的门，进度接着对方的进度（规格14 §1.5；WARP_KEEP_PROGRESS 为假时是最初的写法：R_k）
 			var p_want := od
 			if sc.race.on:
 				var g := sc.race.cp.seg_of(od - float(sc.lap - 1) * sc.race.cp.route_m)

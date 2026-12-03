@@ -1927,7 +1927,10 @@ func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> v
 		if wall_hit_cd <= 0.0:
 			wall_hit_cd = 0.12
 			impact.emit(hit, pos, false)
-	# 车头顺着墙拧
+	_wall_turn(st, n, hit)
+
+# 车头顺着墙拧（n = 离墙方向，朝车这边）：虚拟护墙和碰撞体的墙（_contacts）一样
+func _wall_turn(st: PhysicsDirectBodyState3D, n: Vector3, hit: float) -> void:
 	var f := st.transform.basis.x
 	var t := (f - n * f.dot(n))
 	if t.length() > 0.2 and absf(f.dot(n)) > 0.05 and f.dot(n) < 0.0:
@@ -1944,6 +1947,13 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 		if _wall_kind(st, i) == 2:
 			side = true
 			break
+	# 这一步碰撞体墙的 hit（规格14 §1.1 / §2.3：护栏碰撞带、陡坡、障碍都走这套撞墙结算，和虚拟护墙 / 游乐场边界一个口径）：
+	# 引擎报的接触冲量 / 质量之和（Jolt 的接触冲量是估算值，擦着撞上时只有实际法向速度的一小半，撞了也不扣速）
+	# 和撞墙前朝墙的速度（_v_prev 在离墙方向上的分量 = _wall_response 的 hit；同一步几个接触点算同一个车速，取最大不累加）取大的
+	var w_any := false
+	var w_imp := 0.0
+	var w_into := 0.0
+	var w_dir := Vector3.ZERO
 	for i in st.get_contact_count():
 		var o := st.get_contact_collider_object(i)
 		var iv := st.get_contact_impulse(i)
@@ -1954,14 +1964,17 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 				impact.emit(imp, st.get_contact_collider_position(i), true)
 		elif o is StaticBody3D:
 			var n := st.get_contact_local_normal(i)
-			# 墙（v2.12 §1）：见 _wall_kind。法向冲量记进这一步的墙接触
-			if side and _wall_kind(st, i) > 0:
+			var kind := _wall_kind(st, i)
+			var into := 0.0
+			if kind > 0:
+				into = maxf(-_v_prev.dot(_wall_nh(st, i, n)), 0.0)
+			# 墙（v2.12 §1）：见 _wall_kind
+			if side and kind > 0:
 				var hn := absf(iv.dot(n)) / MASS
 				if cx_pinball > 0.0:
 					# 弹球护墙：反弹后的法向速度 = restitution × 撞墙前一帧朝墙的速度（_v_prev；不按这一步的接触冲量算，冲量随帧率变）。
 					# 换掉法向分量（同一步几个接触点重复算也是同一个结果），切向不变；不算撞墙、没有墙摩擦
 					var nh := _wall_nh(st, i, n)
-					var into := -_v_prev.dot(nh)
 					if into > 0.0:
 						var vb := st.linear_velocity
 						st.linear_velocity = vb - nh * vb.dot(nh) + nh * (cx_pinball * into)
@@ -1970,17 +1983,32 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 							cx_bounces += 1
 							cx_bounce_at = st.get_contact_collider_position(i)
 				else:
-					wall_touch_t = 0.12
-					_w_dvn += hn
-					_w_away += _wall_nh(st, i, n) * hn
-			if absf(n.y) < 0.6 and imp > 0.8:
+					w_any = true
+					w_imp += hn
+					w_into = maxf(w_into, into)
+					w_dir += _wall_nh(st, i, n) * maxf(hn, into)
+			# 撞击提示 / 断漂移：算作撞墙的接触按冲量和朝墙速度取大的（同上，Jolt 的冲量偏小）；弹球护墙、车底碰到的棱照旧按冲量
+			var strength := imp
+			if side and kind > 0 and cx_pinball <= 0.0:
+				strength = maxf(imp, into)
+			if absf(n.y) < 0.6 and strength > 0.8:
 				assist_t = 0.4
-				if imp > 4.0:
+				if strength > 4.0:
 					drift_on = false
 					sim_free = false
 				if wall_hit_cd <= 0.0:
 					wall_hit_cd = 0.15
-					impact.emit(imp, st.get_contact_collider_position(i), false)
+					impact.emit(strength, st.get_contact_collider_position(i), false)
+	if w_any:
+		var hit := maxf(w_imp, w_into)
+		var away := Vector3(w_dir.x, 0.0, w_dir.z)
+		away = away.normalized() if away.length() > 0.0001 else Vector3.ZERO
+		wall_touch_t = 0.12
+		_w_dvn += hit
+		_w_away += away * hit
+		# 和虚拟护墙一样车头顺着墙拧（不然车头一直朝墙里，每步的朝墙速度都算墙摩擦，比虚拟护墙罚得重）
+		if away != Vector3.ZERO:
+			_wall_turn(st, away, hit)
 
 # 一个接触是不是撞墙：0 不是；1 墙面但只碰到车底那一层；2 车身侧面碰到的墙。条件（v2.12 §1）：
 # - 和车所在面的法线夹角大（ground_up：着地时是路面法线，离地时就是车身朝上方向，所以空中撞墙也算；
@@ -1995,8 +2023,10 @@ func _wall_kind(st: PhysicsDirectBodyState3D, i: int) -> int:
 	if absf(n.dot(ground_up)) >= 0.6 or absf(n.y) >= 0.6:
 		return 0
 	var nh := _wall_nh(st, i, n)
-	# 接触前的离墙速度 = 现在的 − 这个接触给车的冲量 / 质量。接触冲量总是把车往离墙方向推，取绝对值（不依赖引擎冲量正负号的约定）
-	if st.linear_velocity.dot(nh) - absf(st.get_contact_impulse(i).dot(nh)) / MASS >= 0.0:
+	# 接触前的离墙速度 = 现在的 − 这个接触给车的冲量 / 质量。接触冲量总是把车往离墙方向推，取绝对值（不依赖引擎冲量正负号的约定）。
+	# Jolt 的接触冲量是估算值（擦着撞上时偏小），再看撞墙前一步结束时的车速（_v_prev，引擎解碰撞之前）：两个有一个朝着墙就算往墙里开
+	var pre := minf(st.linear_velocity.dot(nh) - absf(st.get_contact_impulse(i).dot(nh)) / MASS, _v_prev.dot(nh))
+	if pre >= 0.0:
 		return 0
 	var xf := st.transform
 	var h := (st.get_contact_local_position(i) - xf.origin).dot(xf.basis.y.normalized())

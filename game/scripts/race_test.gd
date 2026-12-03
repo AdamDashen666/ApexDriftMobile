@@ -34,6 +34,7 @@ static func run(main: Node) -> void:
 	await _resets()
 	await _warps()
 	await _obstacles()
+	await _phys_wall()
 	m.area_force = false
 	m.external = true
 	print("RACETEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
@@ -168,11 +169,21 @@ static func _unit_progress() -> void:
 	# 复位到最后过的门：b_ref 按门中心重新取，进度回到 R_k
 	rg.put(1, true, cp.gp[1], 0)
 	_ck(absf(rg.progress(1) - cp.R[1]) < 0.5 and rg.next == 2, "复位到门 1：进度 = R_1（%.1f / %.1f），下一个门 2" % [rg.progress(1), cp.R[1]])
-	# swap：按对方的进度算出他最后过的门
+	# swap：按对方的进度算出他最后过的门，进度接着对方的进度（§1.5：p* = 对方的进度，反推 b_ref）
 	rg.take_over(cp.R[3] + 5.0, 1, cp.gp[3] + Vector3(0, 0, -6), 0)
 	var ok1 := rg.started and rg.last == 3 and rg.next == 0
+	var pr1 := rg.progress(1)
 	rg.take_over(-20.0, 1, _g(-20, 0), 0)
-	_ck(ok1 and not rg.started and rg.next == 0, "swap：接过对方的状态（对方进度过了 R_3 → 最后过的门 3；对方还没出发 → 还没出发）")
+	_ck(ok1 and absf(pr1 - (cp.R[3] + 5.0)) < 0.05 and not rg.started and rg.next == 0, "swap：接过对方的状态（对方进度 R_3 + 5 → 最后过的门 3、进度 %.2f / %.2f；对方还没出发 → 还没出发）" % [pr1, cp.R[3] + 5.0])
+	# 挪车后进度接着算（§1.5）：门 1 → 门 2 段里 30% 处、目标进度 30% → 进度正好 = R_1 + 0.3 × seg_1；目标进度 99%（分母 0.01）时分母按 0.05 算 → R_1 + 0.95 × seg_1
+	var q1 := cp.gp[1].lerp(cp.gp[2], 0.3)
+	rg.put(0, true, cp.gp[0], 0)
+	rg._put_prog(cp.R[1] + 0.3 * cp.seg[1], q1, 0)
+	var pr2 := rg.progress(1)
+	rg._put_prog(cp.R[1] + 0.99 * cp.seg[1], q1, 0)          # 车还在 30% 处（离点区 191 m）、目标进度 99%：分母 0.01 < 0.05
+	var pr3 := rg.progress(1)
+	_ck(rg.last == 1 and absf(pr2 - (cp.R[1] + 0.3 * cp.seg[1])) < 0.05 and absf(pr3 - (cp.R[1] + 0.95 * cp.seg[1])) < 0.5,
+		"挪车后进度接着算：段内 30%% → %.1f（要 %.1f）；段内 99%% → %.1f（分母按 0.05，要 %.1f）" % [pr2, cp.R[1] + 0.3 * cp.seg[1], pr3, cp.R[1] + 0.95 * cp.seg[1]])
 
 static func _unit_misc() -> void:
 	var cp := _fake_cp()
@@ -849,7 +860,7 @@ static func _warps() -> void:
 	var s_e := rg.warp_s(-200.0)
 	_ck(absf(tr.ds(cp.gs[0], s_c) - 30.0) < 1.0 and absf(tr.ds(s_d, cp.gs[0]) - 20.0) < 1.0 and absf(tr.ds(s_e, cp.gs[0]) - 30.0) < 1.0,
 		"挪车不跨门 0：门前 50 m 往前 → 门前 %.1f m；门后 20 m 往回 → 门后 %.1f m（不动）；门后 80 m 往回 → 门后 %.1f m" % [tr.ds(cp.gs[0], s_c), tr.ds(s_d, cp.gs[0]), tr.ds(s_e, cp.gs[0])])
-	# 规格原文：挪车后 b_ref 在新位置重新取，进度回到 R_k（WARP_KEEP_PROGRESS 为真时接着新的样条位置）
+	# 挪车后进度接着算（§1.5）：进度 = 新样条位置换算的进度（WARP_KEEP_PROGRESS 为假时是规格最初的写法：回到 R_k）
 	Chaos._race_sync(m, s_a)
 	var s_f := rg.warp_s(100.0)
 	p = tr.point(s_f, 0.0)
@@ -893,6 +904,73 @@ static func _obstacles() -> void:
 		pool.tick(car.global_position)
 		if car.global_position.x > -1712.0:
 			vmin = minf(vmin, car.speed)
-	_ck(n1 == 1 and pool.ok and (car.wall_impacts > imp0 or vmin < v0 * 0.6),
+	_ck(n1 == 1 and pool.ok and car.wall_impacts > imp0 and vmin < v0 * 0.6,
 		"碰撞池：60 m 内只开 1 个（%d），20 m/s 撞上圆柱被挡住（撞击 %d 次，最低 %.1f m/s，最后在 x %.0f）" % [n1, car.wall_impacts - imp0, vmin, car.global_position.x])
 	pool.queue_free()
+
+# ------------------------------------------------------------------ 碰撞体的墙走撞墙结算（规格14 §1.1 / §2.3：护栏碰撞带、陡坡、障碍）
+# 路面板上立一条 1 m 高的竖直碰撞带（同素材那一路的护栏碰撞带：三角面、双面碰撞），100 km/h、车头偏 18° 冲上去；
+# 再拆掉它、在同一位置换成虚拟边界（游乐场 bounds，走 _wall_response）同样冲一次：两次都要算撞击、扣速、失速，扣得差不多（一个口径）
+static func _phys_wall() -> void:
+	m.load_map(GameData.map_index("TrainingPark"))
+	m.goto_menu()
+	var car: Car = m.car
+	_plate("RoadStrip", Vector3(3000.0, 499.0, 0.0), Vector3(10000.0, 2.0, 80.0), true)
+	var band := StaticBody3D.new()
+	band.name = "TestRail"
+	band.collision_layer = 1
+	band.collision_mask = 0
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.15
+	band.physics_material_override = pm
+	var cs := CollisionShape3D.new()
+	var sh := ConcavePolygonShape3D.new()
+	sh.backface_collision = true
+	var a0 := Vector3(-1900.0, 500.0, 6.0)
+	var a1 := Vector3(-1200.0, 500.0, 6.0)
+	var up := Vector3(0.0, 1.0, 0.0)
+	sh.set_faces(PackedVector3Array([a0, a1, a1 + up, a0, a1 + up, a0 + up]))
+	cs.shape = sh
+	band.add_child(cs)
+	(m.world as World).add_child(band)
+	await _frames(2)
+	var v0 := 100.0 / 3.6
+	var yaw := deg_to_rad(18.0)
+	var res: Array = []
+	for run in 2:
+		if run == 1:
+			band.queue_free()
+			await _frames(2)
+			# 同一位置的虚拟边界：车中心夹在 z ≤ 5（车半宽约 1 m，车身侧面正好到 z = 6）
+			car.bounds = Rect2(-3000.0, -40.0, 6000.0, 45.0)
+		car.set_car(0, 0)
+		car.assist = 0
+		car.locked = false
+		car.teleport(Vector3(-1800.0, 500.1, 0.0), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * v0)
+		var imp0 := car.wall_impacts
+		var hit_k := -1
+		var vmin := v0
+		var stun := 0.0
+		for k in 360:
+			car.in_throttle = 0.3
+			car.in_brake = 0.0
+			car.in_steer = 0.0
+			car.in_hand = false
+			await m.get_tree().physics_frame
+			if hit_k < 0 and car.wall_impacts > imp0:
+				hit_k = k
+			if hit_k >= 0:
+				vmin = minf(vmin, car.speed)
+				stun = maxf(stun, car.stun_t)
+				if k - hit_k > 90:
+					break
+		res.append([car.wall_impacts - imp0, vmin, stun])
+	car.bounds = Rect2()
+	car.in_throttle = 0.0
+	var ra: Array = res[0]
+	var rb: Array = res[1]
+	var pv := float(ra[1])
+	var vv := float(rb[1])
+	_ck(int(ra[0]) >= 1 and int(rb[0]) >= 1 and pv < v0 * 0.8 and vv < v0 * 0.8 and float(ra[2]) > 0.0 and absf(pv - vv) < 0.3 * vv,
+		"碰撞体的墙（1 m 高护栏碰撞带）100 km/h、斜 18° 撞上：算撞击 %d 次、最低 %.0f km/h、失速 %.2f 秒；同一位置的虚拟边界：撞击 %d 次、最低 %.0f km/h、失速 %.2f 秒（扣速差不多）"
+		% [int(ra[0]), pv * 3.6, float(ra[2]), int(rb[0]), vv * 3.6, float(rb[2])])
