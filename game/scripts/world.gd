@@ -688,13 +688,16 @@ var cx_fog_k := 0.0
 var cx_light := 1.0          # 黑夜：太阳 / 环境光 / 天空亮度倍率
 var cx_gray := 0.0           # 黑白电影：去色程度
 var cx_ice := 0.0            # 冰面：路面泛蓝白、变亮滑
+var cx_fog_col := Color(0.70, 0.72, 0.75)   # 雾的颜色（大雾灰白；v2.13 暴风雪更白）
 const _ICE_MATS := ["Road", "Pad"]
+const FOG_GRAY := Color(0.70, 0.72, 0.75)
 
-func chaos_view(fog_m: float, fog_k: float, light: float, gray: float) -> void:
+func chaos_view(fog_m: float, fog_k: float, light: float, gray: float, fog_col := FOG_GRAY) -> void:
 	cx_fog_m = fog_m
 	cx_fog_k = clampf(fog_k, 0.0, 1.0)
 	cx_light = light
 	cx_gray = clampf(gray, 0.0, 1.0)
+	cx_fog_col = fog_col
 	_chaos_env()
 	_post()
 
@@ -715,7 +718,7 @@ func _chaos_env() -> void:
 	var fd := float(wx["fog_d"])
 	if cx_fog_k > 0.0 and cx_fog_m > 0.0:
 		# 指数雾 1 − e^(−距离·密度)：能见度那么远处 90% 是雾（和平时的天气雾同一条管线，不多编着色器）
-		fc = fc.lerp(Color(0.70, 0.72, 0.75), cx_fog_k)
+		fc = fc.lerp(cx_fog_col, cx_fog_k)
 		fd = lerpf(fd, log(10.0) / cx_fog_m, cx_fog_k)
 	env.fog_light_color = Color(fc.r * lk, fc.g * lk, fc.b * lk)
 	env.fog_density = fd

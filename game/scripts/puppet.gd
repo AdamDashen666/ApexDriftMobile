@@ -39,12 +39,16 @@ var cx_lights := false          # 黑夜：车灯常亮
 var cx_painted := false         # 彩虹车改过漆色
 var _cx_sc := 1.0               # 随机效果的外观缩放 / 半透明（cx_look 设）
 var _cx_alpha := 0.0
+var _cx_v := Vector3.ONE        # v2.13 随机效果：按轴缩放（纸片车 z = width），cx_shape 设
+var cx_hide_tag := false        # 分身术：名牌藏起来（ui.gd 不画），别人分不出真假
+var cx_dark := false            # 大脚怪：车漆调深了（cx_paint_reset 还原）
+var _piv_y: Array = []          # 四个轮子的原始高度（大脚怪放大轮子时轮心跟着抬）
 # ---- 道具（ItemFx 每帧设，只在变了的时候改节点）：别人中了铁砧（压扁 y）/ 万雷（缩小）、带幽灵道具位（bit5，半透明）
 var it_scale := Vector3.ONE:
 	set(v):
 		if v != it_scale:
 			it_scale = v
-			vis.scale = Vector3.ONE * _cx_sc * it_scale
+			vis.scale = Vector3.ONE * _cx_sc * it_scale * _cx_v
 var it_alpha := 0.0:
 	set(v):
 		if v != it_alpha:
@@ -93,6 +97,9 @@ func set_car(id: String, p: int) -> void:
 		body_mesh = v["body"]
 		pivots = v["pivots"]
 		wheels = v["wheels"]
+		_piv_y.clear()
+		for pv in pivots:
+			_piv_y.append((pv as Node3D).position.y)
 		var bx: BoxShape3D = (box.get_child(0) as CollisionShape3D).shape
 		var L: float = info.get("length", 4.5)
 		var W: float = info.get("width", 2.0)
@@ -183,9 +190,26 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 func cx_look(sc: float, gone: bool, alpha: float) -> void:
 	_cx_sc = sc
 	_cx_alpha = alpha
-	vis.scale = Vector3.ONE * sc * it_scale
+	vis.scale = Vector3.ONE * sc * it_scale * _cx_v
 	vis.visible = not gone
 	_alpha_apply()
+
+# v2.13 随机效果的外观（效果开始 / 结束时各一次）：lift 整个外观抬高（反重力悬浮）、body_lift 只抬车身（大脚怪）、
+# wheel_k 轮子放大（轮心跟着抬，轮底贴地）、flat 轮子横过来（悬浮）、look_v 按轴缩放（纸片车）。碰撞盒、名牌不变
+func cx_shape(lift: float, body_lift: float, wheel_k: float, flat: bool, look_v: Vector3) -> void:
+	_cx_v = look_v
+	vis.position = Vector3(0.0, lift, 0.0)
+	vis.scale = Vector3.ONE * _cx_sc * it_scale * _cx_v
+	if body_mesh != null:
+		body_mesh.position.y = body_lift
+	var rf: float = info.get("rf", 0.32)
+	var rr: float = info.get("rr", 0.34)
+	for i in pivots.size():
+		var pv := pivots[i] as Node3D
+		var y0: float = _piv_y[i] if i < _piv_y.size() else pv.position.y
+		pv.position.y = y0 + (wheel_k - 1.0) * (rf if i < 2 else rr)
+		pv.scale = Vector3.ONE * wheel_k
+		pv.rotation.x = PI * 0.5 if flat else 0.0
 
 # 半透明：随机效果的和道具幽灵的取大的
 func _alpha_apply() -> void:
@@ -203,6 +227,7 @@ func cx_paint(c: Color) -> void:
 
 func cx_paint_reset() -> void:
 	cx_painted = false
+	cx_dark = false
 	if GameData.PAINTS.is_empty():
 		return
 	var pt: Array = GameData.PAINTS[clampi(paint, 0, GameData.PAINTS.size() - 1)]

@@ -1,6 +1,9 @@
 class_name Chaos
 extends Node
-# 联机“随机效果模式”的 50 个效果本身（规则、数值见 tools/net/CHAOS_EFFECTS.md 和 ChaosTable，表是唯一来源）。
+# 联机“随机效果模式”的 80 个效果本身（规则、数值见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2 和 ChaosTable，表是唯一来源）。
+# v2.13 的 51–80：摆在世界里的东西、它们的判定、画在别人车上的部分在子节点 ChaosWorld（chaos_world.gd）；镜头 / 画面类
+# （横版过关、倒视镜头、望远镜、晕船、墨汁、信号干扰、暴风雪）和外观类（悬浮、大脚怪、纸片车、分身的名牌）在这里。
+# 内部效果 bomb_pass / bomb_boom（房主发的烫手山芋后续）不走轮盘、不改当前效果的倒计时和横幅，直接交给 ChaosWorld.internal。
 # 什么时候、哪个效果、作用到谁都由房主定：net 收到 EFFECT 包（房主本机也一样）调 announce。这里只负责把效果加上去：
 #   作用到自己的 → 自己的车（car.gd 的 cx_* 倍率 / 开关和排队的速度变化）、镜头、画面（world.gd 的环境叠加、两个全屏 ColorRect）；
 #   外观类 → 作用到的那些车（自己的车、别人的傀儡 puppet.gd 的 vis）。
@@ -18,8 +21,42 @@ const NOTE_MS := 2500
 const NONE := -99
 const WARM_FRAMES := 4
 const SWAP_LINE_M := 40.0         # 乾坤大挪移：任何一方离起终点线不到这么远就取消（两边各自判，线附近靠这段缓冲判得一致）
-# 加速类：结束时比极速快就收回来（房主的反作弊在效果结束后只再放宽 3 秒）
-const SPEEDY := ["rocket", "turbo_all", "last_boost", "random_speed", "drift_king", "magnet"]
+# 加速类：结束时比极速快就收回来（房主的反作弊在效果结束后只再放宽 3 秒）。v2.13：表里放宽“速度×k”的新效果都算
+const SPEEDY := ["rocket", "turbo_all", "last_boost", "random_speed", "drift_king", "magnet",
+	"boost_pads", "tornado", "black_hole", "tether", "monster", "sideways", "hover", "inferno"]
+# v2.13 新加的 30 个（51–80）
+const NEW_IDS := ["boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails",
+	"police", "ufo", "bomb", "tether", "monster", "item_rain", "cannon", "parachute", "sideways", "hover", "decoys", "inferno",
+	"sidecam", "rearview", "telephoto", "seasick", "ink", "glitch", "blizzard", "paper"]
+
+# 信号干扰：读屏幕，横条错位、RGB 分离、雪花噪点（amt = 干扰那一下），平时轻微扫描线和色差（base）。只在“信号干扰”开着时画
+const GLITCH_SHADER := """
+shader_type canvas_item;
+render_mode unshaded, blend_disabled;
+uniform sampler2D scr : hint_screen_texture, filter_linear, repeat_disable;
+uniform float base = 0.0;
+uniform float amt = 0.0;
+uniform float seed = 0.0;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void fragment() {
+	vec2 uv = SCREEN_UV;
+	float t = floor(TIME * 30.0);
+	float band = floor(uv.y * 24.0);
+	float hb = hash(vec2(band, t + seed));
+	float shift = (hb - 0.5) * 0.14 * amt * step(0.5, hash(vec2(band * 1.3, t * 0.7 + seed)));
+	uv.x = fract(uv.x + shift);
+	float ca = 0.0025 * base + 0.014 * amt;
+	vec3 c;
+	c.r = textureLod(scr, uv + vec2(ca, 0.0), 0.0).r;
+	c.g = textureLod(scr, uv, 0.0).g;
+	c.b = textureLod(scr, uv - vec2(ca, 0.0), 0.0).b;
+	float scan = 1.0 - (0.07 * base + 0.12 * amt) * (0.5 + 0.5 * sin(SCREEN_UV.y / SCREEN_PIXEL_SIZE.y * 1.6));
+	c *= scan;
+	float sn = hash(floor(SCREEN_UV / SCREEN_PIXEL_SIZE * 0.5) + vec2(t * 13.0, t * 7.0));
+	c = mix(c, vec3(sn), 0.4 * amt * step(0.55, hash(vec2(band, t * 1.7))));
+	COLOR = vec4(c, 1.0);
+}
+"""
 
 # 左右镜像：读屏幕（只在“镜像世界”开着时画，HUD 在上面一层不受影响）
 const MIRROR_SHADER := """
@@ -34,17 +71,22 @@ void fragment() {
 }
 """
 
-# 盖在画面上（不读屏幕）：管中窥豹的圆、黑白电影的颗粒 + 暗角、雷击白闪
+# 盖在画面上（不读屏幕）：管中窥豹的圆、黑白电影的颗粒 + 暗角、雷击白闪；
+# v2.13：望远镜的重暗角（vig）、晕船的绿色（tint）、暴风雪的屏幕四周结霜（frost）
 const OVERLAY_SHADER := """
 shader_type canvas_item;
 render_mode unshaded;
 uniform float tunnel = 0.0;
 uniform float grain = 0.0;
 uniform float flash = 0.0;
+uniform float vig = 0.0;
+uniform vec4 tint = vec4(0.0);
+uniform float frost = 0.0;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void fragment() {
 	vec2 res = 1.0 / SCREEN_PIXEL_SIZE;
 	vec2 px = SCREEN_UV * res;
+	vec2 q = (SCREEN_UV - 0.5) * vec2(res.x / res.y, 1.0);
 	vec4 o = vec4(0.0);
 	if (tunnel > 0.0) {
 		float d = length(px - res * 0.5);
@@ -54,9 +96,22 @@ void fragment() {
 	if (grain > 0.0) {
 		float f = floor(TIME * 24.0);
 		float n = hash(floor(px * 0.5) + vec2(f * 7.0, f * 3.0));
-		vec2 q = (SCREEN_UV - 0.5) * vec2(res.x / res.y, 1.0);
-		float vig = smoothstep(0.45, 1.05, length(q) * 1.25);
-		o = vec4(vec3(n) * (1.0 - vig), clamp(grain * (0.6 + n) + vig * 0.55, 0.0, 1.0));
+		float vg = smoothstep(0.45, 1.05, length(q) * 1.25);
+		o = vec4(vec3(n) * (1.0 - vg), clamp(grain * (0.6 + n) + vg * 0.55, 0.0, 1.0));
+	}
+	if (vig > 0.0) {
+		float va = clamp(smoothstep(0.25, 0.95, length(q)) * vig, 0.0, 1.0);
+		o = vec4(o.rgb * o.a / max(o.a + va - o.a * va, 0.001), o.a + va - o.a * va);
+	}
+	if (tint.a > 0.0) {
+		float ta = tint.a * (0.8 + 0.2 * sin(TIME * 1.7));
+		o = vec4(mix(o.rgb, tint.rgb, ta / max(o.a + ta - o.a * ta, 0.001)), o.a + ta - o.a * ta);
+	}
+	if (frost > 0.0) {
+		float e = smoothstep(0.32, 0.9, length(q) + 0.08 * hash(floor(px * 0.25)));
+		float n2 = hash(floor(px / 3.0));
+		float fa = clamp(e * frost * (0.55 + 0.45 * n2), 0.0, 0.92);
+		o = vec4(mix(o.rgb, vec3(0.86, 0.93, 1.0), fa / max(o.a + fa - o.a * fa, 0.001)), o.a + fa - o.a * fa);
 	}
 	if (flash > 0.0) {
 		o = vec4(vec3(1.0), max(o.a, flash));
@@ -157,12 +212,29 @@ var _flames: Node3D
 var _flame_nodes: Array[Node3D] = []
 var _ring: MeshInstance3D
 var _rmat: ShaderMaterial
+# ---- v2.13（51–80）
+var _cw: ChaosWorld                # 摆在世界里的东西和它们的判定（chaos_world.gd）
+var _glitch: ColorRect
+var _gmat: ShaderMaterial
+var _g_next := 0.0                 # 信号干扰：下一次干扰的时刻 / 这一次干扰到什么时候（Net.now()）
+var _g_until := 0.0
+var _o_vig := 0.0
+var _o_tint := 0.0
+var _o_frost := 0.0
+var _side_r := Vector3.ZERO        # 横版过关：镜头在车的哪一边（按赛道切线算、平滑）
+var _flame_until := 0              # 车尾喷火到这个时刻（加速带 0.6 秒、人间大炮的飞行；毫秒时钟）
+var _flame_slot := NONE
+var _fovk := 0.0                   # 视野猛推一下（加速带、黑洞附近；水平度数，自己衰减）
+var _fovk_want := 0.0
+static var _names: Array = []      # 轮盘里滚动的名字（不含内部效果）
+static var _name_ids: Array = []
 # ---- 测试
 var test_pups := {}               # 槽 -> Puppet：非空时代替 main.puppets
 var test_recs := {}               # 槽 -> {pos, vel, fwd, dist}：代替 net 里别人最近一条车辆记录
 var _hud := {"rolling": false, "roll_name": "", "roll_left": 0.0, "roll_stop": false, "pick": "",
 	"banner": "", "banner_left": 0.0, "id": "", "name": "", "left": 0.0, "dur": 0.0, "mine": false, "all": false,
-	"line": "", "self": false, "jump": false, "jump_ready": false, "mirror": false, "note": "", "note_left": 0.0}
+	"line": "", "self": false, "jump": false, "jump_ready": false, "mirror": false, "note": "", "note_left": 0.0,
+	"hint": "", "label": "", "label_pos": Vector3.ZERO}
 var _hud_sec := -1
 var _hud_id := "~"
 
@@ -185,7 +257,13 @@ func setup(m: Node) -> void:
 # 先转轮盘（到 at；没有 at 就按 delay 毫秒）再生效。同一局同一个 n 只认一次
 func announce(e: Dictionary) -> void:
 	var id := String(e.get("id", ""))
-	if ChaosTable.find(id).is_empty():
+	var d := ChaosTable.find(id)
+	if d.is_empty():
+		return
+	# 内部效果（bomb_pass / bomb_boom）：房主发的 delay 0，收到马上处理；不改当前效果的倒计时、横幅，不算“最近一个 n”
+	if bool(d.get("internal", false)):
+		if _cw != null:
+			_cw.internal(e)
 		return
 	var n := int(e.get("n", -1))
 	var race := int(e.get("race", 0))
@@ -206,10 +284,14 @@ func announce(e: Dictionary) -> void:
 	pend_end = pend_start + delay
 	pend_idx = _index_of(id)
 
-# 跳过轮盘直接生效（测试）；缺的字段：to = [自己]、dur = 表里的、seed = 1
+# 跳过轮盘直接生效（测试）；缺的字段：to = [自己]、dur = 表里的、seed = 1。内部效果直接交给 ChaosWorld
 func apply_now(e: Dictionary) -> void:
 	var d := ChaosTable.find(String(e.get("id", "")))
 	if d.is_empty():
+		return
+	if bool(d.get("internal", false)):
+		if _cw != null:
+			_cw.internal(e)
 		return
 	var x := e.duplicate()
 	if not x.has("to"):
@@ -240,6 +322,12 @@ func clear_all() -> void:
 	_ring_t = 0.0
 	if _ring != null:
 		_ring.visible = false
+	if _cw != null:
+		_cw.clear()
+	_flame_until = 0
+	_flame_slot = NONE
+	_fovk = 0.0
+	_fovk_want = 0.0
 	if car != null:
 		car.chaos_clear(true)
 	_over_apply()
@@ -259,6 +347,8 @@ func tick(dt: float) -> void:
 		pend = {}
 		pend_end = 0
 		_activate(e)
+	if _cw != null:
+		_cw.tick(dt)
 	if cur_id == "":
 		return
 	if now >= cur_end:
@@ -294,11 +384,12 @@ func hud_state() -> Dictionary:
 		var u := clampf(float(now - pend_start) / (tot * 0.85), 0.0, 1.0)
 		var steps := 26
 		var k := int((1.0 - pow(1.0 - u, 3.0)) * float(steps))
-		var i := posmod(pend_idx + (k - steps) * 7, ChaosTable.EFFECTS.size())
-		_hud["roll_name"] = ChaosTable.EFFECTS[i]["name"]
+		_names_build()
+		var i := posmod(pend_idx + (k - steps) * 7, _names.size())
+		_hud["roll_name"] = _names[i]
 		_hud["roll_left"] = float(pend_end - now) * 0.001
 		_hud["roll_stop"] = u >= 1.0
-		_hud["pick"] = ChaosTable.EFFECTS[pend_idx]["name"]
+		_hud["pick"] = _names[clampi(pend_idx, 0, _names.size() - 1)]
 	else:
 		_hud["roll_left"] = 0.0
 		_hud["roll_stop"] = false
@@ -331,6 +422,20 @@ func hud_state() -> Dictionary:
 	_hud["jump"] = jp
 	_hud["jump_ready"] = jp and _jump_cd <= 0.0 and car != null and car.grounded >= 2
 	_hud["mirror"] = _view_id == "mirror"
+	# v2.13：炸弹在自己车上的提示、持有者头上的倒计时数字（HUD 按世界坐标投到屏幕上，所有人都看得到）
+	var hint := ""
+	var label := ""
+	if _cw != null:
+		if _cw.bomb_holder() >= 0 and _cw.bomb_holder() == _slot():
+			hint = "炸弹在你车上！碰到别人就传出去"
+		var lb: Array = _cw.bomb_label()
+		if lb.size() == 2:
+			label = String(lb[1])
+			_hud["label_pos"] = lb[0]
+		if cur_id == "police" and mine:
+			hint = "警车在追你！"
+	_hud["hint"] = hint
+	_hud["label"] = label
 	return _hud
 
 # ------------------------------------------------------------------ 生效 / 结束
@@ -383,6 +488,8 @@ func _end_effect(immediate: bool) -> void:
 		car.chaos_clear(false)
 		if was_mine and SPEEDY.has(id):
 			car.cx_bleed = true
+	if _cw != null:
+		_cw.end()
 	if _view_id != "":
 		if immediate:
 			_view_reset()
@@ -526,6 +633,78 @@ func _start(id: String, e: Dictionary) -> void:
 			_per_t = float(p["every"])
 			if m:
 				_view_start(id)
+		# ---- v2.13（51–80）：摆在世界里的、判定都在 ChaosWorld
+		"boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails",
+		"ufo", "bomb", "tether", "item_rain", "cannon", "parachute", "sideways", "inferno":
+			_cw.begin(id, e)
+		"police", "hover", "monster", "paper", "decoys":
+			_cw.begin(id, e)
+			_look_begin(id)
+		"sidecam", "rearview", "telephoto", "seasick", "ink", "glitch":
+			if m:
+				_view_start(id)
+		"blizzard":
+			_cw.begin(id, e)
+			if m:
+				_view_start(id)
+
+# ------------------------------------------------------------------ v2.13 给 ChaosWorld 用的
+# 车尾喷火 sec 秒（加速带 0.6 秒、人间大炮的飞行）：和火箭引擎同一套尾焰，跟着那个槽的车
+func flame_burst(slot: int, sec: float) -> void:
+	if slot < 0 or _flames == null:
+		return
+	_fx_target(slot)
+	_flame_slot = slot
+	_flame_until = Time.get_ticks_msec() + int(sec * 1000.0)
+
+# 视野猛推一下（水平度数，自己衰减）
+func fov_kick(deg: float) -> void:
+	_fovk = maxf(_fovk, deg)
+
+# 全屏白闪（黑洞吞噬）
+func flash(a: float) -> void:
+	_flash = maxf(_flash, a)
+	_over_apply()
+
+# 换一条横幅（被警车逮住、道具雨……），不改效果本身
+func banner_now(t: String) -> void:
+	banner = t
+	banner_end = Time.get_ticks_msec() + BANNER_MS
+
+# 沿赛道往回 back 米、保持横向偏移（收在护墙内），速度留 keep（黑洞吞噬）；游乐场沿车头往回挪
+func tp_back_keep_lat(back: float, keep: float) -> void:
+	var w: World = main.get("world")
+	var spd := car.speed * keep
+	if bool(main.free_map()) or w == null or w.track == null or w.track.length <= 0.0:
+		_tp_free(-back, spd)
+		return
+	w.track.query(car.global_position, car.hint)
+	var lat := w.track.q_lat
+	_place_track(_lap_d() - back, spd, lat)
+
+# 横版过关：镜头在车的右边（按赛道切线算的右方向；游乐场按行进方向）
+func _side_target() -> Vector3:
+	var w: World = main.get("world")
+	if not bool(main.free_map()) and w != null and w.track != null and w.track.length > 0.0:
+		w.track.query(car.global_position, car.hint)
+		return Vector3(-w.track.q_dir.y, 0.0, w.track.q_dir.x).normalized()
+	var v := car.visual_vel()
+	var f := Vector3(v.x, 0.0, v.z)
+	if f.length() < 3.0:
+		f = car.global_transform.basis.x
+		f.y = 0.0
+	f = f.normalized() if f.length() > 0.01 else Vector3.RIGHT
+	return Vector3(-f.z, 0.0, f.x)
+
+# 水平视野（度）换成这台镜头的 fov（Godot 默认按竖直）
+func _hv(h_deg: float) -> float:
+	if cam.keep_aspect == Camera3D.KEEP_WIDTH:
+		return h_deg
+	return v_fov(h_deg, view_aspect(cam))
+
+func _ifx() -> ItemFx:
+	var it: Variant = main.get("items") if main != null else null
+	return (it as Items).fx if it is Items else null
 
 # 周期效果（只在作用到自己时，物理帧）
 func _periodic(dt: float) -> void:
@@ -602,17 +781,19 @@ func _lap_d() -> float:
 	return s
 
 # 放到这一圈 goal 米处（可以为负 = 起点线后面；≥ 赛道长 = 往前跨过起点线，下一帧照常记一圈）
-func _place_track(goal: float, spd: float) -> void:
+func _place_track(goal: float, spd: float, lat := 0.0) -> void:
 	var tr: Track = (main.get("world") as World).track
 	var L := tr.length
 	goal = clampf(goal, -L * 0.24, L * 1.2)
 	var s := fposmod(goal, L)
-	var p := tr.point(s, 0.0)
+	var lim := maxf(0.0, car.wall_lat - 1.5) if car.wall_lat > 0.0 else 7.0
+	var la := clampf(lat, -lim, lim)
+	var p := tr.point(s, la)
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
 	p.y = _ground_y(p, 4.0, 12.0)
 	# 速度沿赛道带坡度：只给水平速度，高速瞬移到下坡路段时车会先飞出去一段
-	car.teleport(p + Vector3(0, 0.1, 0), yaw, dir3(tr, s) * spd)
+	car.teleport(p + Vector3(0, 0.1, 0), yaw, dir3(tr, s, la) * spd)
 	var sc: Score = main.get("score")
 	if sc != null:
 		sc.bank()
@@ -748,6 +929,33 @@ func _view_start(id: String) -> void:
 	_vk_set = -1.0
 	_vt = _rng.randf() * 10.0
 	match id:
+		"sidecam":
+			_vf1 = float(cur_p.get("dist", 22.0))
+			_vf2 = float(cur_p.get("height", 2.5))
+			_vf3 = float(cur_p.get("fov", 35.0))
+			_side_r = _side_target()
+		"rearview":
+			_vf1 = float(cur_p.get("ahead", 9.0))
+			_vf2 = float(cur_p.get("height", 3.0))
+			_td_yaw = car.heading()
+		"telephoto":
+			_vf1 = float(cur_p.get("fov", 24.0))
+			_vf2 = float(cur_p.get("dist", 30.0))
+		"seasick":
+			_vt = 0.0
+		"ink":
+			# 墨汁：和道具墨汁弹同一个画面（ItemFx.ink_splat），墨块数 / 位置用自己的随机数
+			var fxi := _ifx()
+			if fxi != null:
+				var lo := int(cur_p.get("blobs_min", 6))
+				var hi := int(cur_p.get("blobs_max", 9))
+				fxi.ink_splat(lo + _rng.randi() % maxi(1, hi - lo + 1), float(cur_p.get("cover", 0.45)), cur_dur, float(cur_p.get("fade_s", 4.0)), int(cur_e.get("seed", 1)) + _slot())
+		"glitch":
+			var now := Net.now()
+			_g_next = now + _rng.randf_range(float(cur_p.get("every_min", 0.7)), float(cur_p.get("every_max", 1.6)))
+			_g_until = 0.0
+		"blizzard":
+			_vf1 = float(cur_p.get("fog_m", 70.0))
 		"fog":
 			_vf1 = float(cur_p["fog_m"])
 		"night":
@@ -798,8 +1006,28 @@ func _view_frame(dt: float) -> void:
 			if changed:
 				_o_tunnel = lerpf(1.3, _vf1, k)
 				_over_apply()
-		"mirror":
+		"mirror", "ink":
 			pass
+		"telephoto":
+			if changed:
+				_o_vig = 0.7 * k
+				_over_apply()
+			_cam_frame(k, dt)
+		"seasick":
+			if changed:
+				_o_tint = 0.14 * k
+				_over_apply()
+			_cam_frame(k, dt)
+		"glitch":
+			_glitch_frame(k)
+		"blizzard":
+			if changed:
+				_world_view(_vf1, k, 1.0, 0.0, Color(0.93, 0.95, 0.98))
+				var wb: World = main.get("world")
+				if wb != null:
+					wb.chaos_ice(0.55 * k)
+				_o_frost = k
+				_over_apply()
 		_:
 			_cam_frame(k, dt)
 	_vk_set = _vk
@@ -839,7 +1067,55 @@ func _cam_frame(k: float, dt: float) -> void:
 			var ph := TAU * _vt / maxf(_vf1, 0.1)
 			xf.origin += xf.basis.x * (0.35 * sin(ph) * k)
 			xf.basis = xf.basis * Basis(Vector3.BACK, 0.08 * sin(ph + 0.6) * k)
+		"sidecam":
+			# 横版过关：镜头在车右侧（按赛道切线算，不跟着车头甩）水平 dist 米、高 height 米，看着车；水平视野 fov 度
+			var cs := car.visual_xf()
+			var wr := _side_target()
+			_side_r = (_side_r.lerp(wr, 1.0 - exp(-3.0 * dt))).normalized() if _side_r.length() > 0.5 else wr
+			var sp := cs.origin + _side_r * _vf1 + Vector3.UP * _vf2
+			var aim := cs.origin + Vector3(0, 0.7, 0) - sp
+			xf = xf.interpolate_with(Transform3D(Basis.looking_at(aim, Vector3.UP), sp), k)
+			_fov_in = cam.fov
+			_fov_mod = true
+			cam.fov = lerpf(_fov_in, _hv(_vf3), k)
+		"rearview":
+			# 倒视镜头：车头前方 ahead 米、高 height 米，朝后看车，看到的是身后的路
+			var c2 := car.visual_xf()
+			var hf2 := c2.basis.x
+			_td_yaw = lerp_angle(_td_yaw, atan2(hf2.z, hf2.x), 1.0 - exp(-6.0 * dt))
+			var fw2 := Vector3(cos(_td_yaw), 0.0, sin(_td_yaw))
+			var rp := c2.origin + fw2 * _vf1 + Vector3.UP * _vf2
+			var look2 := c2.origin + Vector3(0, 0.6, 0) - fw2 * 8.0
+			xf = xf.interpolate_with(Transform3D(Basis.looking_at(look2 - rp, Vector3.UP), rp), k)
+		"telephoto":
+			# 望远镜：水平视野压到 fov 度，追车镜头沿原来的方向拉远到 dist 米、看着车
+			var c3 := car.visual_xf().origin + Vector3(0, 0.9, 0)
+			var away := xf.origin - c3
+			var dl := away.length()
+			if dl > 0.1:
+				var tp := c3 + away / dl * _vf2
+				xf = xf.interpolate_with(Transform3D(Basis.looking_at(c3 - tp, Vector3.UP), tp), k)
+			_fov_in = cam.fov
+			_fov_mod = true
+			cam.fov = lerpf(_fov_in, _hv(_vf1), k)
+		"seasick":
+			# 晕船：横滚 ±roll_deg（周期 roll_period）、俯仰 ±pitch_deg（周期 pitch_period）
+			var rr := deg_to_rad(float(cur_p.get("roll_deg", 32.0))) * sin(TAU * _vt / maxf(float(cur_p.get("roll_period", 3.5)), 0.1)) * k
+			var pp := deg_to_rad(float(cur_p.get("pitch_deg", 6.0))) * sin(TAU * _vt / maxf(float(cur_p.get("pitch_period", 2.3)), 0.1)) * k
+			xf.basis = xf.basis * Basis(Vector3.BACK, rr) * Basis(Vector3.RIGHT, pp)
 	cam.global_transform = xf
+
+# 信号干扰：每隔 every_min–every_max 秒（自己的随机数）一次 burst_s 秒的干扰，平时轻微扫描线和色差
+func _glitch_frame(k: float) -> void:
+	var now := Net.now()
+	if now >= _g_next and _view_on:
+		_g_until = now + float(cur_p.get("burst_s", 0.35))
+		_g_next = now + _rng.randf_range(float(cur_p.get("every_min", 0.7)), float(cur_p.get("every_max", 1.6)))
+		_gmat.set_shader_parameter(&"seed", _rng.randf() * 97.0)
+		stat["glitch"] = int(stat.get("glitch", 0)) + 1
+	_gmat.set_shader_parameter(&"base", k)
+	_gmat.set_shader_parameter(&"amt", k if now < _g_until else 0.0)
+	_glitch.visible = k > 0.001
 
 # 每帧所有节点的 _process 之前（SceneTree.process_frame）：上一帧改过 cam.fov 就先还回 Cam 自己算的值。
 # 追车 / 引擎盖镜头每帧从自己的状态重算 fov，导演镜头却是在当前 fov 上插值——不还原的话“在当前基础上加”会一帧帧叠上去
@@ -874,6 +1150,7 @@ static func view_aspect(c3: Camera3D) -> float:
 # 画面效果全部复位（不分是哪个效果：雾 / 黑夜 / 黑白回到天气原值、路面冰去掉、盖层 / 镜像关掉；镜头 fov 由 _pre_cam 下一帧还原）。
 # 新效果生效时、clear_all、淡出结束都走这里；淡出中途被新效果顶掉也不会留下上一个的环境参数
 func _view_reset() -> void:
+	var was := _view_id
 	_view_id = ""
 	_view_on = false
 	_vk = 0.0
@@ -884,24 +1161,37 @@ func _view_reset() -> void:
 		w.chaos_ice(0.0)
 	_o_tunnel = 0.0
 	_o_grain = 0.0
+	_o_vig = 0.0
+	_o_tint = 0.0
+	_o_frost = 0.0
 	_over_apply()
 	if _mirror != null:
 		_mirror.visible = false
+	if _glitch != null:
+		_glitch.visible = false
+		_gmat.set_shader_parameter(&"amt", 0.0)
+	if was == "ink":
+		var fxi := _ifx()
+		if fxi != null:
+			fxi.ink_clear()
 
-func _world_view(fog_m: float, fog_k: float, light: float, gray: float) -> void:
+func _world_view(fog_m: float, fog_k: float, light: float, gray: float, fog_col := World.FOG_GRAY) -> void:
 	var w: World = main.get("world")
 	if w != null:
-		w.chaos_view(fog_m, fog_k, light, gray)
+		w.chaos_view(fog_m, fog_k, light, gray, fog_col)
 
 func _over_apply() -> void:
 	if _over == null:
 		return
-	var on := _o_tunnel > 0.0 or _o_grain > 0.0 or _flash > 0.0
+	var on := _o_tunnel > 0.0 or _o_grain > 0.0 or _flash > 0.0 or _o_vig > 0.0 or _o_tint > 0.0 or _o_frost > 0.0
 	_over.visible = on
 	if on:
 		_omat.set_shader_parameter(&"tunnel", _o_tunnel)
 		_omat.set_shader_parameter(&"grain", _o_grain)
 		_omat.set_shader_parameter(&"flash", _flash)
+		_omat.set_shader_parameter(&"vig", _o_vig)
+		_omat.set_shader_parameter(&"tint", Color(0.35, 0.85, 0.3, _o_tint))
+		_omat.set_shader_parameter(&"frost", _o_frost)
 
 # ------------------------------------------------------------------ 外观（所有人都看得到）
 func _look_begin(id: String) -> void:
@@ -922,8 +1212,28 @@ func _look_begin(id: String) -> void:
 		"night":
 			if m:
 				_headlights(true)
+		# v2.13：反重力悬浮（整个外观抬高、轮子横过来）、大脚怪（车身抬高、轮子放大、车漆调深）、纸片车（横向压扁）。碰撞都不变
+		"hover":
+			if m:
+				car.cx_lift = float(cur_p.get("lift", 1.4))
+				car.cx_wheel_flat = true
+		"monster":
+			if m:
+				car.cx_body_lift = float(cur_p.get("lift", 1.3))
+				car.cx_wheel_k = float(cur_p.get("wheel", 2.4))
+				car.cx_paint(dark_paint(car.paint_i))
+		"paper":
+			if m:
+				car.cx_look_v = Vector3(1.0, 1.0, float(cur_p.get("width", 0.04)))
 	_look_gen += 1
 	_sync_puppets()
+
+# 大脚怪的车漆：原来的漆色调深
+static func dark_paint(paint: int) -> Color:
+	if GameData.PAINTS.is_empty():
+		return Color(0.05, 0.05, 0.05)
+	var c: Color = GameData.PAINTS[clampi(paint, 0, GameData.PAINTS.size() - 1)][1]
+	return Color(c.r * 0.28, c.g * 0.28, c.b * 0.28).linear_to_srgb()
 
 func _look_end() -> void:
 	if _look_id == "":
@@ -937,9 +1247,14 @@ func _look_end() -> void:
 		_flames.visible = false
 	if car != null:
 		car.look_scale = 1.0
+		car.cx_lift = 0.0
+		car.cx_body_lift = 0.0
+		car.cx_wheel_k = 1.0
+		car.cx_wheel_flat = false
+		car.cx_look_v = Vector3.ONE
 		if _self_alpha != 0.0:
 			_self_alpha_set(0.0)
-		if id == "rainbow":
+		if id == "rainbow" or id == "monster" or id == "police":
 			car.cx_paint_reset()
 		if id == "night":
 			_headlights(false)
@@ -989,6 +1304,31 @@ func _puppet_look(s: int, pz: Puppet) -> void:
 	pz.cx_look(sc, gone, alpha)
 	pz.cx_ghost = ghost
 	pz.cx_lights = lights
+	# v2.13 的外观：悬浮 / 大脚怪 / 纸片车（cx_shape），分身术藏名牌，大脚怪调深车漆
+	var lift := 0.0
+	var body_lift := 0.0
+	var wk := 1.0
+	var flat := false
+	var lv := Vector3.ONE
+	match _look_id:
+		"hover":
+			if hit:
+				lift = float(cur_p.get("lift", 1.4))
+				flat = true
+		"monster":
+			if hit:
+				body_lift = float(cur_p.get("lift", 1.3))
+				wk = float(cur_p.get("wheel", 2.4))
+		"paper":
+			if hit:
+				lv = Vector3(1.0, 1.0, float(cur_p.get("width", 0.04)))
+	pz.cx_shape(lift, body_lift, wk, flat, lv)
+	pz.cx_hide_tag = _look_id == "decoys" and hit and bool(cur_p.get("hide_names", true))
+	if _look_id == "monster" and hit:
+		pz.cx_paint(dark_paint(pz.paint))
+		pz.cx_dark = true
+		pz.cx_gen = _look_gen
+		return
 	if _look_id != "rainbow" and pz.cx_painted:
 		pz.cx_paint_reset()
 	pz.cx_gen = _look_gen
@@ -1008,7 +1348,7 @@ func _fx_target(s: int) -> void:
 	_ice_size = Vector3(L + 0.55, H + 0.55, W + 0.55)
 	_fl_t = 0.0
 
-func _ring_at(p: Vector3, r: float) -> void:
+func _ring_at(p: Vector3, r: float, col := Color(0.25, 1.0, 0.85)) -> void:
 	if _ring == null:
 		return
 	_ring_r = r
@@ -1016,6 +1356,7 @@ func _ring_at(p: Vector3, r: float) -> void:
 	_ring.global_position = p + Vector3(0, 0.6, 0)
 	_ring.scale = Vector3(2.0, 6.0, 2.0)
 	_rmat.set_shader_parameter(&"a", 1.0)
+	_rmat.set_shader_parameter(&"col", col)
 	_ring.visible = true
 
 # ------------------------------------------------------------------ 每帧（画面）
@@ -1032,6 +1373,24 @@ func _process(dt: float) -> void:
 		_warm_step()
 	_view_frame(dt)
 	_sync_puppets()
+	if _cw != null:
+		_cw.frame(dt)
+	# 视野猛推一下（加速带 / 黑洞附近）：在这一帧镜头的 fov 上加（下一帧 Cam 算之前 _pre_cam 还原）
+	if _fovk > 0.05 and cam != null:
+		if not _fov_mod:
+			_fov_in = cam.fov
+			_fov_mod = true
+		var asp := view_aspect(cam)
+		cam.fov = cam.fov + _fovk if cam.keep_aspect == Camera3D.KEEP_WIDTH else v_fov(h_fov(cam.fov, asp) + _fovk, asp)
+		_fovk *= exp(-4.0 * dt)
+	elif _fovk > 0.0:
+		_fovk = 0.0
+	if _flame_until > 0 and Time.get_ticks_msec() >= _flame_until:
+		_flame_until = 0
+		_flame_slot = NONE
+		if _look_id != "rocket" and _look_id != "freeze":
+			_fx_slot = NONE
+			_flames.visible = false
 	if _look_id == "rainbow":
 		_rainbow(dt)
 	if _fx_slot != NONE:
@@ -1077,7 +1436,7 @@ func _follow_fx(dt: float) -> void:
 			xf = pz.global_transform
 			ok = pz.visible
 	var ice_on := ok and _look_id == "freeze"
-	var fl_on := ok and _look_id == "rocket"
+	var fl_on := ok and (_look_id == "rocket" or (_flame_until > 0 and _flame_slot == _fx_slot))
 	_ice.visible = ice_on
 	_flames.visible = fl_on
 	if ice_on:
@@ -1104,6 +1463,15 @@ func _build() -> void:
 	_mirror.material = _mmat
 	_mirror.visible = false
 	_layer.add_child(_mirror)
+	# 信号干扰（读屏幕；只在“信号干扰”开着时画）
+	_glitch = ColorRect.new()
+	_glitch.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_glitch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gmat = ShaderMaterial.new()
+	_gmat.shader = Mats._shader("chaos_glitch", GLITCH_SHADER)
+	_glitch.material = _gmat
+	_glitch.visible = false
+	_layer.add_child(_glitch)
 	_over = ColorRect.new()
 	_over.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_over.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1156,6 +1524,11 @@ func _build() -> void:
 	_ring.top_level = true
 	_ring.visible = false
 	add_child(_ring)
+	# v2.13：摆在世界里的东西（加速带、油田、路人车、龙卷风、黑洞、警车、UFO、炸弹……）
+	_cw = ChaosWorld.new()
+	_cw.name = "ChaosWorld"
+	_cw.ch = self
+	add_child(_cw)
 
 # 预热：有地图和镜头、没有效果时，把冰块 / 火焰 / 圆环（缩到看不见放在镜头前）、两个全屏着色器（不改画面的参数）、
 # 自己的车半透明（0.2%）、去色调整（0.1%）各画几帧，让着色器 / 管线在载入时就编译好
@@ -1184,6 +1557,11 @@ func _warm_on(on: bool) -> void:
 	_mmat.set_shader_parameter(&"flip_x", 0.0)
 	_mirror.visible = on
 	_over.visible = on
+	_gmat.set_shader_parameter(&"amt", 0.0)
+	_gmat.set_shader_parameter(&"base", 0.0)
+	_glitch.visible = on
+	if _cw != null:
+		_cw.warm(on, p)
 	if car != null:
 		car.cx_alpha(0.002 if on else 0.0)
 	_world_view(0.0, 0.0, 1.0, 0.001 if on else 0.0)
@@ -1234,19 +1612,29 @@ func _target_text(e: Dictionary) -> String:
 			return "%s（最后一名）" % _who(first)
 	return _who(first)
 
+# 轮盘里的名字（80 个可抽的效果，不含内部效果）里第几个
 static func _index_of(id: String) -> int:
-	for i in ChaosTable.EFFECTS.size():
-		if String(ChaosTable.EFFECTS[i]["id"]) == id:
-			return i
-	return 0
+	_names_build()
+	var i := _name_ids.find(id)
+	return i if i >= 0 else 0
+
+static func _names_build() -> void:
+	if not _names.is_empty():
+		return
+	for e in ChaosTable.EFFECTS:
+		if not bool((e as Dictionary).get("internal", false)):
+			_names.append(String(e["name"]))
+			_name_ids.append(String(e["id"]))
 
 # ------------------------------------------------------------------ 测试（--chaostest，无窗口；加 --chaosshots=<目录> 时画面 / 外观类效果各截一张图）
-# 单人在竞速图（富士樱湖）最直的一段路上，用 apply_now（和联机同一个入口）逐个测 50 个效果：生效了没有（关键的量物理），
+# 先把生成的 ChaosTable 和 tools/net/chaos_effects.json 逐项比对、打印 seed 123456 的赛道摆放并和 UE / Python 参考端比对（chaos_test2.gd）；
+# 再单人在竞速图（富士樱湖）最直的一段路上，用 apply_now（和联机同一个入口）逐个测 80 个效果（51–80 在 chaos_test2.gd）：生效了没有（关键的量物理），
 # 到时（把结束时刻拨到现在，走和真到时同一条路）后、clear_all 后是不是完全还原。外观类效果用一辆假傀儡（槽 1）看别人画面里的样子，
-# 冲击波 / 磁铁拿它当中心，乾坤大挪移用一条假的对方车辆记录。
-# 每个效果一行 “[CHAOS] id PASS|FAIL 说明”，再测轮盘 / 去重 / 同时只有一个效果 / 真实时间到期 / 中途 clear_all / 反作弊约束，最后一行汇总。
+# 冲击波 / 磁铁拿它当中心，乾坤大挪移 / 连体绳用一条假的对方车辆记录。
+# 每个效果一行 “[CHAOS] id PASS|FAIL 说明”，再测烫手山芋的内部效果 / 轮盘 / 去重 / 同时只有一个效果 / 真实时间到期 / 中途 clear_all / 反作弊约束，最后一行汇总。
 # 失败数在 Chaos.test_fails（main 据此定退出码）。截图那一遍是软件渲染、物理比真实时间慢：只跑下面这些画面 / 外观类效果，结果只看图不算数
-const SHOT_IDS := ["rocket", "ice", "drunk", "freeze", "ghost_all", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow"]
+const SHOT_IDS := ["rocket", "ice", "drunk", "freeze", "ghost_all", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow",
+	"boost_pads", "traffic", "narrow", "tornado", "black_hole", "meteor", "police", "ufo", "bomb", "monster", "hover", "decoys", "inferno", "sidecam", "seasick", "ink", "blizzard", "paper"]
 static var test_fails := 0
 static var _s0 := 0.0             # 测试路段（最直的一段）起点 s
 static var _slen := 300.0
@@ -1302,12 +1690,30 @@ static func run_test(m) -> void:
 	await _frames(m, 2)
 	var npass := 0
 	var ntot := 0
+	if shots == "":
+		# ---- 表（和 chaos_effects.json 逐项比）、赛道摆放（seed 123456，和 UE / Python 比）
+		_msg = ""
+		var terr := ChaosTest2.table_check()
+		_extra("table", terr == "", _msg if terr == "" else terr)
+		ntot += 1
+		npass += 1 if terr == "" else 0
+		_msg = ""
+		var lerr := ChaosTest2.layout(m)
+		_extra("layout", lerr == "", _msg if lerr == "" else _msg + "；" + lerr)
+		ntot += 1
+		npass += 1 if lerr == "" else 0
 	for d in ChaosTable.EFFECTS:
 		var id := String(d["id"])
+		if bool((d as Dictionary).get("internal", false)):
+			continue
 		if shots != "" and not SHOT_IDS.has(id):
 			continue
 		_fake_near(m)
-		var err: String = await _case(m, c, id, shots)
+		var err := ""
+		if NEW_IDS.has(id):
+			err = await ChaosTest2.case(m, c, id, shots)
+		else:
+			err = await _case(m, c, id, shots)
 		if err == "":
 			err = await _restore(m, c)
 		var ok := err == ""
@@ -1326,6 +1732,14 @@ static func run_test(m) -> void:
 		test_fails = ntot - npass
 		print("[CHAOS] 汇总（截图那一遍，只跑画面 / 外观类，不算数）：%d / %d 项通过 — CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
 		return
+	# ---- 烫手山芋的内部效果 bomb_pass / bomb_boom（房主发的，不进轮盘）
+	_msg = ""
+	var berr: String = await ChaosTest2.bomb_internal(m, c)
+	if berr == "":
+		berr = await _restore(m, c)
+	_extra("bomb_internal", berr == "", _msg if berr == "" else _msg + "（" + berr + "）")
+	ntot += 1
+	npass += 1 if berr == "" else 0
 	# ---- 轮盘、同一个 n 只认一次、横幅 / HUD、新效果生效前上一个全部结束
 	await _place(m, c, 60.0)
 	c.announce({"n": 41, "race": 7, "id": "fog", "to": [0], "dur": 30, "delay": 1000, "seed": 3})
@@ -1434,7 +1848,7 @@ static func run_test(m) -> void:
 	c.clear_all()
 	_inputs(car, 0.0, 0.0, 0.0, false)
 	test_fails = ntot - npass
-	print("[CHAOS] 汇总：%d / %d 项通过（50 个效果 + 6 项）— CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
+	print("[CHAOS] 汇总：%d / %d 项通过（表 + 赛道摆放 + 80 个效果 + 内部效果 + 6 项）— CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
 
 static func _extra(id: String, ok: bool, msg: String) -> void:
 	print("[CHAOS] %s %s %s" % [id, "PASS" if ok else "FAIL", msg])
@@ -2061,7 +2475,8 @@ static func _restore(m, c: Chaos) -> String:
 		if c.cur_id != "":
 			return "到时没有结束"
 	await _sec(m, RAMP + 0.25)
-	var e1 := _neutral(m, c)
+	# 到时后：瞬间效果的余波（人间大炮的制导和尾焰、道具雨的箱子、等 bomb_boom 的炸弹）还可以在走，其余都要还原
+	var e1 := _neutral(m, c, false)
 	if e1 != "":
 		return "到时后没还原：" + e1
 	c.clear_all()
@@ -2071,13 +2486,33 @@ static func _restore(m, c: Chaos) -> String:
 		return "clear_all 后没还原：" + e2
 	return ""
 
-# 一切都回到平时了没有：车的倍率 / 开关 / 重力 / 外观 / 漆色 / 车灯，环境（光、雾、色彩调整、路面），全屏着色器、冰块、火焰，镜头，傀儡外观
-static func _neutral(m, c: Chaos) -> String:
+# 一切都回到平时了没有：车的倍率 / 开关 / 重力 / 外观 / 漆色 / 车灯，环境（光、雾、色彩调整、路面），全屏着色器、冰块、火焰，镜头，傀儡外观；
+# v2.13：车的新开关（栅栏、弹球、横着走、UFO、悬浮 / 大脚怪 / 纸片车的外观），ChaosWorld 的节点和余波，墨汁、信号干扰
+static func _neutral(m, c: Chaos, strict := true) -> String:
 	var car: Car = m.car
 	var w: World = m.world
 	var bad := PackedStringArray()
-	if c.cur_id != "" or c._view_id != "" or c._look_id != "" or c._fx_slot != NONE:
+	var linger := not strict and c._flame_until > 0
+	if c.cur_id != "" or c._view_id != "" or c._look_id != "" or (c._fx_slot != NONE and not linger):
 		bad.append("还有效果 %s/%s/%s" % [c.cur_id, c._view_id, c._look_id])
+	if car.cx_fence != 0.0 or car.cx_pinball != 0.0 or car.cx_side != 0.0 or car.cx_hold != 0 or car.cx_no_input or car.cx_hdecay != 0.0 or car.cx_spin_add != 0.0 or car.cx_immune or car.cx_ground_immune:
+		bad.append("v2.13 的开关没关（栅栏 %.1f 弹球 %.1f 横着走 %.0f UFO %d 免疫 %s/%s）" % [car.cx_fence, car.cx_pinball, car.cx_side, car.cx_hold, car.cx_immune, car.cx_ground_immune])
+	if car.cx_lift != 0.0 or car.cx_body_lift != 0.0 or car.cx_look_v != Vector3.ONE or car.cx_wheel_k != 1.0 or car.cx_wheel_flat:
+		bad.append("v2.13 的外观没还原")
+	if car.vis.global_position.distance_to(car.visual_xf().origin) > 0.02:
+		bad.append("车的外观还抬着")
+	if c._glitch.visible:
+		bad.append("信号干扰还开着")
+	var fxi := c._ifx()
+	if fxi != null and fxi.ink_active():
+		bad.append("墨汁还在")
+	if w.cx_fog_col != World.FOG_GRAY:
+		bad.append("雾的颜色没还原")
+	var cwi: String = c._cw.idle(strict)
+	if cwi != "":
+		bad.append(cwi)
+	if _fake != null and (_fake.vis.position != Vector3.ZERO or _fake.cx_hide_tag or _fake.cx_dark or _fake._cx_v != Vector3.ONE):
+		bad.append("傀儡的 v2.13 外观没还原")
 	if car.cx_top != 1.0 or car.cx_acc != 1.0 or car.cx_steer != 1.0 or car.cx_grip_lat != 1.0 or car.cx_grip_long != 1.0 or car.cx_dcharge != 1.0 or car.cx_dpush != 1.0:
 		bad.append("倍率没回 1")
 	if car.cx_no_thr or car.cx_full_thr or car.cx_no_brake or car.cx_swap or car.cx_invert or car.cx_no_drift or car.cx_wave != 0.0 or car.cx_frozen:
@@ -2103,7 +2538,7 @@ static func _neutral(m, c: Chaos) -> String:
 	var iv: Variant = (w.mats["Road"] as ShaderMaterial).get_shader_parameter("ice")
 	if iv != null and float(iv) != 0.0:
 		bad.append("路面还泛白")
-	if c._mirror.visible or c._over.visible or c._ice.visible or c._flames.visible:
+	if c._mirror.visible or c._over.visible or c._ice.visible or (c._flames.visible and not linger):
 		bad.append("全屏着色器 / 冰块 / 火焰还开着")
 	var cam: Camera3D = m.cam
 	if cam.fov > 100.0 or cam.global_transform.basis.y.y < 0.3 or cam.global_position.y - car.global_position.y > 12.0:

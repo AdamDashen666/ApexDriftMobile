@@ -171,6 +171,10 @@ var _chaos_fired := 0.0         # 房主：已经抽好、发出去的那次的�
 var _chaos_recent: Array = []   # 房主：最近抽过的（NO_REPEAT 个不再抽）
 var _chaos_seq_i := 0
 var relax_w := {}               # 槽 -> [[开始, 结束, 速度倍率, 空中, 传送到期, 允许的效果位], ...]（反作弊放宽窗口）
+# v2.13（规格13 §2.2）房主：烫手山芋的状态（每 check_s 秒查一次传递，到时发 bomb_boom）、道具雨发道具的时刻
+var bomb := {}                  # {holder, prev, prev_until, act, end, next, hdist, cancel}；空 = 没有炸弹
+var bomb_log: Array = []        # 发过的内部效果 [id, to, 时刻]（测试看）
+var _rain_at := 0.0
 
 func _init() -> void:
 	_clock0 = now()
@@ -1888,12 +1892,20 @@ func _chaos_reset() -> void:
 	_effect_seen.clear()
 	effects_in.clear()
 	relax_w.clear()
+	bomb = {}
+	_rain_at = 0.0
 
 func _chaos_tick(t: float) -> void:
 	var ph := phase()
 	if not bool(room.get("chaos", false)) or not (ph == "race" or ph == "free") or go_time <= 0.0:
 		_chaos_next_t = 0.0
+		bomb = {}
+		_rain_at = 0.0
 		return
+	if _rain_at > 0.0 and t >= _rain_at:
+		_rain_at = 0.0
+		_item_rain(t)
+	_bomb_tick(t)
 	var every := chaos_every if chaos_every > 0.0 else ChaosTable.EVERY
 	var lead := chaos_delay_ms / 1000.0 if chaos_delay_ms >= 0 else ChaosTable.ROULETTE
 	if _chaos_next_t <= 0.0:
@@ -1927,9 +1939,16 @@ func _chaos_pref(racers: Array) -> int:
 	return int(racers[randi() % racers.size()])
 
 # 这个效果现在能不能用（看目标）：一人 / 所有人 ≥ 1 人；第一名 / 最后一名 / 中心 ≥ 2 人；两人 = 同一圈有两个人。
-# 自由驾驶不出“位置”类（沿赛道传送）
+# 自由驾驶不出“位置”类（沿赛道传送）。v2.13（规格13 §2.1）：internal（房主内部发的后续效果）不参加抽取；
+# race_only（要赛道样条）自由驾驶不出；items_only 只在这局开了道具时出（也只在竞速）；至少 min_players 个在赛的人
 func _chaos_usable(e: Dictionary, racers: Array, by_lap: Dictionary, free_mode: bool) -> bool:
-	if free_mode and String(e.get("cat", "")) == "position":
+	if bool(e.get("internal", false)):
+		return false
+	if free_mode and (String(e.get("cat", "")) == "position" or bool(e.get("race_only", false))):
+		return false
+	if bool(e.get("items_only", false)) and not items_on():
+		return false
+	if racers.size() < int(e.get("min_players", 0)):
 		return false
 	match String(e.get("target", "")):
 		"one", "all":
@@ -2027,6 +2046,25 @@ func _chaos_fire(act: float, t: float) -> void:
 	for k in ["c", "a", "b"]:
 		if tg.has(k):
 			j[k] = tg[k]
+	# v2.13（规格13 §2.1）EFFECT 的 s = 比赛进度（米，含圈数，和车辆记录第 54 字节同一个量）：龙卷风 / 黑洞 = 第一名进度 + ahead，
+	# 警车 = 目标进度 − behind。房主不用知道赛道长，客户端按自己的赛道长取正模
+	var eid := String(e["id"])
+	var ep: Dictionary = e.get("p", {})
+	if eid == "tornado" or eid == "black_hole":
+		var order := racers.duplicate()
+		order.sort_custom(func(x, y): return _rank_of(int(x)) < _rank_of(int(y)))
+		j["s"] = snappedf(_dist_of(int(order[0])) + float(ep.get("ahead", 0.0)), 0.01)
+	elif eid == "police":
+		var tl: Array = tg["to"]
+		j["s"] = snappedf(_dist_of(int(tl[0])) - float(ep.get("behind", 0.0)), 0.01)
+	# 烫手山芋：房主记下持有者，生效后每 check_s 秒查一次传递；下一个效果生效时还没爆的就作废（不爆）
+	if not bomb.is_empty():
+		bomb["cancel"] = act
+	if eid == "bomb":
+		var bl: Array = tg["to"]
+		bomb = {"holder": int(bl[0]), "prev": -1, "prev_until": 0.0, "act": act, "end": act + float(e["dur"]), "next": act, "hdist": _dist_of(int(bl[0]))}
+	elif eid == "item_rain":
+		_rain_at = act
 	_chaos_n += 1
 	log_line("effect tx n=%d %s to=%s 生效 %.2f 秒后" % [int(j["n"]), String(j["id"]), str(j["to"]), act - t])
 	for d in [0.0, 0.1, 0.2]:
@@ -2036,6 +2074,131 @@ func _chaos_fire(act: float, t: float) -> void:
 	mine["at"] = act
 	effects_in.append(mine)
 	_relax_add(_effect_slots(j), e, act)
+
+# 某个槽最近一条车辆记录里的比赛进度（米）；没有记录 = 0
+func _dist_of(s: int) -> float:
+	return float(_car_of(s).get("dist", 0.0))
+
+# 还在比赛里（在房间里、没冲线）
+func _in_race(s: int) -> bool:
+	var pl := _player(s)
+	if pl.is_empty() or int(pl.get("finish_ms", -1)) >= 0:
+		return false
+	var rec := _car_of(s)
+	return rec.is_empty() or (int(rec["flags"]) & F_FINISHED) == 0
+
+# 房主：发一个内部效果（bomb_pass / bomb_boom，规格13 §2.2 #63）：delay 0，同样连发 3 次、按 n 去重；不进“最近抽过”。
+# 房主本机也按同一条处理；表里的放宽（bomb_boom：空中）照常给 to 开窗口
+func _send_internal(id: String, to: Array, extra: Dictionary, t: float) -> void:
+	var e := ChaosTable.find(id)
+	var j := {"n": _chaos_n, "race": race_id, "id": id, "to": to, "dur": 0, "delay": 0, "seed": randi() & 0x7FFFFFFF}
+	j.merge(extra, true)
+	_chaos_n += 1
+	for d in [0.0, 0.1, 0.2]:
+		_effect_out.append([t + d, j, t])
+	_pump_effects(t)
+	var mine := j.duplicate()
+	mine["at"] = t
+	effects_in.append(mine)
+	_relax_add(_effect_slots(j), e, t)
+	bomb_log.append([id, to.duplicate(), t])
+	log_line("effect tx n=%d %s to=%s %s" % [int(j["n"]), id, str(to), str(extra)])
+
+# 房主：烫手山芋。每 check_s 秒用最新车辆记录查：持有者离另一个在赛、没冲线、不是幽灵（第 1 字节 bit0、第 59 字节 bit5 都不算）
+# 的人水平 < pass_r、高差 < pass_dy，就传给最近的那个（新持有者 pass_back_s 秒内不能传回上一个人）；到时发 bomb_boom。
+# 持有者冲线或掉线：传给比赛进度离他最近的在赛的人，没有人可传就拆除（bomb_pass 的 to 为空），效果结束、不爆
+func _bomb_tick(t: float) -> void:
+	if bomb.is_empty():
+		return
+	if bomb.has("cancel") and t >= float(bomb["cancel"]):
+		log_line("bomb：被下一个效果顶掉，不爆")
+		bomb = {}
+		return
+	if t < float(bomb["act"]):
+		return
+	var bp: Dictionary = ChaosTable.find("bomb")["p"]
+	var holder := int(bomb["holder"])
+	if not _in_race(holder):
+		var hd := float(bomb.get("hdist", 0.0))
+		var best := -1
+		var bd := INF
+		for p in room.get("players", []):
+			var s := int(p["slot"])
+			if s == holder or not _in_race(s):
+				continue
+			var dd := absf(_dist_of(s) - hd)
+			if dd < bd:
+				bd = dd
+				best = s
+		if best < 0:
+			_send_internal("bomb_pass", [], {"from": holder, "dur": 0}, t)
+			log_line("bomb：持有者槽 %d 冲线 / 掉线，没有人可传，拆除" % holder)
+			bomb = {}
+			return
+		_bomb_pass(best, holder, t)
+		return
+	bomb["hdist"] = _dist_of(holder)
+	if t >= float(bomb["end"]):
+		_send_internal("bomb_boom", [holder], {}, t)
+		bomb = {}
+		return
+	if t < float(bomb["next"]):
+		return
+	bomb["next"] = t + float(bp.get("check_s", 0.1))
+	var hr := _car_of(holder)
+	if hr.is_empty():
+		return
+	var hp: Vector3 = hr["pos"]
+	var best2 := -1
+	var bd2 := INF
+	for p in room.get("players", []):
+		var s := int(p["slot"])
+		if s == holder or not _in_race(s):
+			continue
+		if s == int(bomb["prev"]) and t < float(bomb["prev_until"]):
+			continue
+		var r := _car_of(s)
+		if r.is_empty() or (int(r["flags"]) & F_GHOST) != 0 or (int(r.get("fx", 0)) & 32) != 0:
+			continue
+		var rp: Vector3 = r["pos"]
+		var dh := Vector2(rp.x - hp.x, rp.y - hp.y).length()
+		if dh < float(bp.get("pass_r", 5.5)) and absf(rp.z - hp.z) < float(bp.get("pass_dy", 3.0)) and dh < bd2:
+			bd2 = dh
+			best2 = s
+	if best2 >= 0:
+		_bomb_pass(best2, holder, t)
+
+func _bomb_pass(to_s: int, from_s: int, t: float) -> void:
+	var bp: Dictionary = ChaosTable.find("bomb")["p"]
+	bomb["prev"] = from_s
+	bomb["prev_until"] = t + float(bp.get("pass_back_s", 1.0))
+	bomb["holder"] = to_s
+	bomb["hdist"] = _dist_of(to_s)
+	_send_internal("bomb_pass", [to_s], {"from": from_s, "dur": snappedf(maxf(0.0, float(bomb["end"]) - t), 0.01)}, t)
+
+# 房主：道具雨（规格13 §2.2 #66）。给每个在赛、手里空着（账本）的人按他的名次照常抽一个道具，发 give（box −1）、记进账本；
+# 手里有道具的人不给。走和捡箱子同一套发放（roll_fn = Items.draw_item，测试的 --item-seq 也认）
+func _item_rain(t: float) -> void:
+	if not items_on() or phase() != "race":
+		log_line("item_rain：这局没开道具 / 不在比赛中，不发")
+		return
+	var n: int = room["players"].size()
+	for p in room["players"]:
+		var s := int(p["slot"])
+		if not _in_race(s) or String(held_by.get(s, "")) != "":
+			continue
+		var rk := clampi(int(p.get("rank", 1)), 1, maxi(1, n))
+		var item := String(roll_fn.call(rk, n)) if roll_fn.is_valid() else Items.roll_item(rk, n, randf())
+		held_by[s] = item
+		_item_seq += 1
+		var g := {"race": race_id, "slot": 0, "id": _item_seq, "kind": "give", "to": s, "box": -1, "item": item}
+		_item_first(g)
+		last_give[s] = [g, t]
+		log_line("item_rain give slot=%d %s" % [s, item])
+		if s == 0:
+			item_in.append(g)
+		else:
+			_queue_item(JSON.stringify(g).to_utf8_buffer(), s, -1)
 
 # 房主：EFFECT 到期就发给每个客户端（delay 按发的时候离生效还剩多久算，三份指向同一个生效时刻）
 func _pump_effects(t: float) -> void:
@@ -2091,7 +2254,10 @@ func _relax_add(slots: Array, e: Dictionary, act: float) -> void:
 	var p: Dictionary = e.get("p", {})
 	var t1 := act + maxf(float(e.get("dur", 0)) + ChaosTable.RELAX_PAD, float(rl.get("window_s", 0.0)))
 	var fx := (1 if (bool(rl.get("nitro", false)) or bool(p.get("flame", false))) else 0) | (2 if p.has("shield") else 0)
-	var tp := act + ChaosTable.TELEPORT_GRACE if bool(rl.get("teleport", false)) else -1.0
+	# 传送：瞬间效果生效后 TELEPORT_GRACE 秒；持续效果里随时可能触发的传送（黑洞吞噬）整个窗口都算（规格13 §2.1）
+	var tp := -1.0
+	if bool(rl.get("teleport", false)):
+		tp = t1 if float(e.get("dur", 0)) > 0.0 else act + ChaosTable.TELEPORT_GRACE
 	var w := [act - 0.2, t1, float(rl.get("speed", 1.0)), bool(rl.get("air", false)), tp, fx]
 	var now_t := now()
 	for s in slots:

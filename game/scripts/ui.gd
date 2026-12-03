@@ -492,6 +492,24 @@ func _draw_chaos(hs: Dictionary, w: float, h: float) -> void:
 	if nt != "" and nt != _chaos_note:
 		show_callout(nt, 1)
 	_chaos_note = nt
+	# v2.13：炸弹在自己车上等的提示（红条，闪）；持有者头上的大号倒计时（世界坐标投到屏幕上，所有人都看得到）
+	var hint := String(hs.get("hint", ""))
+	if hint != "":
+		var hw2 := f_zh.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
+		var hr := Rect2(w * 0.5 - hw2 * 0.5 - 24, 50, hw2 + 48, 36)
+		_skew(hr, Color(0.75, 0.08, 0.05, 0.6 + 0.3 * sin(t * 10.0)))
+		_txt(f_zh, hint, hr.get_center() + Vector2(4, 8), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	var lab := String(hs.get("label", ""))
+	if lab != "":
+		var cam3: Camera3D = get_viewport().get_camera_3d()
+		var wp: Vector3 = hs.get("label_pos", Vector3.ZERO)
+		if cam3 != null and not cam3.is_position_behind(wp):
+			var sp := cam3.unproject_position(wp)
+			if bool(hs.get("mirror", false)):
+				sp.x = size.x - sp.x
+			var dd := cam3.global_position.distance_to(wp)
+			var fs := int(clampf(96.0 - dd * 0.8, 30.0, 96.0))
+			_txt(f_num, lab, sp + Vector2(0, fs * 0.35), fs, Color(1, 0.3, 0.2), HORIZONTAL_ALIGNMENT_CENTER)
 
 func _icon(k: String, c: Vector2, col: Color) -> void:
 	match k:
@@ -1490,7 +1508,8 @@ func _draw_net_tags() -> void:
 	var mirror: bool = main.chaos != null and bool(main.chaos.hud_state().get("mirror", false))
 	for s in main.puppets:
 		var pp: Puppet = main.puppets[s]
-		if not pp.visible or pp.name_tag == "":
+		# 随机效果“分身术”：他的名牌藏起来，别人分不出真假
+		if not pp.visible or pp.name_tag == "" or pp.cx_hide_tag:
 			continue
 		var wp := pp.global_position + Vector3(0, 1.75, 0)
 		if cam.is_position_behind(wp):

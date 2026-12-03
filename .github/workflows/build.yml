@@ -18,7 +18,7 @@ jobs:
   preview:
     name: Test and preview (Linux)
     runs-on: ubuntu-latest
-    # 联机测试 10 项（局域网 3、联网房间 3、随机效果 2、道具 2，时钟作弊一轮约 45 秒）加起来十几分钟；另有 --chaostest 和它的截图一遍、
+    # 联机测试 11 项（局域网 3、联网房间 3、随机效果 3、道具 2，时钟作弊一轮约 45 秒）加起来十几分钟；另有 --chaostest 和它的截图一遍、
     # --itemtest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
     timeout-minutes: 90
     steps:
@@ -64,7 +64,8 @@ jobs:
           grep -E -A1 "SCRIPT ERROR|Parse Error|Compile Error" "$OUT/check.log" | head -60 || true
           if grep -q -E "Parse Error|Compile Error|Failed to load script" "$OUT/check.log"; then echo "::error::脚本编译不过（见 check.log）"; exit 1; fi
 
-      # --autotest：逻辑 / 物理 / 道具 / 联机单元测试；--chaostest：50 个随机效果逐个加到本机车上量（chaos.gd 的 run_test，
+      # --autotest：逻辑 / 物理 / 道具 / 联机单元测试；--chaostest：80 个随机效果逐个加到本机车上量（chaos.gd 的 run_test + chaos_test2.gd，开头和 chaos_effects.json 逐项比对、
+      # 打印 seed 123456 的赛道摆放并和 Python 参考端 / UE 的结果比对，
       # 时长和轮盘按真实时间算，所以不加 --fixed-fps；最后一行 CHAOSTEST PASS|FAIL fails=N）；--itemtest：25 个道具离线逐个量（item_test.gd，
       # 规格 v2.13 §1.5：道具表和 tools/net/items.json 一致、每个道具的效果数值、护盾 / 无敌挡下、收尾复原；效果按真实时间，同样不加 --fixed-fps）。都跑完再判
       - name: Logic tests
@@ -77,11 +78,11 @@ jobs:
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/test.log"; then echo "::error::脚本报错"; bad=1; fi
           [ $code -eq 124 ] && echo "::error::autotest 超时（720 秒，卡在上面最后一项）"
           grep -q "AUTOTEST PASS" "$OUT/test.log" || { echo "::error::测试没通过（退出码 $code）"; bad=1; }
-          timeout 600 ~/godot/godot --headless --path game --max-fps 240 -- --chaostest > "$OUT/chaos.log" 2>&1
+          timeout 900 ~/godot/godot --headless --path game --max-fps 240 -- --chaostest > "$OUT/chaos.log" 2>&1
           code=$?
           echo "==== 随机效果（退出码 $code）"
-          grep -E "\[CHAOS\]|SCRIPT ERROR" "$OUT/chaos.log" | tail -80
-          [ $code -eq 124 ] && echo "::error::chaostest 超时（600 秒，卡在上面最后一项）"
+          grep -E "\[CHAOS\]|SCRIPT ERROR" "$OUT/chaos.log" | tail -150
+          [ $code -eq 124 ] && echo "::error::chaostest 超时（900 秒，卡在上面最后一项）"
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/chaos.log"; then echo "::error::随机效果测试脚本报错"; bad=1; fi
           grep -q "CHAOSTEST PASS" "$OUT/chaos.log" || { echo "::error::随机效果测试没通过（退出码 $code）"; bad=1; }
           timeout 600 ~/godot/godot --headless --path game --max-fps 240 -- --itemtest > "$OUT/items.log" 2>&1
@@ -111,8 +112,10 @@ jobs:
       # 两项里房主的 ROOM_STATE 都撑大（relay_host 1300 字节左右、relay_client 3 KB 多）：超过 UDP 上限 1200 字节的 DATA 走 WebSocket，对方照样收；
       # relay_client 里只丢下行 UDP 3.5 秒：1.5 秒后发 UDP_OFF、改走 WebSocket；relay_bg = 加入后切后台 9 秒（WebSocket 断 + 主循环停）：
       # 回来后掉线离开、续上后补发 LEAVE、马上能建新房间
-      # 随机效果（联机部分，间隔缩到 4 秒、轮盘 1 秒、按 freeze,rocket,launch,tp_fwd,swap 出）：chaos_host = Godot 当房主、Python 把效果加到自己车上，房主看到效果、反作弊不误判；
-      # chaos_client = Python 当房主，Godot 按 n 去重收到效果、生效时刻对
+      # 随机效果（联机部分，间隔缩到 3.5–4 秒、轮盘 1 秒、按 --chaos-seq 出，v2.13 起含新效果）：chaos_host = Godot 当房主（冰冻、龙卷风、警车、连体绳、乾坤大挪移、加速带、道具雨），
+      # Python 收到效果（龙卷风 / 警车带 s）、道具雨拿到道具，房主看到效果、反作弊不误判；chaos_client = Python 当房主（冰冻、道具雨、龙卷风、警车、烫手山芋），
+      # Godot 按 n 去重收到效果、生效时刻对、被警车逮住、收到 bomb_boom 被炸飞；chaos_bomb = 三人（Godot 房主 + 两个挨着的 Python 客户端），
+      # 烫手山芋来回传、20 秒到了炸，违规分都是 0
       # 道具（v2.13 §1，房主按 --item-seq 依次发 20 个新道具，对方拿到就用掉）：items_host = Godot 当房主、Python 客户端依次用，Godot 停在它前面当受害者；
       # items_client = Python 当房主、Godot 依次用，Python 的车当受害者。两项都查对方看到效果、被打的人中招、违规分一直是 0
       - name: LAN multiplayer tests
@@ -126,7 +129,7 @@ jobs:
           echo "==== 中转自测（退出码 $code）"
           tail -30 "$OUT/relay_selftest.log"
           [ $code -eq 0 ] || { echo "::error::中转服务器自测没通过"; bad=1; }
-          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client items_host items_client; do
+          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client chaos_bomb items_host items_client; do
             extra=""
             [ "$role" = items_host ] && extra="--item-seq=missile,ice_shot,anvil,thunder,ink_bomb,emp,bowling,rewind,twister,spikes,glue,fake_box,barrier,smoke,spring,ghost,star,tow,mega_nitro,warp"
             timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" --relay-url=ws://127.0.0.1:4340/ws $extra > "$OUT/lan_$role.log" 2>&1

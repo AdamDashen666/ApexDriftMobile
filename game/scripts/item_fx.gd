@@ -887,6 +887,11 @@ func ink_splat(n: int, cover: float, dur: float, fade_s: float, sd: int) -> void
 func ink_active() -> bool:
 	return Net.now() < _ink_until
 
+# 墨汁马上去掉（随机效果 ink 结束 / clear_all）
+func ink_clear() -> void:
+	_ink_until = 0.0
+	_over_apply(false)
+
 func rewind_hud(sec: float) -> void:
 	_rewind_until = Net.now() + sec
 

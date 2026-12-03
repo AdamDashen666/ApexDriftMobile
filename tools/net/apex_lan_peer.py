@@ -21,7 +21,12 @@ v2 全套：
   - 随机效果（房主 --chaos）：按 CHAOS_EFFECTS.md / chaos_effects.json 每 30 秒一个，生效前 3 秒发 EFFECT（0x13，连发 3 次）；
     客户端按 n 去重、到时间加到假车上（freeze / rocket / launch / tp_fwd / swap 有动作，其余只记日志）；
     房主按效果放宽反作弊，并核对目标的车辆记录里确实出现了效果（chaos_seen / chaos_missing）。--chaos-every / --chaos-delay /
-    --chaos-seq / --chaos-to 调间隔、轮盘时间、顺序和目标。
+    --chaos-seq / --chaos-to 调间隔、轮盘时间、顺序和目标（--chaos-seq 里的 "-" = 这一格不出效果）。
+    v2.13（Tools/SPEC_v2.13.md §2）：80 个效果 + 内部效果 bomb_pass / bomb_boom；抽取认 race_only / items_only / min_players / internal；
+    房主给龙卷风 / 黑洞 / 警车发 s（比赛进度），烫手山芋按车辆记录传递、到时发 bomb_boom，道具雨按名次给手里空着的人发 give（box −1）；
+    客户端收到 bomb_pass / bomb_boom 记日志，被炸的持有者假车往上抛（按 air 放宽）。
+  - 赛道摆法（§2.1）：python apex_lan_peer.py layout --seed 123456 --track-len 2784.923 --hw 8.95 [--json]
+    打印加速带、跳台候选、油田、路人车（s 和横向）、龙卷风 φ，和移动版 / UE 同一个随机数和取数顺序。
 测试开关见 main() 的参数说明（--force-item、--no-discover、--park-until、--pick-at、--cheat、--relay 等）。
 结果写到 --log（每行一个 JSON），退出码 0 = 看到了预期的事件（见 --expect）。
 只用标准库，Python 3.8+。
@@ -113,6 +118,93 @@ try:
 except (OSError, ValueError):
     CHAOS = {"every_s": 30, "roulette_s": 3, "no_repeat": 8, "relax_pad_s": 3, "teleport_grace_s": 2, "effects": []}
 CHAOS_FX = {e["id"]: e for e in CHAOS.get("effects", [])}
+
+
+def chaos_p(k):
+    """随机效果 k 的数值表 p"""
+    return (CHAOS_FX.get(k) or {}).get("p", {})
+
+
+class Lcg:
+    """三端一样的随机数（规格13 §2.1）：x0 = seed mod 2^31（负数取正模）；每次 x = (x·1103515245 + 12345) mod 2^31，返回 x / 2^31"""
+
+    def __init__(self, seed):
+        self.x = int(seed) % 2147483648
+
+    def next(self):
+        self.x = (self.x * 1103515245 + 12345) % 2147483648
+        return self.x / 2147483648.0
+
+
+def chaos_layout(seed, track_len, hw):
+    """赛道上的摆法（规格13 §2.1；移动版 ChaosWorld.*_layout、UE 同一个算法、同一个取数顺序）：
+    加速带 s = (seed mod spacing) + k·spacing（不取数）；跳台候选 s = (seed mod spacing) + offset + k·spacing（留不留看赛道曲率，参考端不算）；
+    油田第 k 排 s = (seed mod spacing) + k·spacing、横向 = (r·2 − 1) × (hw − edge)（每排取一个数），每 double_every 排的最后一排多一滩：
+    横向 = −第一滩，两滩差 < 5 米时改成第一滩往中线方向挪 5 米（第一滩 ≥ 0 往负、< 0 往正），收在 ±(hw − edge) 内（不再取数）；
+    路人车 n = clamp(floor(赛道长 / per_m + 0.5), min, max)，第 i 辆依次取 4 个数：起点抖动 j、车道 floor(r·3)、车模 floor(r·7)、漆色 floor(r·3)，
+    s = (seed mod 1000) + i·赛道长 / n + (j − 0.5)·40（用的时候按赛道长取正模）、横向 = lanes[车道] × hw；龙卷风 φ = 第一个数 × 2π"""
+    L, hw = float(track_len), float(hw)
+    bp, jp, op, tp = chaos_p("boost_pads"), chaos_p("jump_pads"), chaos_p("oil_field"), chaos_p("traffic")
+    sp = float(bp.get("spacing", 140))
+    boost = []
+    while float(seed) % sp + len(boost) * sp < L:
+        boost.append(float(seed) % sp + len(boost) * sp)
+    jsp = float(jp.get("spacing", 220))
+    jb = float(seed) % jsp + float(jp.get("offset", 70))
+    jump = []
+    while jb + len(jump) * jsp < L:
+        jump.append(jb + len(jump) * jsp)
+    osp, de, lim = float(op.get("spacing", 90)), int(op.get("double_every", 3)), hw - float(op.get("edge", 2.5))
+    r = Lcg(seed)
+    oil = []
+    k = 0
+    while float(seed) % osp + k * osp < L:
+        a = (r.next() * 2.0 - 1.0) * lim
+        row = [float(seed) % osp + k * osp, a]
+        if de > 0 and k % de == de - 1:
+            b = -a
+            if abs(b - a) < 5.0:
+                b = min(lim, max(-lim, a + (-5.0 if a >= 0.0 else 5.0)))
+            row.append(b)
+        oil.append(row)
+        k += 1
+    n = min(int(tp.get("max", 36)), max(int(tp.get("min", 12)), int(math.floor(L / float(tp.get("per_m", 220)) + 0.5))))
+    lanes = tp.get("lanes", [-0.55, 0.0, 0.55])
+    r = Lcg(seed)
+    traffic = []
+    for i in range(n):
+        j = r.next()
+        ln = min(int(math.floor(r.next() * 3.0)), 2)
+        md = min(int(math.floor(r.next() * 7.0)), 6)
+        pt = min(int(math.floor(r.next() * 3.0)), 2)
+        traffic.append(dict(s=float(seed) % 1000.0 + i * L / n + (j - 0.5) * 40.0, lane=ln, lat=float(lanes[ln]) * hw, model=md, paint=pt))
+    r = Lcg(seed)
+    rng = [r.next() for _ in range(6)]
+    return dict(seed=int(seed), L=L, hw=hw, rng=rng, boost=boost, jump_cand=jump, oil=oil, traffic_n=n, traffic=traffic,
+                phi=Lcg(seed).next() * 2.0 * math.pi)
+
+
+def layout_main(a):
+    """layout 角色：按 §2.1 打印 seed 的摆法（--json：一行 JSON，移动版 --chaostest 拿它逐项比对）"""
+    L = a.track_len if a.track_len > 0 else 2784.923
+    d = chaos_layout(a.seed, L, a.hw)
+    if a.json:
+        print(json.dumps(dict(d, jump_cand=d["jump_cand"][:5], oil=d["oil"][:5], traffic=d["traffic"][:5]), ensure_ascii=False), flush=True)
+        return
+    print("seed %d  赛道长 %.3f m  半宽 hw %.2f m（规格13 §2.1）" % (d["seed"], d["L"], d["hw"]))
+    print("随机数前 6 个：" + " ".join("%.9f" % x for x in d["rng"]))
+    print("加速带 s（共 %d 条）：%s" % (len(d["boost"]), " ".join("%.0f" % x for x in d["boost"])))
+    print("跳台候选 s：%s（后面 %.0f 米内弯道半径都 > %.0f 米的才留，要赛道样条，参考端不算）" % (
+        " ".join("%.0f" % x for x in d["jump_cand"][:5]), float(chaos_p("jump_pads").get("straight_len", 150)), float(chaos_p("jump_pads").get("straight_r", 400))))
+    print("油田前 5 排（共 %d 排）：" % len(d["oil"]))
+    print("  k        s     第一滩     第二滩")
+    for k, row in enumerate(d["oil"][:5]):
+        print("  %d  %7.3f  %+9.4f  %s" % (k, row[0], row[1], "%+9.4f" % row[2] if len(row) > 2 else ""))
+    print("路人车 n = %d，前 5 辆：" % d["traffic_n"])
+    print("  i         s  车道      横向  车模  漆")
+    for i, c in enumerate(d["traffic"][:5]):
+        print("  %d  %9.3f  %d  %+9.4f  %d     %d" % (i, c["s"], c["lane"], c["lat"], c["model"], c["paint"]))
+    print("龙卷风 φ = %.6f" % d["phi"])
 
 
 def now():
@@ -1155,6 +1247,8 @@ class Peer:
         self.fx_pending = []           # [(本地生效时刻, EFFECT, 对方的记录快照)]：作用到自己的（swap 用收到 EFFECT 时对方最近一条记录）
         self.fx_cur = None             # 当前作用在自己车上的效果 {id, until}
         self.effect_seen = set()
+        self.int_pending = []          # 收到的内部效果（bomb_pass / bomb_boom）[(本地生效时刻, EFFECT)]：不换掉“当前效果”
+        self.bomb_holder = -1          # 烫手山芋现在在谁车上（只记日志）
 
     def relax_add(self, slots, e, act):
         """反作弊放宽窗口（效果表“放宽”一栏）：[生效 − 0.2 秒, 生效 + 时长 + RELAX_PAD]（有 window_s 的取大的）。
@@ -1280,6 +1374,11 @@ class Peer:
     def fx_tick(self, t, my_slot, car, phase0):
         """作用到自己的效果到时间就加到自己的假车上。参考端只做测试要量的 5 个（freeze 速度清零、rocket 极速 × 6 / 加速 × 3（同效果表）、
         launch 向上 16 m/s、tp_fwd 往前 60 米、swap 换到对方最近一条记录的位置、进度和车速），其余只记日志。同一时间只有一个效果"""
+        due_i = [x for x in self.int_pending if x[0] <= t]
+        if due_i:
+            self.int_pending = [x for x in self.int_pending if x[0] > t]
+        for _, j in due_i:
+            self.internal_apply(j, my_slot, t)
         due = [x for x in self.fx_pending if x[0] <= t]
         if due:
             self.fx_pending = [x for x in self.fx_pending if x[0] > t]
@@ -1312,6 +1411,26 @@ class Peer:
             car.acc = 24.0
         self.fx_cur = None
 
+    def internal_apply(self, j, my_slot, t):
+        """内部效果（规格13 §2.2 #63，房主发，不进轮盘、不换掉当前效果）：bomb_pass 换持有者（to 为空 = 没人可传，拆除）；
+        bomb_boom 炸当时的持有者：他的假车水平车速 × speed_mul、竖直速度 vy（护盾 / 无敌星 / 幽灵都挡不住），bit2 亮到落地后 0.5 秒"""
+        k = j.get("id")
+        to = self.effect_slots(j)
+        if k == "bomb_pass":
+            self.bomb_holder = to[0] if to else -1
+            self.log("bomb_pass_rx", n=j.get("n"), to=to, dur=j.get("dur"), mine=my_slot in to, **{"from": j.get("from")})
+        elif k == "bomb_boom":
+            self.bomb_holder = -1
+            self.log("bomb_boom_rx", n=j.get("n"), to=to, mine=my_slot in to)
+            if my_slot in to:
+                p = chaos_p("bomb_boom")
+                car = self.car
+                vy = float(p.get("vy", 14.0))
+                car.spd *= float(p.get("speed_mul", 0.3))
+                car.vz, car.z = vy, max(car.z, 0.01)
+                self.hit_until = max(self.hit_until, t + max(float(p.get("no_throttle", 1.5)), 0.8, 2.0 * vy / 9.8 + 0.5))
+                self.log("bomb_hit", vy=vy, spd=round(car.spd, 1))
+
     def fx_target(self, target):
         """效果改目标车速：rocket = 极速 × 表里的倍数（6）；freeze / 冰冻弹 = 0；超级氮气 / 牵引光束 = 极速 × cap_top"""
         k = self.fx_cur["id"] if self.fx_cur else ""
@@ -1337,12 +1456,15 @@ class Peer:
         self.effect_seen.add(int(n))
         e = CHAOS_FX.get(j.get("id"))
         at = t + max(0.0, min(10.0, float(j.get("delay", 0) or 0) / 1000.0))
-        self.log("effect_rx", n=int(n), id=j.get("id"), to=j.get("to"), delay=j.get("delay"), c=j.get("c"), a=j.get("a"), b=j.get("b"))
+        self.log("effect_rx", n=int(n), id=j.get("id"), to=j.get("to"), delay=j.get("delay"), c=j.get("c"), a=j.get("a"), b=j.get("b"),
+                 s=j.get("s"))
         if e is None:
             return
         slots = self.effect_slots(j)
         self.relax_add(slots, e, at)
-        if my_slot in slots:
+        if e.get("internal"):
+            self.int_pending.append((at, j))
+        elif my_slot in slots:
             self.fx_pending.append((at, j, self.swap_snap(j, my_slot)))
 
     def swap_snap(self, j, my_slot):
@@ -1356,6 +1478,8 @@ class Peer:
     def chaos_reset(self):
         self.relax_w.clear()
         self.fx_pending = []
+        self.int_pending = []
+        self.bomb_holder = -1
         self.effect_seen.clear()
         self.fx_end(self.car)
 
@@ -1707,6 +1831,8 @@ class Host(Peer):
         self.chaos_seq_i = 0
         self.effect_q = []
         self.chaos_expect = []
+        self.bomb = None                # 烫手山芋：{holder, prev, prev_until, act, end, next, hdist, cancel}（规格13 §2.2 #63）
+        self.rain_at = 0.0              # 道具雨：到这个时刻发 give
         self.players = {0: dict(slot=0, token=0, name=self.name, car=self.car_id, paint=0, plat="py", ready=True, loaded="",
                                 ping=0, finish_ms=-1, best_ms=-1, drift=0, rank=0, dnf=False, flag=0, addr=None, heard=now(), car_rec=None,
                                 car_t=0.0, key=None)}
@@ -1810,6 +1936,8 @@ class Host(Peer):
             self.ranks()
             self.chaos_next = 0.0
             self.effect_q = []
+            self.bomb = None
+            self.rain_at = 0.0
             self.fx_end(self.car)
         self.touch()
         self.relay_room()
@@ -1830,6 +1958,8 @@ class Host(Peer):
         self.chaos_recent = []
         self.effect_q = []
         self.chaos_expect = []
+        self.bomb = None
+        self.rain_at = 0.0
         self.chaos_reset()
 
     def partner_rec(self, sl):
@@ -1861,7 +1991,13 @@ class Host(Peer):
         ph = self.room["phase"]
         if not self.room.get("chaos") or ph not in ("race", "free") or not self.go:
             self.chaos_next = 0.0
+            self.bomb = None
+            self.rain_at = 0.0
             return
+        if self.rain_at and t >= self.rain_at:
+            self.rain_at = 0.0
+            self.item_rain(t)
+        self.bomb_tick(t)
         every = self.a.chaos_every or float(CHAOS.get("every_s", 30))
         lead = self.a.chaos_delay / 1000.0 if self.a.chaos_delay >= 0 else float(CHAOS.get("roulette_s", 3))
         if not self.chaos_next:
@@ -1882,7 +2018,15 @@ class Host(Peer):
         return self.a.chaos_to if self.a.chaos_to in racers else random.choice(racers)
 
     def chaos_usable(self, e, racers, by_lap, free):
-        if free and e.get("cat") == "position":
+        """这个效果现在能不能抽：internal（房主内部发的）不抽；自由驾驶不出“位置”类和 race_only（要赛道样条）；
+        items_only 只在这局开了道具时出；至少 min_players 个在赛的人（规格13 §2.1）；再看目标"""
+        if e.get("internal"):
+            return False
+        if free and (e.get("cat") == "position" or e.get("race_only")):
+            return False
+        if e.get("items_only") and not self.room.get("items"):
+            return False
+        if len(racers) < int(e.get("min_players", 0)):
             return False
         tg = e.get("target")
         if tg in ("one", "all"):
@@ -1953,8 +2097,25 @@ class Host(Peer):
         for k in ("c", "a", "b"):
             if k in tg:
                 j[k] = tg[k]
+        # v2.13（规格13 §2.1）s = 比赛进度（米，含圈数，和车辆记录的 dist 同一个量）：龙卷风 / 黑洞 = 第一名进度 + ahead，
+        # 警车 = 目标进度 − behind。房主不用知道赛道长，客户端按自己的赛道长取正模
+        eid, ep = e["id"], e.get("p", {})
+        if eid in ("tornado", "black_hole"):
+            order = sorted(racers, key=lambda x: (self.players[x].get("rank") or 99 + x))
+            j["s"] = round(self.dist_of(order[0]) + float(ep.get("ahead", 0)), 2)
+        elif eid == "police":
+            j["s"] = round(self.dist_of(tg["to"][0]) - float(ep.get("behind", 0)), 2)
+        # 烫手山芋：记下持有者，生效后每 check_s 秒查一次传递；下一个效果生效时还没爆的作废（不爆）。道具雨：生效时发 give
+        if self.bomb:
+            self.bomb["cancel"] = act
+        if eid == "bomb":
+            h = tg["to"][0]
+            self.bomb = dict(holder=h, prev=-1, prev_until=0.0, act=act, end=act + float(e["dur"]), next=act, hdist=self.dist_of(h), cancel=None)
+        elif eid == "item_rain":
+            self.rain_at = act
         self.chaos_n += 1
-        self.log("effect_tx", n=j["n"], id=j["id"], to=j["to"], dur=j["dur"], delay=j["delay"], c=j.get("c"), a=j.get("a"), b=j.get("b"))
+        self.log("effect_tx", n=j["n"], id=j["id"], to=j["to"], dur=j["dur"], delay=j["delay"], c=j.get("c"), a=j.get("a"), b=j.get("b"),
+                 s=j.get("s"))
         for d in (0.0, 0.1, 0.2):                       # 连发 3 次、间隔 100ms，delay 每次按剩余时间算
             self.effect_q.append((t + d, j, act))
         self.effect_pump(t)
@@ -1983,7 +2144,8 @@ class Host(Peer):
         self.effect_q = keep
 
     def chaos_verify(self, s, rec, old, t):
-        """对方的车辆记录里看到效果了没有（freeze 速度到 0、rocket 超过原极速、launch 离地、tp_fwd 一下前进、swap 换到对方的位置）"""
+        """对方的车辆记录里看到效果了没有（freeze 速度到 0、rocket 超过原极速、launch 离地、tp_fwd 一下前进、swap 换到对方的位置、
+        bomb_boom 持有者被炸飞）"""
         for x in list(self.chaos_expect):
             n, k, sl, act, ref = x
             if sl != s or t < act:
@@ -2004,9 +2166,131 @@ class Host(Peer):
                 ok = old is not None and rec["dist"] - old["dist"] > 40.0
             elif k == "swap":
                 ok = ref.get("pos") is not None and old is not None and dist3(rec["pos"], old["pos"]) > 10.0 and dist3(rec["pos"], ref["pos"]) < 40.0
+            elif k == "bomb_boom":
+                ok = rec["vel"][2] > 4.0
             if ok:
                 self.chaos_expect.remove(x)
                 self.log("chaos_seen", id=k, slot=s, n=n, after=round(t - act, 2))
+
+    def dist_of(self, s):
+        """槽 s 最近一条车辆记录里的比赛进度（米）；没有记录 = 0"""
+        p = self.players.get(s)
+        r = p["car_rec"] if p else None
+        return float(r["dist"]) if r else 0.0
+
+    def in_race(self, s):
+        """还在比赛里（在房间里、没冲线）"""
+        p = self.players.get(s)
+        if not p or p["finish_ms"] >= 0:
+            return False
+        r = p["car_rec"]
+        return not (r and r["flags"] & F_FINISHED)
+
+    def send_internal(self, cid, to, extra, t):
+        """房主发内部效果（bomb_pass / bomb_boom，规格13 §2.2 #63）：delay 0，同样连发 3 次、按 n 去重；不进“最近抽过”。
+        表里的放宽（bomb_boom：空中）照常给 to 开窗口；房主本机也按同一条处理"""
+        e = CHAOS_FX.get(cid) or {}
+        j = dict(n=self.chaos_n, race=self.room["race"], id=cid, to=list(to), dur=0, delay=0, seed=random.randint(0, 2 ** 31 - 1))
+        j.update(extra)
+        self.chaos_n += 1
+        self.log(cid + "_tx", n=j["n"], to=j["to"], **extra)
+        for d in (0.0, 0.1, 0.2):
+            self.effect_q.append((t + d, j, t))
+        self.effect_pump(t)
+        slots = self.effect_slots(j)
+        self.relax_add(slots, e, t)
+        self.internal_apply(j, 0, t)
+        if cid == "bomb_boom":
+            for sl in slots:
+                if sl != 0:
+                    self.chaos_expect.append((j["n"], cid, sl, t, {}))
+
+    def bomb_tick(self, t):
+        """烫手山芋（房主）：每 check_s 秒用最新车辆记录查，持有者离另一个在赛、没冲线、不是幽灵（flags bit0、效果位 bit5 都不算）的人
+        水平 < pass_r、高差 < pass_dy，就传给最近的那个（新持有者 pass_back_s 秒内不能传回上一个人）；到时对持有者发 bomb_boom。
+        持有者冲线 / 掉线：传给比赛进度离他最近的在赛的人，没人可传就拆除（bomb_pass 的 to 为空），不爆"""
+        b = self.bomb
+        if not b:
+            return
+        if b.get("cancel") is not None and t >= b["cancel"]:
+            self.log("bomb_cancel", holder=b["holder"])
+            self.bomb = None
+            return
+        if t < b["act"]:
+            return
+        bp = chaos_p("bomb")
+        h = b["holder"]
+        if not self.in_race(h):
+            cands = [s for s in self.players if s != h and self.in_race(s)]
+            if not cands:
+                self.send_internal("bomb_pass", [], {"from": h, "dur": 0}, t)
+                self.log("bomb_defuse", holder=h)
+                self.bomb = None
+                return
+            self.bomb_pass(min(cands, key=lambda s: abs(self.dist_of(s) - b["hdist"])), h, t)
+            return
+        b["hdist"] = self.dist_of(h)
+        if t >= b["end"]:
+            self.send_internal("bomb_boom", [h], {}, t)
+            self.bomb = None
+            return
+        if t < b["next"]:
+            return
+        b["next"] = t + float(bp.get("check_s", 0.1))
+        hr = self.players[h]["car_rec"]
+        if not hr:
+            return
+        best, bd = None, float("inf")
+        for s, p in self.players.items():
+            if s == h or not self.in_race(s) or (s == b["prev"] and t < b["prev_until"]):
+                continue
+            r = p["car_rec"]
+            if not r or r["flags"] & F_GHOST or r.get("fx", 0) & 32:
+                continue
+            dh = math.hypot(r["pos"][0] - hr["pos"][0], r["pos"][1] - hr["pos"][1])
+            if dh < float(bp.get("pass_r", 5.5)) and abs(r["pos"][2] - hr["pos"][2]) < float(bp.get("pass_dy", 3.0)) and dh < bd:
+                best, bd = s, dh
+        if best is not None:
+            self.bomb_pass(best, h, t)
+
+    def bomb_pass(self, to_s, from_s, t):
+        b = self.bomb
+        b.update(prev=from_s, prev_until=t + float(chaos_p("bomb").get("pass_back_s", 1.0)), holder=to_s, hdist=self.dist_of(to_s))
+        self.send_internal("bomb_pass", [to_s], {"from": from_s, "dur": round(max(0.0, b["end"] - t), 2)}, t)
+
+    def draw_item(self, r, n):
+        """发道具抽哪个：--force-item 固定、--item-seq 按顺序（循环），否则按名次权重抽（捡箱子和道具雨共用）"""
+        if self.a.force_item:
+            return self.a.force_item
+        seq = self.a.item_seq_list
+        if seq:
+            it = seq[self.seq_i % len(seq)]
+            self.seq_i += 1
+            return it
+        return roll_item(r, n)
+
+    def item_rain(self, t):
+        """道具雨（规格13 §2.2 #66，房主）：给每个在赛、手里空着（账本）的人按他的名次照常抽一个道具，发 give（box −1）、记进账本；
+        手里有道具的人不给。和捡箱子同一套发放"""
+        if not (self.room.get("items") and self.room["phase"] == "race"):
+            self.log("item_rain_skip", items=bool(self.room.get("items")), phase=self.room["phase"])
+            return
+        n = len(self.players)
+        for s, p in sorted(self.players.items()):
+            if not self.in_race(s) or self.held_by.get(s):
+                continue
+            r = max(1, min(n, int(p.get("rank", 1) or 1)))
+            item = self.draw_item(r, n)
+            self.held_by[s] = item
+            g = self.items.make(0, self.room["race"], "give", to=s, box=-1, item=item)
+            self.items.first_time(g)
+            self.last_give[s] = (g, t)
+            self.log("item_rain_give", to=s, item=item, rank=r)
+            if s == 0:
+                self.on_item_rx(g, 0)
+            else:
+                gb = jbytes(g)
+                self.items.schedule(lambda p=p, gb=gb: self.send_to(p, T["ITEM"], gb))
 
     def ranks(self):
         ps = list(self.players.values())
@@ -2324,14 +2608,7 @@ class Host(Peer):
             box = int(j["box"])
             n = len(self.players)
             r = max(1, min(n, int(self.players[s].get("rank", 1) or 1)))
-            seq = self.a.item_seq_list
-            if self.a.force_item:
-                item = self.a.force_item
-            elif seq:
-                item = seq[self.seq_i % len(seq)]           # 测试 --item-seq：按顺序发（循环）
-                self.seq_i += 1
-            else:
-                item = roll_item(r, n)
+            item = self.draw_item(r, n)
             if self.held_by.get(s):
                 self.log("reroll", slot=s, old=self.held_by[s], box=box)     # 账本里的作废（give 丢了），换箱子 / 超过 6 秒重抽
             self.held_by[s] = item
@@ -3016,7 +3293,7 @@ def main():
     def vec(s):
         return [float(v) for v in s.split(",")]
     ap = argparse.ArgumentParser(description="APEX DRIFT 局域网联机协议 v2 参考实现（房主 / 客户端，假车）")
-    ap.add_argument("role", choices=["host", "join"])
+    ap.add_argument("role", choices=["host", "join", "layout"], help="layout = 只打印随机效果的赛道摆法（规格13 §2.1），不联网")
     ap.add_argument("target", nargs="?", default="auto",
                     help="客户端：auto（加入第一个找到的房间）或 IP[:端口]；联网房间（--relay）是 4 位房间号或 auto（列表里第一个能进的）")
     ap.add_argument("--name", default="PyBot")
@@ -3043,7 +3320,8 @@ def main():
     ap.add_argument("--track-at", type=vec, default=None, help="测试：沿赛道跑的道具用的“自己在赛道样条上的 s,横向”（参考端不知道赛道；停着时就是这个点，"
                                                                "开起来按开过的路程往前加，对 --track-len 取模）")
     ap.add_argument("--dist0", type=float, default=0.0, help="测试：车辆记录里的比赛进度从这个数起算（米，用来安排名次 / 牵引光束的前车）")
-    ap.add_argument("--track-len", type=float, default=0, help="房主：告诉它赛道长（米），才查“进度”和“成绩”两条；客户端：沿赛道跑的道具 s 按它取模")
+    ap.add_argument("--track-len", type=float, default=0, help="房主：告诉它赛道长（米），才查“进度”和“成绩”两条；客户端：沿赛道跑的道具 s 按它取模；"
+                                                               "layout：赛道长（不给按黑潮港湾的 UE 样条长 2784.923）")
     ap.add_argument("--no-discover", action="store_true", help="客户端：不发 DISCOVER，只靠房主广播 / 反向扫描找房间")
     ap.add_argument("--ifaces", choices=["auto", "none"], default="auto", help="none = 不枚举网卡（只用 255.255.255.255 和 127.0.0.1，不扫局域网）")
     ap.add_argument("--recent", default="", help="客户端：最近加入过的房主 IP（逗号分隔），每轮也发 DISCOVER")
@@ -3063,7 +3341,7 @@ def main():
     ap.add_argument("--chaos", action="store_true", help="房主：开随机效果（每 30 秒一个，CHAOS_EFFECTS.md）")
     ap.add_argument("--chaos-every", type=float, default=0, help="测试：随机效果间隔（秒，默认 30）")
     ap.add_argument("--chaos-delay", type=int, default=-1, help="测试：轮盘时间 = 生效前多久发 EFFECT（毫秒，默认 3000）")
-    ap.add_argument("--chaos-seq", default="", help="测试：按这个顺序出效果（逗号分隔的 id，例如 freeze,rocket,launch,tp_fwd,swap）")
+    ap.add_argument("--chaos-seq", default="", help="测试：按这个顺序出效果（逗号分隔的 id，例如 freeze,rocket,launch,tp_fwd,swap；\"-\" = 这一格不出）")
     ap.add_argument("--chaos-to", type=int, default=-1, help="测试：“一人 / 第一名 / 最后一名”都选这个槽")
     ap.add_argument("--chaos-self", default="", help="测试反证：客户端开跑 3 秒后不经房主自己加这个效果（房主应该照判）")
     ap.add_argument("--relay", default="", help="联网房间：经中转服务器，例如 wss://8.148.152.154/apexdrift/ws（测试用 ws://127.0.0.1:端口/ws）")
@@ -3078,10 +3356,16 @@ def main():
     ap.add_argument("--relay-udp-gap-at", type=float, default=0, help="测试：开跑这么多秒后一段时间收不到 UDP（只丢下行：应发 UDP_OFF、改走 WebSocket、重新握手）")
     ap.add_argument("--relay-udp-gap-for", type=float, default=3.5, help="测试：--relay-udp-gap-at 收不到 UDP 的秒数（默认 3.5）")
     ap.add_argument("--relay-drop-at", type=float, default=0, help="开跑这么多秒后模拟断网一次（不发关闭帧直接断开，之后带 resume 续上）")
+    ap.add_argument("--seed", type=int, default=123456, help="layout：随机效果的 seed（默认 123456）")
+    ap.add_argument("--hw", type=float, default=8.95, help="layout：赛道半宽（米，护墙离中线的距离，默认 8.95）")
+    ap.add_argument("--json", action="store_true", help="layout：打印一行 JSON（随机数前 6 个、加速带、跳台候选 / 油田 / 路人车前 5、路人车数、φ）")
     ap.add_argument("--log", default="")
     ap.add_argument("--expect", default="", help="逗号分隔的事件名，全部出现才返回 0")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
+    if a.role == "layout":
+        layout_main(a)       # --track-len 没给时按黑潮港湾的 UE 样条长 2784.923
+        sys.exit(0)
     a.item_seq_list = [x.strip() for v in a.item_seq for x in str(v).split(",") if x.strip() in ITEM_DEF or x.strip() in ITEM_KINDS]
     p = Host(a) if a.role == "host" else Client(a)
     try:
