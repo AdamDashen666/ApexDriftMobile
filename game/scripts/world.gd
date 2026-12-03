@@ -44,12 +44,14 @@ var tree_near := {}                     # 树种 -> MultiMeshInstance3D（近处
 var tree_c := Vector3(INF, INF, INF)    # 上次选近处低模时的镜头位置
 var tree_lod := 92.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
 var _tree_shadow := false
+var _tree_lod_used := 0.0
 var imp_mid: ShaderMaterial
 var imp_far: ShaderMaterial
+# 地形块和树的节点各放在一个容器下面（不是 World 的直接子节点）：按子节点遍历、改可见距离的代码（掉帧兜底等）不会把分级的互补关系改乱
+var terrain_root: Node3D
+var tree_root: Node3D
 
 func _init() -> void:
-	# 树的近处低模要在镜头（cam.gd）这一帧挪完之后再按它的位置重选
-	process_priority = 200
 	env = Environment.new()
 	env_node = WorldEnvironment.new()
 	env_node.environment = env
@@ -271,6 +273,9 @@ func _terrain(dir: String) -> void:
 				var key: Vector2i = d[1]
 				var o: Vector2 = dd.get(key, Vector2(1e9, -1e9))
 				dd[key] = Vector2(minf(o.x, float(hb[0]) - 18.0), maxf(o.y, float(hb[1])))
+	terrain_root = Node3D.new()
+	terrain_root.name = "TerrainLOD"
+	add_child(terrain_root)
 	var qn := {}
 	for key in qr:
 		qn[key] = _terrain_block(gq, lmats[3], key, size * 4.0, qr[key], rq, 0.0, null)
@@ -300,7 +305,7 @@ func _terrain_block(mesh: Mesh, mat: Material, key: Vector2i, size: float, lh: V
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 	mi.visibility_range_begin = begin
 	mi.visibility_range_end = end
-	add_child(mi)
+	terrain_root.add_child(mi)
 	if parent != null:
 		mi.visibility_parent = mi.get_path_to(parent)
 	return mi
@@ -362,6 +367,7 @@ func _terrain_collision(img: Image) -> void:
 	terrain_body.collision_layer = 1
 	terrain_body.collision_mask = 0
 	terrain_body.set_meta("offroad", true)
+	terrain_body.add_to_group(&"terrain")     # 地表散布（scatter.gd）向下打射线时只认这个组
 	var pm := PhysicsMaterial.new()
 	pm.friction = 0.15
 	terrain_body.physics_material_override = pm
@@ -495,6 +501,9 @@ func _trees(dir: String) -> void:
 	# 中格的包围盒中心统一放在这个高度：渲染器按包围盒中心判断中格画不画，远格的着色器用同一个点判断“这棵树归中格画”
 	var mid_y := roundf((hlo + hhi) * 0.5)
 	var mid_h := (hhi - hlo) * 0.5 + 90.0
+	tree_root = Node3D.new()
+	tree_root.name = "Trees"
+	add_child(tree_root)
 	var atlas: Texture2D = Mats.tex("trees_atlas.png")
 	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas})
 	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r})
@@ -554,7 +563,7 @@ func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, re
 	mi.position = ctr
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
-	add_child(mi)
+	tree_root.add_child(mi)
 	return mi
 
 # impostor 着色器加上“把交给别的一级画的实例收掉”（顶点全收到原点 = 退化三角形，不画）。在 Mats.IMPOSTOR 的 vertex() 开头插入，
@@ -578,22 +587,18 @@ static func _imp_code(far: bool) -> String:
 		body = "\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz + vec3(0.0, 0.05, 0.0);\n\tif (distance(ow_, near_c) < near_r) { VERTEX = vec3(0.0); }\n"
 	return code.substr(0, at) + u + head + "\n" + body + code.substr(at + head.length())
 
-# 近处低模：镜头离上次重选的位置超过 TREE_STEP 米就重选 tree_lod + TREE_STEP 米内的树（保证 tree_lod 米内一直是低模），
-# 每种树一个 MultiMesh，容量不够才扩（2 的幂），平时只改 visible_instance_count 和实例数据
-func _process(_dt: float) -> void:
-	if tree_data.is_empty():
-		return
-	var cam := get_viewport().get_camera_3d()
-	if cam != null:
-		_tree_update(cam.global_position)
-
+# 近处低模：镜头离上次重选的位置超过 TREE_STEP 米（或低模距离变了）就重选 低模距离 + TREE_STEP 米内的树（保证低模距离内一直是低模），
+# 每种树一个 MultiMesh，容量不够才扩（2 的幂），平时只改 visible_instance_count 和实例数据。由 follow()（main 每帧调）触发，
+# 用的是上一帧的镜头位置：镜头瞬移后差一帧，那一帧离新位置近的树是 impostor（低模和 impostor 用同一个中心，不会缺树）
 func _tree_update(cam: Vector3, force := false) -> void:
 	if tree_data.is_empty() or not cam.is_finite():
 		return
-	if not force and cam.distance_to(tree_c) < TREE_STEP:
+	var lod := tree_lod * _lod_k()
+	if not force and cam.distance_to(tree_c) < TREE_STEP and is_equal_approx(lod, _tree_lod_used):
 		return
 	tree_c = cam
-	var r := tree_lod + TREE_STEP
+	_tree_lod_used = lod
+	var r := lod + TREE_STEP
 	var lists := {}
 	for cx in range(floori((cam.x - r) / TREE_IDX), floori((cam.x + r) / TREE_IDX) + 1):
 		for cz in range(floori((cam.z - r) / TREE_IDX), floori((cam.z + r) / TREE_IDX) + 1):
@@ -621,7 +626,7 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			mm0.mesh = _tree_mesh(GameData.TREE_ORDER[sp])
 			mi.multimesh = mm0
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(mi)
+			tree_root.add_child(mi)
 			tree_near[sp] = mi
 			tree_lod0.append(mi)
 		var mm := mi.multimesh
@@ -637,11 +642,16 @@ func _tree_update(cam: Vector3, force := false) -> void:
 		imp_mid.set_shader_parameter("near_c", cam)
 		imp_mid.set_shader_parameter("near_r", r)
 
-# 低模距离（米）。G8：掉帧时可以先缩短它（92 → 70）再降分辨率；恢复时传回 92 * dist_mul
+# 低模距离（米，默认 92 × dist_mul）。G8 掉帧兜底另有 lod_k（gfx 那一路的 world.lod_k，< 1 时低模距离跟着乘，见 _lod_k）
 func set_tree_lod(d: float) -> void:
 	tree_lod = d
 	if tree_c.is_finite():
 		_tree_update(tree_c, true)
+
+# 掉帧兜底的倍数：world 上有 lod_k（gfx 那一路 G8 的 lod_trim 设）就按它缩低模距离；按名字读，不依赖那边的代码
+func _lod_k() -> float:
+	var k = get(&"lod_k")
+	return clampf(float(k), 0.3, 1.0) if k != null else 1.0
 
 static func _tuft(blades: int, h: float, spread: float) -> ArrayMesh:
 	var v := PackedVector3Array()
@@ -1259,6 +1269,11 @@ func _petals() -> void:
 func follow(pos: Vector3) -> void:
 	if petals:
 		petals.global_position = pos + Vector3(0, 5, 0)
+	# 规格14 §2.7：树的近处低模按镜头位置重选（main 每帧调 follow；World 自己不定义 _process，免得和别的改动撞名）
+	if not tree_data.is_empty():
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			_tree_update(cam.global_position)
 
 func set_quality(q: int) -> void:
 	quality = q

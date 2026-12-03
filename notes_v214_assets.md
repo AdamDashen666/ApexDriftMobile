@@ -18,6 +18,15 @@
   导出时逐条对“画没画”：树干对树（全部画了），长方体按 `kinds`/`box_k` 对移动版本来就画的道具；没画的写进 `map.json` 的 `obs_vis`（`cyl` / `box` + `box_kind` / `cont` 集装箱），world.gd 用简单外形补画（集装箱用自己的箱子网格，其余按网格名上色的长方体 / 圆柱）。黑潮有障碍表后不再随机摆集装箱。
 - 护栏 / 墙 / 水泥墩碰撞带（规格14 §2.3，场景代理出 `SM_<前缀>_RailCol.glb`、`SM_Train_BarrierCol.glb`）：有就原样放进 map.glb（节点 `Col_*`），world.gd 只建碰撞不画；黑潮有 `props.json` 时护栏只画留下的。现在这些文件都还没有。
 
+## 合并时要注意（和 gfx / race 两路的 world.gd 改动）
+- World 自己**不定义 `_process`**（gfx 那一路加了 `_process` 跟雾）：树的近处低模由 `follow()` 触发（main 每帧调）。
+- gfx 的 G8 `lod_trim` 按“直接子节点里 visibility_range_begin > 0 的”缩可见距离：地形块和树都放在容器节点（`TerrainLOD`、`Trees`）下面，不会被它缩乱（地形四级靠距离互补，单独缩一级会重叠）。
+  树的低模距离改为读 `world.lod_k`（按名字读，`_lod_k()`），gfx 那边不用改；`tree_lod0` 里的近处低模没有 visibility_range_end，被它乘也没影响。
+- gfx 的地表散布（scatter.gd）读 height5.bin，向下打射线时只认 `"terrain"` 组：`terrain_body` 已加进这个组。
+- race 的 `Car.is_road_hit` 看碰撞形状 / 碰撞体的 meta `road`：地形、护栏碰撞带都没有这个 meta = 越野；race 那边 `_collision` 里给路面 / 平台 / Solid_ 加 `set_meta("road", true)` 的改动和这里给 body 起名、记 `road_body` 的改动在同一个函数里，合并时两边都留。
+- race 的掉落判定用 `World.terrain_height(x, z)`（has_method），已提供。
+- CI：`.github/workflows/build.yml` 的 iOS 任务里加了 “Bench A/B vs main” 一步（只在 `v214-*` 分支上跑，和 main 交替跑分两轮）；合并后要在 main 上比 v2.13，可以改成按 tag / 提交号取基线。
+
 ## world.gd 给别人用的接口
 - `world.terrain_height(x, z)`：Godot 坐标的地形高度（和碰撞同一套数据、同一种三角化），不在网格里返回 NAN。
 - `world.terrain_body`（地形，meta `offroad` = true）、`world.road_body`（路面 / 平台 / Solid_）、`world.wall_body`（护栏碰撞带，meta `wall`）：三个 StaticBody3D，都在第 1 层。越野判断（§1.8）按车轮射线打到的 collider 分。
