@@ -1,0 +1,40 @@
+# v2.14 assets-godot 交接笔记（地图素材流水线、地形 / 树分块、天空 / AO / 路面法线）
+
+分支：移动版 `v214-assets`（本目录），素材脚本在 UE 工作目录 `ApexDrift_wt/assets` 的分支 `v214-assets`（`Tools/mobile/build_maps.py`、`write_imports.py`）。
+重新导出：`python Tools/mobile/build_maps.py <game/assets> data Fuji Momiji Kuro Train tex sky`（Python 3.11，有 scipy；约 1 分钟），再 `python Tools/mobile/write_imports.py <game>`。
+`atlas` 这一步要先跑 `build_flora_props.py`（出 `_imp.png`），这次没动树的图集，不用跑。
+
+## 数据格式（别的代理在用，改之前先说）
+- `maps/<图>/height5.bin`：规格14 §2.1，小端 float16，第 j 行第 i 列 = UE (x0 + 5i, y0 + 5j) 的地形高度（UE z 米）；`map.json` 的 `hgrid` = `{x0, y0, dx: 5, nx, ny, file}`。
+  覆盖整个 UE 近景地形方块（= `area` 外扩 60 m，比 `area + hard_m` 大 20 m）：富士 601×601、红枫 559×559、黑潮 389×341（扩到和 UE 一样的 1940×1700 m）、游乐场 801×801。
+  - 路下的地形已经压到路面以下：按 Godot 高度图的三角化（每格对角线 (i+1,j)-(i,j+1)）逐点查导出的路面三角形，能开的路面（±9.9 m）比地形至少高 12 cm；float16 一律往下取整。路肩外坡（9.9–11.6 m）允许地形盖上去（填成浅沟，没有台阶）。
+  - float16 精度：256 m 以上 0.125 m、512 m 以上 0.25 m，都在远离道路的陡坡上（缓坡且 ≥ 256 m 的格点 < 0.2%），路附近 ≤ 3 cm。
+  - 游乐场：场地平台（边界外扩 2 m、顶面 0）下面的地形压到 −0.14 m（和场外一圈的地形一样高，平台边是 UE 那样的 14 cm 台阶）。
+- `maps/<图>/terrain_lod.bin`：远处 10 / 25 / 50 m 三级的高度（float16，同样按行存，`map.json` 的 `terrain.lods[k] = {f, nx, ny, off}`，第 c 个点在 5 m 网格的 min(c·f, n−1) 处）；路下额外压低 30 cm，只给画面用。
+  `terrain.aabb` 每块（50 格 = 250 m，行优先：块 (a, b) = 第 b 行第 a 列）各级合起来的高度范围；`terrain.skip` 不画的块（游乐场场地下面）；`terrain.hmin/hmax`。
+- `maps/<图>/trees.bin`：全部的树（不再按离赛道取舍），每棵 8 个 float32：x, y, z（UE 米）、yaw（弧度）、scale、树种（GameData.TREE_ORDER）、变体、远处保留（0/1）。`trees_near.bin` / `trees_far.bin` 删了。
+- `data/checkpoints.json`：主工程 `Tools/net/checkpoints.json` 原样拷来（`data` 这一步；合并时以最新的为准，race-godot 也拷同一份）。
+- `maps/<图>/obstacles.json`：场景代理生成 `RawAssets/Maps/<图>/obstacles.json` 后重跑那张图就会拷进来（现在四张老图都还没有）。
+  导出时逐条对“画没画”：树干对树（全部画了），长方体按 `kinds`/`box_k` 对移动版本来就画的道具；没画的写进 `map.json` 的 `obs_vis`（`cyl` / `box` + `box_kind` / `cont` 集装箱），world.gd 用简单外形补画（集装箱用自己的箱子网格，其余按网格名上色的长方体 / 圆柱）。黑潮有障碍表后不再随机摆集装箱。
+- 护栏 / 墙 / 水泥墩碰撞带（规格14 §2.3，场景代理出 `SM_<前缀>_RailCol.glb`、`SM_Train_BarrierCol.glb`）：有就原样放进 map.glb（节点 `Col_*`），world.gd 只建碰撞不画；黑潮有 `props.json` 时护栏只画留下的。现在这些文件都还没有。
+
+## world.gd 给别人用的接口
+- `world.terrain_height(x, z)`：Godot 坐标的地形高度（和碰撞同一套数据、同一种三角化），不在网格里返回 NAN。
+- `world.terrain_body`（地形，meta `offroad` = true）、`world.road_body`（路面 / 平台 / Solid_）、`world.wall_body`（护栏碰撞带，meta `wall`）：三个 StaticBody3D，都在第 1 层。越野判断（§1.8）按车轮射线打到的 collider 分。
+- `world.set_tree_lod(d)`：近处低模距离（默认 92 × dist_mul），G8 掉帧时可先缩短。
+- `world.hdata` / `hg_*`：高度网格本身。
+
+## 实现要点（不看代码不容易知道的）
+- 地形碰撞：一整张 HeightMapShape3D。Godot 4.7.2 的 Jolt（`modules/jolt_physics/shapes/jolt_height_map_shape_3d.cpp`）只要宽 = 深 ≥ 4 就建真正的高度场，不要求 2 的幂（Jolt 自己把边补到块大小 2 的倍数，补的点无碰撞）；宽 ≠ 深退回三角网格。所以长方形的图（黑潮）补成正方形（补的部分在 y > 780，比赛区域外）。
+  格距靠节点缩放：数据存 1/5 高度（`update_map_data_from_image(img, 0, 0.2)`）、CollisionShape3D 等比缩放 5——Jolt 在形状自己的坐标里判“有效边”，不等比缩放（5,1,5）会把坡度放大 5 倍、平缓处的边也当成硬边。
+- 可见地形：每级一个共用网格（`_grid_mesh`），块节点只是位置不同；顶点高度在 `Mats.TERRAIN` 的 vertex() 里 texelFetch 高度图，块在数据边外的顶点收到边上；四级的 MeshInstance3D 用同一个 custom_aabb，visibility_range 互补（300 / 600 / 1300 m，乘 dist_mul，margin 0——有 margin 时刚建出来的块在过渡带里会两级都不画）。可见距离按包围盒中心的三维距离算。
+- 树：近处低模每种一个 MultiMesh，镜头每走 12 m 重选 104 m 内的树（`_process`，process_priority 200 排在镜头后面）；中格 256 m 是全部树的 impostor（中心离镜头 800 m 内），远格 1024 m 只画 55%（游乐场 50%）放大 1.12 倍，逐棵画到 1500 m。
+  互补靠 impostor 着色器（运行时在 `Mats.IMPOSTOR` 的 vertex() 开头插代码，原文不动）：中格收掉离 `near_c` < `near_r` 的实例；远格收掉“所在中格可见”的实例（中格包围盒中心的高度统一放在 `mid_y`，着色器用同一个点算）和 1500 m 外的。镜头位置用 `MAIN_CAM_INV_VIEW_MATRIX`（阴影那一遍也是主镜头）。
+- G2：天空反射源 `sky/<名>_rad.png` = 1024×512 RGBE（Godot 把 .hdr 原样存成 RGBE9995、每张进 pck 2 MB；PNG 0.23–0.52 MB），无损导入（write_imports.py 特判 `_rad.png`），`Mats.SKY` 立方图分支 texelFetch 解码 + 手动双线性。手机辐射度贴图还是 128（`set_weather` 里的 `radiance_size` 归 gfx 那一路，规格 G2 要 256）。
+- G3：路面 / 路肩顶点色 = 烘焙 AO（树冠下 −42%、护栏脚 0.70），着色器 `pow(COLOR.r, 2.2)`；`ground.jpg` 乘地形天空可见度（16 个方位最大仰角，线性 0.35 + 0.65·V^1.5）。
+- G6：`tex/asphalt_n.png`（R 细节、G/B 法线 X/Y，OpenGL 约定，源图 asphalt_04 nor_dx 绿通道取反），ASTC 高质量；路面着色器 `NORMAL_MAP`，标线 / 积水 / 冰面处更平；平场、标线只用 R。采样器数量没变。
+
+## 状态 / 待办
+- 见文末“CI 结果”。
+- 等场景代理：四张老图的 `obstacles.json`、`RailCol` / `BarrierCol` 碰撞带、红枫和黑潮修过的地形（直线断崖 / 窄沟）、黑潮 `props.json`、游乐场出口——出来后重跑对应的图（`build_maps.py <game/assets> Fuji Momiji Kuro Train`）再推 CI。
+- 黑潮的仓库、维修区、看台、龙门架、起重机、悬崖和石头移动版没有模型，有障碍表后先用上色的长方体补画；要好看得把 UE 的源网格（`RawAssets/Models/{overhead_crane,coastal_cliff_*,boulder_01,coast_rocks_05}` 等）减面转成移动版道具。

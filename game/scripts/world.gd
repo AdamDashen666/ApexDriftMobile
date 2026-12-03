@@ -29,7 +29,8 @@ var hg_nx := 0
 var hg_ny := 0
 var hg_x0 := 0.0             # 网格原点（Godot x = UE x0）
 var hg_z0 := 0.0             # （Godot z = UE y0）
-const TERRAIN_LOD := [300.0, 600.0, 1300.0]   # 块中心离镜头多远换下一级（5 → 10 → 25 → 50 m 网格），乘 dist_mul
+# 地形分级距离（乘 dist_mul）：250 m 小块中心 300 m 内 5 m 网格、外面 10 m；500 m 中块中心 650 m 外换 25 m；1000 m 大块中心 1500 m 外换 50 m
+const TERRAIN_LOD := [300.0, 650.0, 1500.0]
 
 # 树（规格14 §2.7）：全区域分块。近处低模按镜头位置重建（每种树一个 MultiMesh，镜头每走 TREE_STEP 米重选一次 tree_lod 米内的树），
 # 中格（256 m）画全部树的 impostor，远格（1024 m）画一部分树的 impostor；两两互补（impostor 着色器里把交给别的一级画的实例收掉）
@@ -73,10 +74,15 @@ func load_map(id: String) -> void:
 	var scn: PackedScene = load(dir + "map.glb")
 	var root := scn.instantiate()
 	var road_faces := PackedVector3Array()
+	var wall_faces := PackedVector3Array()
 	var solids: Array = []
 	for node in root.find_children("*", "MeshInstance3D", true, false):
 		var mi: MeshInstance3D = node
 		var nm := String(mi.name)
+		if nm.begins_with("Col_"):
+			# 规格14 §2.3：护栏 / 墙 / 水泥墩的碰撞带，只碰撞不画（画面是 Rail_ 和道具）
+			wall_faces.append_array(mi.mesh.get_faces())
+			continue
 		for s in mi.mesh.get_surface_count():
 			var m: Material = mi.mesh.surface_get_material(s)
 			var key := (m.resource_name if m else "X_Prop").replace("X_", "")
@@ -102,6 +108,7 @@ func load_map(id: String) -> void:
 		add_child(mi)
 	root.free()
 	_collision(road_faces, solids)
+	_walls(wall_faces)
 	_terrain(dir)
 	_trees(dir)
 	_clutter(dir)
@@ -166,10 +173,33 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 			cs3.transform = mi.transform   # 切块的网格节点不在原点
 			body.add_child(cs3)
 
+# 规格14 §2.3：护栏 / 墙 / 水泥墩的碰撞带（map.glb 里 Col_ 开头的节点，场景代理和 UE 用同一份网格）。
+# 单独一个 StaticBody3D（world.wall_body，meta wall），竖直面，车撞上去走 car.gd 的撞墙结算
+var wall_body: StaticBody3D
+
+func _walls(faces: PackedVector3Array) -> void:
+	if faces.is_empty():
+		return
+	wall_body = StaticBody3D.new()
+	wall_body.name = "Walls"
+	wall_body.collision_layer = 1
+	wall_body.collision_mask = 0
+	wall_body.set_meta("wall", true)
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.15
+	wall_body.physics_material_override = pm
+	add_child(wall_body)
+	var cs := CollisionShape3D.new()
+	var sh := ConcavePolygonShape3D.new()
+	sh.backface_collision = true
+	sh.set_faces(faces)
+	cs.shape = sh
+	wall_body.add_child(cs)
+
 # ------------------------------------------------------------------ 地形（规格14 §2.1、§2.7）
 # height5.bin → ① 地形碰撞（HeightMapShape3D）② CPU 一份高度（terrain_height）③ 近处 5 m 可见网格的高度图；
-# terrain_lod.bin → 远处 10 / 25 / 50 m 三级的高度图（路下额外压低）。可见地形按 250 m 一块，每块四级各一个 MeshInstance3D，
-# 按块中心离镜头的距离由渲染器自己切换（visibility_range，四级包围盒相同、互补，没有过渡带）
+# terrain_lod.bin → 远处 10 / 25 / 50 m 三级的高度图（路下额外压低）。可见地形 250 m 一块（5 / 10 m 两级）+ 500 m 中块 + 1000 m 大块，
+# 按块中心离镜头的距离由渲染器自己切换（visibility_range + visibility_parent，互补、margin 0，没有过渡带），每级块边带裙边
 func _terrain(dir: String) -> void:
 	var hg: Dictionary = meta.get("hgrid", {})
 	var tm: Dictionary = meta.get("terrain", {})
@@ -205,46 +235,75 @@ func _terrain(dir: String) -> void:
 	var gr: Texture2D = Mats.tex("grass.jpg")
 	var ch := int(tm["chunk"])
 	var lmats: Array = []
-	var grids: Array = []
 	for k in texs.size():
 		var cm := 5.0 * float(fs[k])
 		lmats.append(Mats.make("terrain", Mats.TERRAIN, {"ground": gtex, "detail": gr, "hmap": texs[k], "org": Vector2(hg_x0, hg_z0), "cell": cm, "fstep": float(fs[k]),
 			"csize": sizes[k], "fmax": Vector2(hg_nx - 1, hg_ny - 1), "skirt": 1.0 + 0.32 * cm,
 			"gbox": Vector4(float(gb[0]), float(gb[1]), 1.0 / float(gb[2]), 1.0 / float(gb[2]))}))
-		grids.append(_grid_mesh(ch / int(fs[k]), cm))
 	mats["Terrain"] = lmats[0]
+	# 三层（HLOD，visibility_parent）：250 m 小块出 5 m / 10 m 两级；2×2 小块合成 500 m 的中块（25 m 网格），4×4 合成 1000 m 的大块（50 m 网格）。
+	# 大块中心离镜头 ≥ 大块距离时画大块；近了画它的中块（中块中心 ≥ 中块距离时）；再近画小块。远处一块一次 draw，比全用 250 m 块少一半多
+	var size := 5.0 * ch
+	var g0 := _grid_mesh(ch, 5.0 * float(fs[0]))
+	var g1 := _grid_mesh(ch / int(fs[1]), 5.0 * float(fs[1]))
+	var gp := _grid_mesh(ch * 2 / int(fs[2]), 5.0 * float(fs[2]))
+	var gq := _grid_mesh(ch * 4 / int(fs[3]), 5.0 * float(fs[3]))
 	var skip := {}
 	for s in tm.get("skip", []):
 		skip[int(s)] = true
 	var ncx := int(tm["ncx"])
 	var ncz := int(tm["ncz"])
 	var aabb: Array = tm["aabb"]
-	var size := 5.0 * ch
-	var rng: Array = []
-	for r in TERRAIN_LOD:
-		rng.append(float(r) * dist_mul)
+	var r0 := float(TERRAIN_LOD[0]) * dist_mul
+	var rp := float(TERRAIN_LOD[1]) * dist_mul
+	var rq := float(TERRAIN_LOD[2]) * dist_mul
+	# 中块 / 大块的高度范围 = 它下面小块的合集（裙边最多往下 17 m）
+	var pr := {}
+	var qr := {}
 	for b in ncz:
 		for a in ncx:
 			var ci := b * ncx + a
 			if skip.has(ci):
 				continue
 			var hb: Array = aabb[ci]
-			# 四级共用同一个包围盒（裙边最多往下 17 m）：可见距离按包围盒中心算，四级才会正好互补
-			var box := AABB(Vector3(0.0, float(hb[0]) - 18.0, 0.0), Vector3(size, float(hb[1]) - float(hb[0]) + 18.0, size))
-			var pos := Vector3(hg_x0 + a * size, 0.0, hg_z0 + b * size)
-			for k in grids.size():
-				var mi := MeshInstance3D.new()
-				mi.mesh = grids[k]
-				mi.material_override = lmats[k]
-				mi.position = pos
-				mi.custom_aabb = box
-				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
-				if k > 0:
-					mi.visibility_range_begin = rng[k - 1]
-				if k < grids.size() - 1:
-					mi.visibility_range_end = rng[k]
-				add_child(mi)
+			for d in [[pr, Vector2i(a / 2, b / 2)], [qr, Vector2i(a / 4, b / 4)]]:
+				var dd: Dictionary = d[0]
+				var key: Vector2i = d[1]
+				var o: Vector2 = dd.get(key, Vector2(1e9, -1e9))
+				dd[key] = Vector2(minf(o.x, float(hb[0]) - 18.0), maxf(o.y, float(hb[1])))
+	var qn := {}
+	for key in qr:
+		qn[key] = _terrain_block(gq, lmats[3], key, size * 4.0, qr[key], rq, 0.0, null)
+	var pn := {}
+	for key in pr:
+		pn[key] = _terrain_block(gp, lmats[2], key, size * 2.0, pr[key], rp, 0.0, qn[Vector2i(key.x / 2, key.y / 2)])
+	for b in ncz:
+		for a in ncx:
+			var ci := b * ncx + a
+			if skip.has(ci):
+				continue
+			var hb: Array = aabb[ci]
+			var lh := Vector2(float(hb[0]) - 18.0, float(hb[1]))
+			var par: MeshInstance3D = pn[Vector2i(a / 2, b / 2)]
+			_terrain_block(g0, lmats[0], Vector2i(a, b), size, lh, 0.0, r0, par)
+			_terrain_block(g1, lmats[1], Vector2i(a, b), size, lh, r0, 0.0, par)
+
+# 一块地形：网格节点放在块的角上，包围盒按块的高度范围（同一块的各级包围盒相同 → 可见距离按同一个中心算，正好互补）。
+# begin / end：可见距离（0 = 不限）；parent：HLOD 的上一层（它因为离得近而不画时这一块才画）
+func _terrain_block(mesh: Mesh, mat: Material, key: Vector2i, size: float, lh: Vector2, begin: float, end: float, parent: MeshInstance3D) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = Vector3(hg_x0 + key.x * size, 0.0, hg_z0 + key.y * size)
+	mi.custom_aabb = AABB(Vector3(0.0, lh.x, 0.0), Vector3(size, lh.y - lh.x, size))
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	mi.visibility_range_begin = begin
+	mi.visibility_range_end = end
+	add_child(mi)
+	if parent != null:
+		mi.visibility_parent = mi.get_path_to(parent)
+	return mi
 
 # 一块地形的共用网格：(cells+1)² 个格点（y = 0），对角线 (i+1, j)-(i, j+1)，和 HeightMapShape3D / Jolt 的三角化一样；
 # 四边另加一圈裙边（每边一排上沿 y = 0、一排下沿 y = -1，着色器把下沿往下拉），面朝块外
@@ -764,13 +823,43 @@ func _obs_vis() -> void:
 		var bm := BoxMesh.new()
 		bm.size = Vector3.ONE
 		bm.material = Mats.make("vcol", Mats.VCOL, {"rough": 0.85, "spec": 0.25, "raw": 1.0})
+		var bkind: Array = ov.get("box_kind", [])
 		var xfs2: Array = []
 		var cols2: Array = []
-		for b in box:
+		for q in box.size():
+			var b: Array = box[q]
 			var hz := float(b[5])
 			xfs2.append(Transform3D(Basis(Vector3.UP, -deg_to_rad(float(b[6]))).scaled(Vector3(2.0 * float(b[3]), 2.0 * hz, 2.0 * float(b[4]))), Vector3(float(b[0]), float(b[2]) + hz, float(b[1]))))
-			cols2.append(Color(0.46, 0.43, 0.38))
+			cols2.append(_obs_color(String(bkind[q]) if q < bkind.size() else ""))
 		_multi(bm, xfs2, 220.0, 900.0, true, cols2)
+	# 集装箱（黑潮）：按障碍表的位置、朝向、尺寸画（UE 的 40 尺箱子 12.2 m 长），颜色按位置挑
+	var cont: Array = ov.get("cont", [])
+	if cont.size() > 0:
+		var pal := [Color(0.45, 0.06, 0.03), Color(0.03, 0.13, 0.32), Color(0.62, 0.30, 0.03), Color(0.05, 0.25, 0.12), Color(0.35, 0.36, 0.37)]
+		var xfs3: Array = []
+		var cols3: Array = []
+		for c in cont:
+			var rot := Basis(Vector3.UP, -deg_to_rad(float(c[6])))
+			var bx: Vector3 = rot * Vector3(1, 0, 0)       # 箱子自己的 x（UE），短边
+			var bz: Vector3 = rot * Vector3(0, 0, 1)       # 箱子自己的 y（UE），长边
+			# 网格长边在自己的 x（半长 3.03）、短边在 z（半宽 1.22）、高 2.6；列向量 (长边, 上, −短边) 保持右手系
+			var bs := Basis(bz * (float(c[4]) / 3.03), Vector3.UP * (2.0 * float(c[5]) / 2.6), -bx * (float(c[3]) / 1.22))
+			xfs3.append(Transform3D(bs, Vector3(float(c[0]), float(c[2]), float(c[1]))))
+			cols3.append(pal[int(absf(float(c[0]) * 0.73 + float(c[1]) * 1.37)) % pal.size()])
+		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols3)
+
+static func _obs_color(kind: String) -> Color:
+	if kind.contains("Warehouse"):
+		return Color(0.50, 0.53, 0.56)
+	if kind.contains("PitGarage") or kind.contains("Grandstand"):
+		return Color(0.72, 0.72, 0.70)
+	if kind.contains("Gantry") or kind.contains("Floodlight"):
+		return Color(0.30, 0.30, 0.32)
+	if kind.contains("crane"):
+		return Color(0.80, 0.56, 0.08)
+	if kind.contains("cliff") or kind.contains("rock") or kind.contains("boulder"):
+		return Color(0.40, 0.38, 0.35)
+	return Color(0.46, 0.43, 0.38)
 
 func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, col: Color) -> void:
 	for tri in [[a, b, c], [a, c, d]]:
