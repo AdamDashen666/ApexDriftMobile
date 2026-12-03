@@ -270,7 +270,7 @@ jobs:
   # 提交信息里带 [ipa] 或手动触发时才出包
   ios:
     name: iOS (unsigned IPA)
-    needs: preview
+    # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
     if: contains(github.event.head_commit.message, '[ipa]') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 70
@@ -436,7 +436,7 @@ jobs:
   # （用 scripts/set-android-signing.sh 设置）；没配就每次临时生成调试密钥库，签名每次都不同，覆盖安装前要先卸载旧版。
   android:
     name: Android (signed APK)
-    needs: preview
+    # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
     if: contains(github.event.head_commit.message, '[apk]') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -672,7 +672,7 @@ jobs:
   # 在真 Mac 上测这个 dmg 的是下面的 mac_test：排不上不影响出包。
   mac:
     name: macOS dmg (built on Linux)
-    needs: preview
+    # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
     if: contains(github.event.head_commit.message, '[mac]') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
