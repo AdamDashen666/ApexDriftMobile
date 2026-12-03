@@ -1,7 +1,7 @@
 {
  "version": 2,
  "content": "2.14",
- "comment": "联机竞速道具表（v2.14 起 45 个 + 只有恶作剧会发的 dud）。数值唯一来源：UE 手写表和 Godot 生成表都要和这里逐项一致（各自的离线测试开头比对）。规则见 Tools/SPEC_v2.13.md §1、Tools/SPEC_v2.14.md §8 和 LAN_PROTOCOL.md“道具”。权重 w = [a, b] → a + b·f，f = (名次 − 1) / max(1, 人数 − 1)（0 = 第一，1 = 最后），负数按 0 算（dud 是 [0, 0]，永远抽不到）。bit = 车辆记录第 59 字节里这个道具效果用的位；bit_window_s = 合法 use 之后这一位最多亮多久不算异常。relax = 房主给使用者开的反作弊放宽窗口（从核对通过的 use / 事件起 window_s 秒）；victim_relax = 给被打中的人开的。",
+ "comment": "联机竞速道具表（v2.13 起 25 个，v2.14 起 45 个 + 只有恶作剧会发的哑炮 dud，权重 [0, 0] 永远抽不到）。数值唯一来源：UE 手写表和 Godot 生成表都要和这里逐项一致（各自的离线测试开头比对）。规则见 Tools/SPEC_v2.13.md §1、Tools/SPEC_v2.14.md §8 和 LAN_PROTOCOL.md“道具”。权重 w = [a, b] → a + b·f，f = (名次 − 1) / max(1, 人数 − 1)（0 = 第一，1 = 最后），负数按 0 算。bit = 车辆记录第 59 字节里这个道具效果用的位（子弹头和幽灵共用 bit5）；bit_window_s = 合法 use 之后这一位最多亮多久不算异常。relax = 房主给使用者开的反作弊放宽窗口（从核对通过的 use / 事件起 window_s 秒）；victim_relax = 给被打中的人开的。v2.14 新增的事件字段（side、v、seed、ref、from、item、refl）不在表里，见规格14 §8.1。",
  "items": [
   {"id": "nitro", "name": "氮气", "desc": "1.8 秒推背加速", "cls": "self", "w": [6, 14], "bit": 0, "bit_window_s": 4.5, "p": {"acc": 9, "dur": 1.8, "cap_top": 1.08}, "relax": {}},
   {"id": "oil", "name": "油渍", "desc": "往身后放一滩油，压上去会打滑", "cls": "drop", "w": [10, -6], "p": {"back": 6, "radius": 2.6, "ttl": 25, "spin_s": 1.3, "speed_mul": 0.7, "yaw_deg": 240}, "relax": {}},

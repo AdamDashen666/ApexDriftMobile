@@ -6,6 +6,8 @@
 - §4.2 客户端查房主：对房主的车（CARS 里槽 0）跑和房主查别人一样的整套检查（车速、加速、瞬移、进度、时钟、效果位），
   放宽按收到的 EFFECT 和房主转发来的道具事件 / use 一样开；效果位按房主转发来的他自己的合法 use 核对。
   成绩：房主报的 finish_ms 物理上不可能，或者他冲线时最近 3 秒的最大进度 < 3 × 赛道长 − 300，直接记满 20（要知道赛道长）。
+  规格14 §1.12：完成时间 < 圈数 × L_min ÷ (极速 × 1.12)，或冲线前 3 秒内最大进度 < 圈数 × L_route − 300（finish_bad）；
+  L_route / L_min 是房间地图在 checkpoints.json 的 route_m / min_m（客户端收到 ROOM_STATE 时 set_track），进度检查也按 L_route。
   记 host_flag（同样的分值，每秒 −1），到 20：联网房间先发中转的 REPORT（§4.4），再 LEAVE 3 次、离开。
   时钟：客户端只有房主这一个对象，规格要求“本机时钟自检也正常时才计分”；参考端没有本机时钟自检，照常计分。
   放宽信息兜底（防误判）：房主在 ROOM_STATE 里带 "fx"（还没结束的放宽窗口，fx_encode），客户端换成本地时刻合进放宽表
@@ -99,6 +101,13 @@ def relaxed(reason, et, wins):
     return False
 
 
+def finish_bad(fin_ms, tms, route, min_len, laps, recent):
+    """成绩下限（规格14 §1.12，房主查别人、客户端查房主共用）：完成时间 < 圈数 × L_min ÷ (极速 × 1.12) × 1000 毫秒（物理上不可能），
+    或冲线前 3 秒内最大进度 recent < 圈数 × L_route − 300 米。min_len ≤ 0 时按 L_route"""
+    lm = min_len if min_len > 0 else route
+    return fin_ms < laps * lm / (tms * 1.12) * 1000 or recent < laps * route - 300
+
+
 def close_payload(why):
     """房主自查关房（§4.1）的 LEAVE 内容"""
     return {"closed": True, "reason": HOST_CHEAT, "why": str(why)[:24]}
@@ -112,13 +121,15 @@ def is_host_cheat_close(j):
 class HostWatch:
     """客户端查房主（§4.2）。cc / scores = 客户端那一份 CarCheck / Scores（槽 0 就是房主，分数就是 host_flag）"""
 
-    def __init__(self, cc, scores, track_len=0.0, check_finish=True, log=None):
+    def __init__(self, cc, scores, track_len=0.0, check_finish=True, log=None, min_len=0.0, laps=3):
         self.cc, self.cs = cc, scores
         self.log = log or (lambda ev, **kw: None)
         self.pend_t = None         # host_flag 到 20、开始待确认的时刻（None = 没在待确认）
         self.pends = 0             # 进过几次待确认 / 取消过几次（测试看）
         self.cancels = 0
-        self.track_len = float(track_len or 0.0)
+        self.track_len = float(track_len or 0.0)   # L_route（进度检查、冲线前 3 秒的最大进度；0 = 不知道，这两条不查）
+        self.min_len = float(min_len or 0.0)       # L_min（成绩下限，规格14 §1.12；0 = 按 L_route）
+        self.laps = int(laps or 3)
         self.check_finish = check_finish
         self.uses = {}             # 房主合法使用自用道具的时刻：道具 id -> 时刻（效果位核对用）
         self.fin_checked = False
@@ -130,6 +141,10 @@ class HostWatch:
     def new_race(self):
         self.uses.clear()
         self.fin_checked = False
+
+    def set_track(self, route, min_len, laps=3):
+        """客户端从 ROOM_STATE 的 map 知道房间地图后更新 L_route / L_min / 圈数（规格14 §1.14）"""
+        self.track_len, self.min_len, self.laps = float(route or 0.0), float(min_len or 0.0), int(laps or 3)
 
     def flag(self):
         return self.cs.get(0)
@@ -159,8 +174,7 @@ class HostWatch:
             if fin < 0:
                 return []
             self.fin_checked = True
-            L = self.track_len
-            if fin < 3 * L / (tms * 1.12) * 1000 or self.cc.recent_dist(0, t) < 3 * L - 300:
+            if finish_bad(fin, tms, self.track_len, self.min_len, self.laps, self.cc.recent_dist(0, t)):
                 self.cs.add(0, LEAVE_AT, "成绩不可能", t)
                 self.peak = max(self.peak, self.flag())
                 # 一次记满 20：当场判定，不走两步确认（host_flag 照常衰减，正好 20 的待确认一下就会被减到 20 以下取消）

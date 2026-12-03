@@ -1,5 +1,5 @@
 # 自动生成，不要手改：改 tools/net/chaos_effects.json（UE 工程 Tools/net/ 的副本）后运行 python scripts/gen_chaos_table.py
-# 随机效果总表（规则见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2 和 SPEC_v2.14.md §8）。Godot / UE / Python 参考端用同一份数值，
+# 随机效果总表（规则见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2 和 tools/SPEC_v2.14.md §8）。Godot / UE / Python 参考端用同一份数值，
 # --chaostest 开头逐项和 chaos_effects.json 比对。race_only = 要赛道样条（自由驾驶不出）；items_only = 只在房间开了道具时出；
 # min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（bomb_pass / bomb_boom / box_tag，不参加抽取、不进“最近抽过”）
 class_name ChaosTable

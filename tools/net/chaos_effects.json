@@ -6,7 +6,7 @@
  "relax_pad_s": 3,
  "teleport_grace_s": 2,
  "content": "2.14",
- "comment": "v2.14：81–100 是新加的 20 个、box_tag 是新的内部效果（规则见 CHAOS_EFFECTS.md 和 Tools/SPEC_v2.14.md §8；51–80 是 v2.13 加的，见 Tools/SPEC_v2.13.md §2）。race_only = 要赛道样条（自由驾驶不出）；items_only = 只在房间开了道具时出；min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（不参加抽取、不算最近抽过）。",
+ "comment": "v2.14：81–100 是新加的 20 个（规则见 Tools/SPEC_v2.14.md §8），box_tag 是活体道具箱的内部效果；v2.13：51–80（规则见 CHAOS_EFFECTS.md 和 Tools/SPEC_v2.13.md §2）。race_only = 要赛道样条（自由驾驶不出）；items_only = 只在房间开了道具时出；min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（bomb_pass / bomb_boom / box_tag：不参加抽取、不算最近抽过）。",
  "effects": [
   {"id": "slow50", "name": "龟速", "target": "one", "dur": 30, "cat": "speed", "p": {"top": 0.5, "acc": 0.5}, "relax": {}},
   {"id": "rocket", "name": "火箭引擎", "target": "one", "dur": 30, "cat": "speed", "p": {"top": 6.0, "acc": 3.0, "flame": true, "ccd": true}, "relax": {"speed": 6.6}},

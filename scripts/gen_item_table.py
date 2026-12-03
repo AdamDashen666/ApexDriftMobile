@@ -33,7 +33,7 @@ def main():
 
     lines = [
         "# 自动生成，不要手改：改 tools/net/items.json（UE 工程 Tools/net/ 的副本）后运行 python scripts/gen_item_table.py",
-        "# 联机道具总表（规则见 tools/net/LAN_PROTOCOL.md“道具”、tools/SPEC_v2.13.md §1 和 SPEC_v2.14.md §8）。Godot / UE / Python 参考端用同一份数值，",
+        "# 联机道具总表（规则见 tools/net/LAN_PROTOCOL.md“道具”、tools/SPEC_v2.13.md §1 和 tools/SPEC_v2.14.md §8）。Godot / UE / Python 参考端用同一份数值，",
         "# --itemtest 开头逐项和 items.json 比对。权重 w = [a, b] → a + b·f（f = (名次 − 1) / max(1, 人数 − 1)，负数按 0；dud 是 [0, 0]，只会被恶作剧放进账本）",
         "class_name ItemTable",
         "",
