@@ -80,6 +80,7 @@ func load_map(id: String) -> void:
 	_props()
 	if meta.has("dyn"):
 		_dynamic(dir)
+	_scatter_setup(dir)
 
 func _make_mats(dir: String) -> void:
 	var det: Texture2D = Mats.tex("asphalt.jpg")
@@ -600,6 +601,7 @@ func moved_props() -> int:
 
 # ------------------------------------------------------------------ 天气
 func set_weather(idx: int) -> void:
+	weather_i = idx
 	wx = GameData.weather(map_id, idx)
 	var p := deg_to_rad(wx["pitch"])
 	var y := deg_to_rad(wx["yaw"])
@@ -621,8 +623,8 @@ func set_weather(idx: int) -> void:
 	sm.set_shader_parameter("warm", float(wx["warm"]))
 	var sky := Sky.new()
 	sky.sky_material = sm
-	# Mac 好画质档：车漆 / 水面上的天空反射更清楚（每次换天气只算一次）
-	sky.radiance_size = Sky.RADIANCE_SIZE_256 if Desk.hq(quality) else Sky.RADIANCE_SIZE_128
+	# 车漆清漆、水面上的天空反射：手机 256、Mac 好画质档 512（规格14 §4.2 G2；每次换天气只算一次）
+	sky.radiance_size = _radiance_size()
 	sky.process_mode = Sky.PROCESS_MODE_QUALITY
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -630,18 +632,7 @@ func set_weather(idx: int) -> void:
 	env.ambient_light_sky_contribution = 1.0
 	env.ambient_light_energy = 0.78 * float(wx["ambient"])
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.80 * float(wx["exposure"])
-	env.tonemap_white = 6.0
-	env.fog_enabled = true
-	env.fog_light_color = wx["fog"]
-	env.fog_light_energy = 1.0
-	env.fog_sun_scatter = 0.0
-	env.fog_density = wx["fog_d"]
-	env.fog_aerial_perspective = 0.0
-	env.fog_sky_affect = 0.0
-	env.adjustment_enabled = false
-	env.glow_enabled = false
+	_env_look()
 	for nm in ["Road"]:
 		mats[nm].set_shader_parameter("wet", float(wx["wet"]))
 	mats["Prop"].set_shader_parameter("emit", 2.2 if wx["night"] else 0.35)
@@ -654,28 +645,44 @@ func set_weather(idx: int) -> void:
 	if cx_ice > 0.0:
 		chaos_ice(cx_ice)
 
-# Mac 好画质档的后期：柔和泛光（夜里的灯、霓虹、车灯）+ 按天气的饱和度和一点对比度。手机上都关着（省电）。
-# 随机效果“黑白电影”开着时（cx_gray > 0）手机上也打开色彩调整去色
+# 后期。Mac 好画质档：柔和泛光（夜里的灯、霓虹、车灯）+ 色彩调整。
+# 手机（规格14 §4.2 G10）：只在夜图开泛光（流畅档、掉帧兜底 lod_k < 1 时不开）；G4：手机也按天气调饱和度 / 对比度（Gfx.tone）。
+# 随机效果“黑白电影”开着时（cx_gray > 0）照样打开色彩调整去色
 func _post() -> void:
 	var on := Desk.hq(quality)
-	env.glow_enabled = on and not cheap      # 掉帧兜底（cheap_shadows）关泛光，色彩调整照旧
-	env.adjustment_enabled = on or cx_gray > 0.0
+	var night: bool = wx.get("night", false)
+	var phone_glow := Gfx.on and night and not Desk.active and quality >= 1 and lod_k >= 1.0
+	env.glow_enabled = (on and not cheap) or phone_glow      # Mac 掉帧兜底（cheap_shadows）关泛光，色彩调整照旧
+	env.adjustment_enabled = adjust_base() or cx_gray > 0.0
 	if wx.is_empty():
 		return
 	if on:
-		var night: bool = wx["night"]
 		env.glow_intensity = 0.75 if night else 0.45
 		env.glow_strength = 0.9
 		env.glow_bloom = 0.06 if night else 0.02
 		env.glow_hdr_threshold = 0.9 if night else 1.15
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
-		env.adjustment_brightness = 1.0
+	elif phone_glow:
+		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点；只开 2–4 级（每多一级多一遍模糊）
+		env.glow_intensity = 1.0
+		env.glow_strength = 1.1
+		env.glow_bloom = 0.0
+		env.glow_hdr_threshold = 0.85
+		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+		for i in 7:
+			env.set_glow_level(i, [0.0, 0.7, 0.5, 0.25, 0.0, 0.0, 0.0][i])
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.0
+	env.adjustment_saturation = 1.0
+	if Gfx.on and Gfx.tone != Gfx.TONE_V213 and not look.is_empty():
+		if Gfx.tone == Gfx.TONE_AGX:
+			env.adjustment_saturation = float(look["agx_sat"])
+		else:
+			env.adjustment_contrast = float(look["con"])
+			env.adjustment_saturation = float(look["sat"])
+	elif on:
 		env.adjustment_contrast = 1.05
 		env.adjustment_saturation = float(wx.get("sat", 1.05))
-	else:
-		env.adjustment_brightness = 1.0
-		env.adjustment_contrast = 1.0
-		env.adjustment_saturation = 1.0
 	if cx_gray > 0.0:
 		env.adjustment_saturation *= 1.0 - cx_gray
 		env.adjustment_contrast = lerpf(env.adjustment_contrast, 1.15, cx_gray)
@@ -714,7 +721,11 @@ func _chaos_env() -> void:
 	sun.light_energy = 0.92 * float(wx["energy"]) * lk
 	env.ambient_light_energy = 0.78 * float(wx["ambient"]) * lk
 	env.background_energy_multiplier = lk
-	var fc: Color = wx["fog"]
+	# 空气透视、太阳散射（规格14 §4.2 G1）在大雾里淡掉：浓雾不该透出天空色。留一点点不到 0，免得着色器换一套特化（换的那一下要编管线）
+	var ap0 := float(look.get("ap", 0.0))
+	var sun0 := float(look.get("sun", 0.0))
+	var ap := maxf(ap0 * (1.0 - cx_fog_k), 0.002) if ap0 > 0.0 else 0.0
+	var fc: Color = Gfx.fog_base(wx, ap) if Gfx.on else wx["fog"]
 	var fd := float(wx["fog_d"])
 	if cx_fog_k > 0.0 and cx_fog_m > 0.0:
 		# 指数雾 1 − e^(−距离·密度)：能见度那么远处 90% 是雾（和平时的天气雾同一条管线，不多编着色器）
@@ -723,6 +734,8 @@ func _chaos_env() -> void:
 	env.fog_light_color = Color(fc.r * lk, fc.g * lk, fc.b * lk)
 	env.fog_density = fd
 	env.fog_sky_affect = cx_fog_k
+	env.fog_aerial_perspective = ap
+	env.fog_sun_scatter = maxf(sun0 * (1.0 - cx_fog_k), 0.002) if sun0 > 0.0 else 0.0
 
 func _lamps() -> void:
 	for l in lamps:
@@ -814,6 +827,8 @@ func set_quality(q: int) -> void:
 		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][q]
 	for g in grass_nodes:
 		g.visible = q >= 1
+	if scatter != null:
+		scatter.set_quality(q)
 	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
 	for tnode in tree_lod0:
 		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -828,3 +843,101 @@ func cheap_shadows(on: bool) -> void:
 		return
 	cheap = on
 	set_quality(quality)
+
+# ------------------------------------------------------------------ 画质（规格14 §4.2，参数在 gfx.gd）
+var weather_i := 0           # 当前天气序号（set_weather 记下，Gfx.look 按它取参数）
+var look: Dictionary = {}    # 当前天气的画质参数（Gfx.look；Gfx.on = false 的 A/B 测试里是空的 = v2.13）
+var lod_k := 1.0             # 掉帧兜底（perf.trim，G8）：树的低模距离、地表散布半径的倍数；< 1 时手机夜里也不开泛光
+var scatter: Scatter = null  # 地表散布（规格14 §2.5，scatter.gd）
+var _hf_cam := 0.0           # > 0：高度雾的雾顶 = 相机高度 − 这么多米（红枫晨雾，每帧跟）
+
+func _radiance_size() -> Sky.RadianceSize:
+	if not Gfx.on:
+		return Sky.RADIANCE_SIZE_256 if Desk.hq(quality) else Sky.RADIANCE_SIZE_128
+	return Sky.RADIANCE_SIZE_512 if Desk.hq(quality) else Sky.RADIANCE_SIZE_256
+
+# 色调映射和雾（G1 / G4）。雾密度、fog_sky_affect 仍是天气原值（随机效果的还原检查按它们查）
+func _env_look() -> void:
+	look = Gfx.look(map_id, weather_i) if Gfx.on else {}
+	var ap := float(look.get("ap", 0.0))
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 0.80 * float(wx["exposure"])
+	env.tonemap_white = 6.0
+	if Gfx.on and Gfx.tone == Gfx.TONE_AGX:
+		# AgX 没有 ACES 那 1.8 倍的输入增益：中灰要一样亮，曝光乘 1.25（0.8 → 1.0）。Mobile 渲染器上 AgX 的白点固定 2.0
+		env.tonemap_mode = Environment.TONE_MAPPER_AGX
+		env.tonemap_exposure = 1.0 * float(wx["exposure"])
+		env.tonemap_agx_contrast = float(look["agx_con"])
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Gfx.fog_base(wx, ap) if Gfx.on else wx["fog"]
+	env.fog_light_energy = 1.0
+	env.fog_density = wx["fog_d"]
+	env.fog_sky_affect = 0.0
+	env.fog_aerial_perspective = ap
+	env.fog_sun_scatter = float(look.get("sun", 0.0))
+	env.fog_height_density = float(look.get("hf", 0.0))
+	env.fog_height = float(look.get("hf_h", 0.0))
+	_hf_cam = float(look.get("hf_cam", 0.0)) if env.fog_height_density > 0.0 else 0.0
+	_fog_follow(true)
+	env.adjustment_enabled = false
+	env.glow_enabled = false
+
+# 换调色方案（Gfx.tone）后只重设色调映射、雾和后期，不重建天空（A/B 截图用）
+func refresh_look() -> void:
+	if wx.is_empty():
+		return
+	_env_look()
+	_post()
+	if cx_fog_k > 0.0 or cx_light != 1.0:
+		_chaos_env()
+
+# 红枫晨雾：雾顶跟着相机，总在相机下面 _hf_cam 米（往下看山谷是一层雾，脚下的路不雾）；动了 0.5 米以上才改
+func _fog_follow(force: bool) -> void:
+	if _hf_cam <= 0.0 or not is_inside_tree():
+		return
+	var c: Camera3D = get_viewport().get_camera_3d()
+	if c == null:
+		return
+	var h := c.global_position.y - _hf_cam
+	if force or absf(env.fog_height - h) > 0.5:
+		env.fog_height = h
+
+func _process(_dt: float) -> void:
+	if _hf_cam > 0.0:
+		_fog_follow(false)
+
+# 色彩调整平时开不开（不算随机效果的去色）：Mac 好画质档一直开；G4 的调色方案手机也开
+func adjust_base() -> bool:
+	return Desk.hq(quality) or (Gfx.on and Gfx.tone != Gfx.TONE_V213)
+
+# 掉帧兜底（规格14 §4.2 G8，perf.trim > 0；main._perf_step 调）：先缩树的低模距离（92 → 70 m，近处 impostor 的起点跟着）、
+# 地表散布半径，手机夜里关泛光，分辨率不动；trim 回 0 全部还原。每个节点第一次缩时把原值记在 meta 里
+func lod_trim(level: int) -> void:
+	var k := 0.76 if level > 0 else 1.0
+	if is_equal_approx(k, lod_k):
+		return
+	lod_k = k
+	for t in tree_lod0:
+		if not t.has_meta(&"lod_end"):
+			t.set_meta(&"lod_end", t.visibility_range_end)
+		t.visibility_range_end = float(t.get_meta(&"lod_end")) * k
+	# 近处的 impostor（从低模距离开始画的那些，visibility_range_begin > 0）
+	for c in get_children():
+		var g := c as GeometryInstance3D
+		if g != null and (g.visibility_range_begin > 0.0 or g.has_meta(&"lod_begin")):
+			if not g.has_meta(&"lod_begin"):
+				g.set_meta(&"lod_begin", g.visibility_range_begin)
+			g.visibility_range_begin = float(g.get_meta(&"lod_begin")) * k
+	if scatter != null:
+		scatter.set_trim(k)
+	if not wx.is_empty():
+		_post()
+
+func _scatter_setup(dir: String) -> void:
+	if not Gfx.on:
+		return
+	scatter = Scatter.new()
+	scatter.name = "Scatter"
+	add_child(scatter)
+	scatter.setup(self, dir)

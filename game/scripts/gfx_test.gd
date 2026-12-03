@@ -1,0 +1,398 @@
+class_name GfxTest
+extends RefCounted
+# 规格14 §4.2 画质 A/B（CI；main.gd 按命令行参数调）：
+#   --gfxshots=<目录>  同一机位出三张：v2.13（Gfx.on = false）、新画面 + AgX、新画面 + 调过的 ACES（G4 给用户选）。
+#                      每张图 4 个机位（追车、远景、路外草地、菜单看车）× 3 种天气 × 4 张图；顺带查地表散布（GFXTEST 行）。
+#   --gfxbench         同一进程里 v2.13 / 新画面交替跑分（ABBAAB），抵消 CI 机器的波动；每段重新载图、自动漂移同一段路。
+# 这两个模式都给地图临时建一份地形碰撞（Terrain_* 网格，第 16 层、"terrain" 组，车不和它碰）：
+# assets-godot 的地形碰撞 / height5.bin 合进来之前，散布只能靠它找到地面。
+
+# v2.13 的树叶 / impostor 着色器（alpha scissor，没有 alpha-to-coverage）：Gfx.on = false 时塞进 Mats 的着色器缓存
+const LEAF_V213 := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform float wind = 1.0;
+varying vec3 tint;
+void vertex() {
+	tint = INSTANCE_CUSTOM.r > 0.0 ? INSTANCE_CUSTOM.rgb : vec3(1.0);
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float s = sin(TIME * 1.7 + w.x * 0.35 + w.z * 0.27) + 0.5 * sin(TIME * 3.1 + w.z * 0.8);
+	VERTEX.xz += vec2(s, s * 0.6) * 0.055 * COLOR.a * wind;
+}
+void fragment() {
+	vec4 t = texture(tex, UV);
+	ALBEDO = t.rgb * tint * COLOR.rgb;
+	if (!FRONT_FACING) NORMAL = -NORMAL;
+	ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * 0.22);
+	ALPHA_SCISSOR_THRESHOLD = 0.42;
+	ROUGHNESS = 1.0;
+	BACKLIGHT = t.rgb * tint * 0.25;
+}
+"""
+
+const IMPOSTOR_V213 := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform float gain = 1.18;
+void vertex() {
+	vec4 r = INSTANCE_CUSTOM;
+	UV = r.xy + vec2((UV.x * 0.5 + UV2.x * 0.5) * r.z, UV.y * r.w);
+}
+void fragment() {
+	vec4 t = texture(tex, UV);
+	ALBEDO = t.rgb * gain * COLOR.rgb;
+	if (!FRONT_FACING) NORMAL = -NORMAL;
+	ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * 0.25);
+	ALPHA_SCISSOR_THRESHOLD = 0.38;
+	ROUGHNESS = 1.0;
+}
+"""
+
+const CHASE := [9.0, 8.0, 12.0, 3.0]     # 各图追车机位：自动漂移第几秒（和 --shots 的第一张一样）
+static var fails := 0
+
+static func _ck(ok: bool, msg: String) -> void:
+	print(("[GFXTEST]   ok   " if ok else "[GFXTEST]   FAIL ") + msg)
+	if not ok:
+		fails += 1
+
+# 切 v2.13 / 新画面：开关 + 树叶着色器（Mats 缓存里按名字换；之后重新载图才生效）
+static func set_mode(on: bool) -> void:
+	Gfx.on = on
+	for p in [["leaf", Mats.LEAF, LEAF_V213], ["imp", Mats.IMPOSTOR, IMPOSTOR_V213]]:
+		var s := Shader.new()
+		s.code = p[1] if on else p[2]
+		Mats.cache["sh_" + String(p[0])] = s
+
+# 临时地形碰撞（Terrain_* 网格的三角面，第 16 层，"terrain" 组）
+static func terrain(w: World) -> StaticBody3D:
+	var faces := PackedVector3Array()
+	for c in w.get_children():
+		var mi := c as MeshInstance3D
+		if mi != null and String(mi.name).begins_with("Terrain"):
+			var f := mi.mesh.get_faces()
+			faces.append_array(mi.transform * f)
+	if faces.is_empty():
+		return null
+	var body := StaticBody3D.new()
+	body.name = "GfxTestTerrain"
+	body.collision_layer = Scatter.TEST_LAYER
+	body.collision_mask = 0
+	body.add_to_group(Scatter.TERRAIN_GROUP)
+	var cs := CollisionShape3D.new()
+	var sh := ConcavePolygonShape3D.new()
+	sh.backface_collision = true
+	sh.set_faces(faces)
+	cs.shape = sh
+	body.add_child(cs)
+	w.add_child(body)
+	return body
+
+static func _ground(w: World, x: float, z: float) -> float:
+	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 900.0, z), Vector3(x, -400.0, z), Scatter.TEST_LAYER)
+	var hit := w.get_world_3d().direct_space_state.intersect_ray(q)
+	return (hit["position"] as Vector3).y if not hit.is_empty() else NAN
+
+# 远景机位：沿赛道每 60 m 看两侧 150 m 处比路面低多少，挑最低的（山谷、湖、海），从路边抬高 6 m 往那边看
+static func _vista(w: World) -> Array:
+	var tr := w.track
+	var wat: Variant = w.meta.get("water", null)
+	var best := -1.0e9
+	var res: Array = []
+	var s := 30.0
+	while s < tr.length:
+		var p := tr.point(s, 0.0)
+		for side in [-1.0, 1.0]:
+			var q := tr.point(s, side * 150.0)
+			var h := _ground(w, q.x, q.z)
+			if wat != null:
+				h = maxf(h, float(wat)) if not is_nan(h) else float(wat)
+			if is_nan(h):
+				continue
+			var drop := p.y - h
+			if drop > best:
+				best = drop
+				var c := tr.point(s, side * 12.0) + Vector3(0, 6.0, 0)
+				res = [c, Vector3(q.x, h + drop * 0.35, q.z)]
+		s += 60.0
+	return res
+
+# 路外草地机位：离中线 46 m、地面比较平的地方，离地 1.3 m，看前面 25 m 的路
+static func _field(w: World) -> Array:
+	var tr := w.track
+	var wat: Variant = w.meta.get("water", null)
+	var best := 1.0e9
+	var res: Array = []
+	var s := 40.0
+	while s < tr.length:
+		var p := tr.point(s, 0.0)
+		for side in [1.0, -1.0]:
+			var a := tr.point(s, side * 46.0)
+			var b := tr.point(s, side * 60.0)
+			var ha := _ground(w, a.x, a.z)
+			var hb := _ground(w, b.x, b.z)
+			if is_nan(ha) or is_nan(hb) or absf(ha - hb) > 3.0 or (wat != null and ha < float(wat) + 1.0):
+				continue
+			var score := absf(ha - p.y) + absf(ha - hb) * 2.0
+			if score < best:
+				best = score
+				var t := tr.point(s + 25.0, side * 6.0)
+				res = [Vector3(a.x, ha + 1.3, a.z), t + Vector3(0, 0.8, 0)]
+		s += 80.0
+	return res
+
+static func _load(m, mi: int, on: bool) -> World:
+	set_mode(on)
+	Save.car = [0, 5, 4, 1][mi]
+	m.loaded_map = -1
+	m.load_map(mi)
+	m.car.set_car(Save.car, int(Save.paints[Save.car]))
+	var w: World = m.world
+	terrain(w)
+	for i in 3:
+		await m.get_tree().physics_frame
+	return w
+
+static func _chase(m, mi: int) -> void:
+	m.goto_menu()
+	m.st = 3                     # St.PLAY
+	m.ui.screen = "play"
+	m.cam.orbit = false
+	m.car.locked = false
+	m.ui.count = 0.0
+	m.begin_auto()
+	m.cam.director = false
+	m.car.auto.seek(float(CHASE[mi]))
+	m.cam.snap()
+	m.cam.make_current()
+
+static func _fixed(m, cam: Camera3D, v: Array) -> void:
+	if m.car.auto != null:
+		m.car.stop_auto(false)
+	m.goto_menu()
+	cam.global_position = v[0]
+	cam.look_at(v[1], Vector3.UP)
+	cam.make_current()
+
+static func _menu(m) -> void:
+	if m.car.auto != null:
+		m.car.stop_auto(false)
+	m.goto_menu()
+	m.cam.orbit_yaw = 2.4
+	m.cam.make_current()
+
+static func shots(m, dir: String) -> void:
+	m.external = true
+	m.sfx.enabled = false
+	Save.sound = false
+	m.perf.fixed_scale = 1.0
+	m.perf.apply()
+	m.ui.visible = false
+	var cam := Camera3D.new()
+	cam.near = 0.15
+	cam.far = 22000.0
+	cam.fov = 62.0
+	m.add_child(cam)
+	await m.get_tree().process_frame
+	_unit()
+	# --gfxlite（CI 的软件 Vulkan，慢）：只出第一种天气的追车和路外草地两个机位
+	var lite := OS.get_cmdline_user_args().has("--gfxlite")
+	var names := ["fuji", "momiji", "kuro", "park"]
+	for mi in 4:
+		var views := {}
+		for on in [false, true]:
+			var t0 := Time.get_ticks_msec()
+			var w: World = await _load(m, mi, on)
+			print("[GFX] load %s %s %dms" % [GameData.MAPS[mi]["id"], "new" if on else "v213", Time.get_ticks_msec() - t0])
+			if not on:
+				views["vista"] = _vista(w)
+				views["field"] = _field(w)
+				_ck(not (views["vista"] as Array).is_empty() and not (views["field"] as Array).is_empty(), "%s 找到远景和路外草地机位 %s / %s" % [w.map_id, str(views["vista"]), str(views["field"])])
+			for wi in (1 if lite else 3):
+				Save.weather[mi] = wi
+				w.set_weather(wi)
+				m._light_fx()
+				for vn in (["chase", "field"] if lite else ["chase", "vista", "field", "car"]):
+					if vn == "chase":
+						_chase(m, mi)
+					elif vn == "car":
+						_menu(m)
+					elif (views[vn] as Array).is_empty():
+						continue
+					else:
+						_fixed(m, cam, views[vn])
+					if on and w.scatter != null:
+						await m.get_tree().process_frame
+						w.scatter.fill_now()
+					var base := "%s_w%d_%s" % [names[mi], wi, vn]
+					if not on:
+						Gfx.tone = Gfx.TONE_V213
+						await m._cap(dir, base + "_a_v213", 10)
+					else:
+						Gfx.tone = Gfx.TONE_AGX
+						w.refresh_look()
+						await m._cap(dir, base + "_b_agx", 10)
+						Gfx.tone = Gfx.TONE_ACES
+						w.refresh_look()
+						await m._cap(dir, base + "_c_aces", 6)
+					if on and wi == 0 and vn == "field":
+						_check_scatter(w)
+					if on and vn == "chase":
+						_check_env(m, w, mi, wi)
+			if m.car.auto != null:
+				m.car.stop_auto(false)
+	Gfx.tone = Gfx.TONE_AGX
+	set_mode(true)
+	m.cam.make_current()
+	m.ui.visible = true
+	print("GFXTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
+	m.get_tree().quit(0)
+
+# 不依赖画面的小检查
+static func _unit() -> void:
+	_ck(Gfx.apple_gen("Apple A14 GPU") == 14 and Gfx.apple_gen("Apple A17 Pro GPU") == 17 and Gfx.apple_gen("Apple A12 GPU") == 12
+		and Gfx.apple_gen("Apple M2 GPU") == 99 and Gfx.apple_gen("Apple Paravirtual device") == 0, "G7 认芯片代数：A14 / A17 Pro / A12 / M2 / 虚拟显卡")
+	_ck(not Gfx.metalfx_ok() or OS.get_name() == "iOS", "G7 不是 iOS 时不提供 MetalFX 设置（%s）" % OS.get_name())
+	var wx := GameData.weather("FujiSakura", 0)
+	var f := Gfx.fog_base(wx, 0.5)
+	var r: Color = Gfx.SKY_AVG["FujiClear"]
+	var back := Color(0.5 * f.r + 0.5 * r.r, 0.5 * f.g + 0.5 * r.g, 0.5 * f.b + 0.5 * r.b)
+	_ck(back.is_equal_approx(wx["fog"]), "G1 空气透视的雾色补偿：各方向平均回到天气雾色 %s" % str(back))
+
+# 雾、调色、泛光在新画面里的设定（每张图每种天气的追车机位后查一次）
+static func _check_env(m, w: World, mi: int, wi: int) -> void:
+	var e := w.env
+	var night: bool = w.wx["night"]
+	var ok := e.fog_aerial_perspective > 0.0 and absf(e.fog_density - float(w.wx["fog_d"])) < 0.000001 and e.fog_sky_affect == 0.0
+	ok = ok and e.adjustment_enabled == w.adjust_base() and (e.glow_enabled == (night or Desk.hq(w.quality)))
+	var hf := e.fog_height_density > 0.0
+	if GameData.MAPS[mi]["id"] == "MomijiTouge" and wi == 1:
+		var c: Camera3D = m.get_viewport().get_camera_3d()
+		ok = ok and hf and absf(e.fog_height - (c.global_position.y - 14.0)) < 1.0
+	_ck(ok, "%s 天气 %d：空气透视 %.2f 太阳散射 %.2f 高度雾 %.3f@%.1f 雾密度 %.5f（天气原值）调色 %s 泛光 %s" % [GameData.MAPS[mi]["id"], wi,
+		e.fog_aerial_perspective, e.fog_sun_scatter, e.fog_height_density, e.fog_height, e.fog_density, e.adjustment_enabled, e.glow_enabled])
+
+# 地表散布：有东西、离路够远、不在水下 / 平台上、重新生成结果一样
+static func _check_scatter(w: World) -> void:
+	var sc := w.scatter
+	if sc == null:
+		_ck(false, "%s 没有建散布" % w.map_id)
+		return
+	var n := sc.instance_count()
+	var near_g := 1.0e9
+	var near_d := 1.0e9
+	var low := 0
+	var pad := 0
+	var wat: Variant = w.meta.get("water", null)
+	var pts: Array = []
+	for k in 3:
+		var ps := sc.sample_positions(k, 600)
+		for p in ps:
+			w.track.query(p, -1)
+			if k == 0:
+				near_g = minf(near_g, w.track.q_dist)
+			else:
+				near_d = minf(near_d, w.track.q_dist)
+			if wat != null and p.y < float(wat) - 0.3:
+				low += 1
+			if sc._pad.size.x > 0.0 and sc._pad.has_point(Vector2(p.x, p.z)):
+				pad += 1
+			if pts.size() < 300:
+				pts.append(p)
+	sc.clear()
+	sc.fill_now()
+	var pts2: Array = []
+	for k in 3:
+		for p in sc.sample_positions(k, 600):
+			if pts2.size() < 300:
+				pts2.append(p)
+	var same := pts.size() == pts2.size()
+	if same:
+		var a := pts.map(func(v: Vector3) -> String: return "%.2f,%.2f,%.2f" % [v.x, v.y, v.z])
+		var b := pts2.map(func(v: Vector3) -> String: return "%.2f,%.2f,%.2f" % [v.x, v.y, v.z])
+		a.sort()
+		b.sort()
+		same = a == b
+	var per_cell := float(sc.st_us) / maxf(1.0, float(sc.st_cells)) / 1000.0
+	var min_g := sc._inner - 0.75
+	var min_d := sc._inner2 - 0.75
+	_ck(n[0] > 40 and near_g >= min_g and near_d >= min_d and low == 0 and pad == 0 and same,
+		"%s 散布：草 %d 花 %d 碎石 %d，块 %d（池 %d），离中线最近 草 %.1f m（≥ %.1f）/ 花石 %.1f m（≥ %.1f），水下 %d，平台上 %d，重新生成一样 %s，平均每格 %.2f ms，单帧最多 %.2f ms，高度来源 %s" % [
+			w.map_id, n[0], n[1], n[2], sc.active_blocks(), sc.slot_count(), near_g, min_g, near_d, min_d, low, pad, same, per_cell,
+			sc.st_max_us / 1000.0, "height5.bin" if not sc._h5.is_empty() else "射线"])
+
+# ---------------------------------------------------------------- 跑分
+static func bench(m) -> void:
+	m.external = true
+	m.sfx.enabled = false
+	Save.sound = false
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	var ws: Vector2i = DisplayServer.window_get_size()
+	# 3D 像素数对齐 iPhone 均衡档（约 1731x800），和 --bench 一样
+	m.perf.fixed_scale = clampf(sqrt(1385000.0 / float(ws.x * ws.y)), 0.5, 2.0)
+	m.perf.apply()
+	var vrid: RID = m.get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vrid, true)
+	var plan := [[0, 0], [1, 0], [2, 0], [3, 0], [1, 1], [2, 1]]   # 每张图白天；红枫晨雾（高度雾）、黑潮夜里（泛光）
+	var order := [false, true, true, false, false, true]           # ABBAAB：抵消机器随时间的漂移
+	var summary: Array = []
+	for pl in plan:
+		var mi: int = pl[0]
+		var wi: int = pl[1]
+		var acc := {false: [], true: []}
+		for rep in order.size():
+			var on: bool = order[rep]
+			Save.weather[mi] = wi
+			var w: World = await _load(m, mi, on)      # 载图时按 Save.weather 设天气
+			m._light_fx()
+			m.goto_menu()
+			m.st = 3
+			m.ui.screen = "play"
+			m.cam.orbit = false
+			m.car.locked = false
+			m.ui.count = 0.0
+			m.begin_auto()
+			m.cam.director = false
+			m.cam.make_current()
+			for i in 60:
+				await m.get_tree().process_frame
+			if w.scatter != null:
+				w.scatter.st_us = 0
+			var dts: Array[float] = []
+			var rc := 0.0
+			var dr := 0.0
+			var pr := 0.0
+			var t0 := Time.get_ticks_usec()
+			var last := t0
+			while Time.get_ticks_usec() - t0 < 6000000:
+				await m.get_tree().process_frame
+				var now := Time.get_ticks_usec()
+				dts.append((now - last) / 1000.0)
+				last = now
+				rc += RenderingServer.viewport_get_measured_render_time_cpu(vrid) + RenderingServer.get_frame_setup_time_cpu()
+				dr += Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+				pr += Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)
+			var n := dts.size()
+			var sum := 0.0
+			for d in dts:
+				sum += d
+			dts.sort()
+			var fps := 1000.0 * n / sum
+			(acc[on] as Array).append(fps)
+			var sc_ms := 0.0
+			if w.scatter != null:
+				sc_ms = w.scatter.st_us / 1000.0 / maxf(1.0, float(n))
+			print("[GFXBENCH] %s 天气 %d %s 第 %d 段 帧数 %d 平均 %.2fms(%.0ffps) 中位 %.2f 99%% %.2f | 渲染CPU %.2f 散布CPU %.2f | draws %.0f 三角 %.0fk | 3D 比例 %.2f" % [
+				GameData.MAPS[mi]["id"], wi, "新" if on else "v2.13", rep + 1, n, sum / n, fps, dts[n / 2], dts[int(n * 0.99)], rc / n, sc_ms, dr / n, pr / n / 1000.0, m.perf.fixed_scale])
+			m.car.stop_auto(false)
+		var a: Array = acc[false]
+		var b: Array = acc[true]
+		var fa: float = (float(a[0]) + float(a[1]) + float(a[2])) / 3.0
+		var fb: float = (float(b[0]) + float(b[1]) + float(b[2])) / 3.0
+		summary.append("%s 天气 %d：v2.13 %.0f fps，新 %.0f fps（%.0f%%）" % [GameData.MAPS[mi]["id"], wi, fa, fb, 100.0 * fb / fa])
+	for s in summary:
+		print("[GFXBENCH] 汇总 ", s)
+	set_mode(true)
+	m.get_tree().quit(0)

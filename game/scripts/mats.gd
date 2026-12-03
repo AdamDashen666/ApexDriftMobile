@@ -174,9 +174,13 @@ void fragment() {
 }
 """
 
+# 树叶 / 远景 impostor：alpha-to-coverage（规格14 §4.2 G5）。开着 MSAA 时叶子边缘按覆盖率抗锯齿，远处树冠不闪。
+# 引擎先按 mip 级把 alpha 放大（远处叶子不变稀），再以 scissor + edge（树叶 0.12 + 0.30 = 0.42、impostor 0.12 + 0.26 = 0.38，
+# 和 v2.13 的 alpha scissor 门槛一样）为 50% 覆盖；没开 MSAA 时等同同一门槛的 alpha scissor。
+# 用了 alpha-to-coverage 的材质引擎放进 alpha 队列（在不透明物体之后、照样写深度、照样投影）
 const LEAF := """
 shader_type spatial;
-render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float wind = 1.0;
 varying vec3 tint;
@@ -190,8 +194,10 @@ void fragment() {
 	vec4 t = texture(tex, UV);
 	ALBEDO = t.rgb * tint * COLOR.rgb;
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * 0.22);
-	ALPHA_SCISSOR_THRESHOLD = 0.42;
+	ALPHA = t.a;
+	ALPHA_SCISSOR_THRESHOLD = 0.12;
+	ALPHA_ANTIALIASING_EDGE = 0.30;
+	ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(tex, 0));
 	ROUGHNESS = 1.0;
 	BACKLIGHT = t.rgb * tint * 0.25;
 }
@@ -199,7 +205,7 @@ void fragment() {
 
 const IMPOSTOR := """
 shader_type spatial;
-render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float gain = 1.18;
 void vertex() {
@@ -210,8 +216,10 @@ void fragment() {
 	vec4 t = texture(tex, UV);
 	ALBEDO = t.rgb * gain * COLOR.rgb;
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * 0.25);
-	ALPHA_SCISSOR_THRESHOLD = 0.38;
+	ALPHA = t.a;
+	ALPHA_SCISSOR_THRESHOLD = 0.12;
+	ALPHA_ANTIALIASING_EDGE = 0.26;
+	ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(tex, 0));
 	ROUGHNESS = 1.0;
 }
 """
@@ -230,6 +238,55 @@ void vertex() {
 void fragment() {
 	if (!FRONT_FACING) NORMAL = -NORMAL;
 	ALBEDO = mix(base, tip, COLOR.r);
+	ROUGHNESS = 1.0;
+}
+"""
+
+# 地表散布（规格14 §2.5，scatter.gd）：和路边草同一种草丛，外加按实例的明暗变化；离相机 fade_end 前 8 m 内从 0 长到原大小
+# （块在散布半径边上整块出现时不会“冒”出来）。全是不透明的三角形，不投影
+const SCATTER_GRASS := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+uniform vec3 base : source_color = vec3(0.30, 0.42, 0.14);
+uniform vec3 tip : source_color = vec3(0.55, 0.68, 0.28);
+uniform float fade_end = 50.0;
+varying float vshade;
+void vertex() {
+	vec3 o = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	vshade = 0.84 + 0.30 * fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	float k = 1.0 - smoothstep(fade_end - 8.0, fade_end, distance(o, CAMERA_POSITION_WORLD));
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float h = COLOR.r;
+	VERTEX.xz += vec2(sin(TIME * 2.1 + w.x * 0.8 + w.z * 0.6)) * 0.07 * h * h;
+	VERTEX *= k;
+	NORMAL = vec3(0.0, 1.0, 0.0);
+}
+void fragment() {
+	if (!FRONT_FACING) NORMAL = -NORMAL;
+	ALBEDO = mix(base, tip, COLOR.r) * vshade;
+	ROUGHNESS = 1.0;
+}
+"""
+
+# 散布的花和碎石：顶点色（代码建的网格，线性）；COLOR.a = 1 的部分（花瓣、石头）再乘实例颜色（INSTANCE_CUSTOM）。sway：花 1、石头 0
+const SCATTER := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+uniform float sway = 1.0;
+uniform float fade_end = 50.0;
+varying vec3 tint;
+void vertex() {
+	tint = INSTANCE_CUSTOM.rgb;
+	vec3 o = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float k = 1.0 - smoothstep(fade_end - 8.0, fade_end, distance(o, CAMERA_POSITION_WORLD));
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float h = clamp(VERTEX.y * 2.5, 0.0, 1.0);
+	VERTEX.xz += vec2(sin(TIME * 2.1 + w.x * 0.8 + w.z * 0.6)) * 0.06 * h * h * sway;
+	VERTEX *= k;
+}
+void fragment() {
+	if (!FRONT_FACING) NORMAL = -NORMAL;
+	ALBEDO = COLOR.rgb * mix(vec3(1.0), tint, COLOR.a);
 	ROUGHNESS = 1.0;
 }
 """
@@ -319,6 +376,8 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 	var pt: Array = GameData.PAINTS[paint]
 	var d := {}
 	d["Paint"] = std(pt[1], pt[2], pt[3], 0.6)
+	if Gfx.on:
+		coat(d["Paint"], pt[3])
 	d["Accent"] = std(Color(0.018, 0.018, 0.020), 0.1, 0.3, 0.5)
 	d["Dark"] = std(Color(0.016, 0.016, 0.017), 0.0, 0.65, 0.3)
 	d["Carbon"] = std(Color(0.010, 0.010, 0.011), 0.1, 0.28, 0.5)
@@ -348,8 +407,18 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 		var m2: StandardMaterial3D = d["Tex_top"].duplicate()
 		var c: Color = pt[1]
 		m2.albedo_color = Color(minf(1.0, c.r * 1.5 + 0.10), minf(1.0, c.g * 1.5 + 0.10), minf(1.0, c.b * 1.5 + 0.10))
+		if Gfx.on:
+			coat(m2, m2.roughness)
 		d["Tex_toppaint"] = m2
 	return d
+
+# 车漆清漆（规格14 §4.2 G2）：清漆层很光滑（引擎把 clearcoat_roughness 0–1 映射到实际粗糙度 0.001–0.1，0.35 ≈ 0.036），
+# 清楚地反射天空辐射度图；底层粗糙度提到 0.35–0.45（金属漆的颗粒感），亮面交给清漆。只多一点车身像素上的计算，不加采样器
+static func coat(m: StandardMaterial3D, rough: float) -> void:
+	m.clearcoat_enabled = true
+	m.clearcoat = 1.0
+	m.clearcoat_roughness = 0.35
+	m.roughness = clampf(rough + 0.13, 0.35, 0.45)
 
 static func std(c: Color, metal: float, rough: float, spec: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()

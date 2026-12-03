@@ -218,6 +218,21 @@ jobs:
           grep -E "SCRIPT ERROR|CHAOSTEST|\[CHAOS\].* FAIL" "$OUT/chaosshots.log" | head -40 || true
           ls "$OUT/shots"
 
+      # 规格14 §4.2 画质 A/B（gfx_test.gd）：同一机位 v2.13 / 新画面（AgX、调过的 ACES）截图 + 地表散布的检查（GFXTEST 行）。
+      # 软件 Vulkan 只看个大概（Metal 的在 iOS 任务里）；没过只标红这一步、不拦后面的任务
+      - name: Graphics A/B shots (software Vulkan)
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          mkdir -p "$OUT/gfxshots"
+          export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+            --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/gfxshots" --gfxlite > "$OUT/gfxshots.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[GFX|GFXTEST" "$OUT/gfxshots.log" | grep -v "\[APEX\] shot" | head -80 || true
+          ls "$OUT/gfxshots" | wc -l
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/gfxshots.log"; then echo "::error::画质 A/B 脚本报错"; exit 1; fi
+          grep -q "GFXTEST PASS" "$OUT/gfxshots.log" || { echo "::error::画质 A/B 的检查没通过（gfxshots.log）"; exit 1; }
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -349,6 +364,14 @@ jobs:
           grep -E "\[APEX\]|ERROR|SCRIPT" "$OUT/logs/metal-pck.log" | head -40 || true
           run 200 "$OUT/logs/metal-bench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
           grep -E "\[BENCH\]|\[APEX\]|ERROR" "$OUT/logs/metal-bench.log" | head -30 || true
+          # 规格14 §4.2 画质 A/B：同一机位 v2.13 / 新画面截图（Metal），同一进程里 v2.13 / 新画面交替跑分（ABBAAB）
+          mkdir -p "$OUT/screenshots/gfx"
+          run 600 "$OUT/logs/metal-gfxshots.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/screenshots/gfx"
+          grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT" "$OUT/logs/metal-gfxshots.log" | grep -v "\[APEX\] shot" | head -80 || true
+          grep -q "GFXTEST PASS" "$OUT/logs/metal-gfxshots.log" || echo "::warning::Metal 画质 A/B 截图没跑完或检查没过（metal-gfxshots.log）"
+          if grep -q -E "Failed to compile Metal library|out of bounds" "$OUT/logs/metal-gfxshots.log"; then echo "::error::地表散布 / 画质 A/B 的着色器在 Metal 上编译不过"; exit 1; fi
+          run 540 "$OUT/logs/metal-gfxbench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --gfxbench
+          grep -E "\[GFXBENCH\]|ERROR|SCRIPT" "$OUT/logs/metal-gfxbench.log" | head -60 || true
           mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -name "Godot*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
           grep -q "shot ui_pause" "$OUT/logs/metal-shots.log" || { echo "::error::Metal 截图没跑完"; exit 1; }
           if grep -q -E "Failed to compile Metal library|out of bounds" "$OUT/logs/metal-shots.log"; then echo "::error::有着色器在 Metal 上编译不过"; exit 1; fi
