@@ -1738,10 +1738,10 @@ func _speedo(c: Vector2, car: Car) -> void:
 # ---- 小地图（右上；补漂移区高亮、起终点、车头箭头；可选车头朝上）
 # 地图坐标 = (世界 z, −世界 x)（北朝上），_mm_pt 把世界坐标换成小地图上相对中心的像素（车头朝上时再转）
 var _mm_rot := 0.0
-var mm_zoom := 1.0           # 规格14 §1.13：车开出赛道包围盒时整张小地图缩小，车点留在圈里（_minimap 每帧按车的位置算）
+var _mm_zoom := 1.0           # 规格14 §1.13：车开出赛道包围盒时整张小地图缩小，车点留在圈里（_minimap 每帧按车的位置算）
 
 func _mm_k() -> float:
-	return 58.0 * 1.62 * map_scale * mm_zoom
+	return 58.0 * 1.62 * map_scale * _mm_zoom
 
 func _mm_pt(p: Vector3) -> Vector2:
 	var q := (Vector2(p.z, -p.x) - map_min) * _mm_k()
@@ -1792,8 +1792,8 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 	var xf := car.visual_xf()
 	var cpos := car.global_position
 	var zw := minf(1.0, (r - 7.0) / maxf(((Vector2(cpos.z, -cpos.x) - map_min) * 58.0 * 1.62 * map_scale).length(), 1.0))
-	if absf(zw - mm_zoom) > 0.004:
-		mm_zoom = zw
+	if absf(zw - _mm_zoom) > 0.004:
+		_mm_zoom = zw
 		mm.queue_redraw()
 	_mm_rot = 0.0
 	if Save.map_heading:

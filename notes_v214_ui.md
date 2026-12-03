@@ -7,13 +7,13 @@
 - 自查：4 个独立审查（ui.gd 三段 + main.gd 和其余脚本）+ 脚本扫描（`:=` 推断、未声明标识符、调用参数个数、成员是否存在、局部变量重名），只查出上面那一处和几处测试 / 逻辑小问题（已改）。
 
 ## 改了哪些文件（合并时注意）
-- `ui.gd`：几乎重写（菜单、设置、暂停、结算、加载、操作说明、HUD、导航、改键界面）；联机界面只做 G1 的局部改动。**合并时整文件用 v214-ui 的**，race / gfx 两路对旧 ui.gd 的改动已经搬进来了：
-  - race-godot 的钩子：`_draw_hud` 里调 `RaceHud.draw`、小地图 `RaceHud.minimap_gates`（车头朝上时用画布变换转过去）、`mm_zoom`（车开出赛道包围盒时小地图缩小，规格14 §1.13）。`RaceHud` 合并前不存在，用 `Ui.race_hud()` 按类名动态找；合并后可以改成直接调用，不改也能用。`RaceHud.HELP_LINE` 没用：操作说明“比赛规则”页有完整的检查点一段（终点门 + 折返点，规格14 §1.2–§1.4）。
+- `ui.gd`：几乎重写（菜单、设置、暂停、结算、加载、操作说明、HUD、导航、改键界面）；联机界面只做 G1 的局部改动。**合并 v214-race 时整个文件取 v214-ui 的（`git checkout --ours`），不要逐块解**（试合并有 5 块冲突；逐块解会把 race 的 `var mm_zoom` 一类的行带进来，多余），race / gfx 两路对旧 ui.gd 的改动已经搬进来了：
+  - race-godot 的钩子：`_draw_hud` 里调 `RaceHud.draw`、小地图 `RaceHud.minimap_gates`（车头朝上时用画布变换转过去）、`_mm_zoom`（车开出赛道包围盒时小地图缩小，规格14 §1.13）。`RaceHud` 合并前不存在，用 `Ui.race_hud()` 按类名动态找；合并后可以改成直接调用，不改也能用。`RaceHud.HELP_LINE` 没用：操作说明“比赛规则”页有完整的检查点一段（终点门 + 折返点，规格14 §1.2–§1.4）。
   - gfx-godot 的 G7：设置“画面”页的“MetalFX 超分”行只在 `Gfx.metalfx_ok()` 为真时显示（`Ui.gfx_cls()` 动态找 `Gfx`），切换 = `Save.metalfx` → `Gfx.metalfx` → `perf.apply()`；开机在第一次 `perf.setup` 前设好。存档键 `s/metalfx`，默认关。
 - `main.gd`：模式（`cur_mode`）、开局 / 结算 / 纪录（`_commit_records`、`best_race_lap()`、`_on_race_lap`）、自动漂移规则、按键和手柄、返回键、`_on_action` 新动作（含 `set_mfx`）、`_restore_defaults`、测试（`_manual_test`、`_v214_ui_tests`、desktest 加项）、截图 `--uishots=`。
   - `reset_car` 没动；`_tick_net` 只改一行（联机通知走 `ui.hud_notice`），和 race 的改动不重叠，合并以 race 的写法为准。
-  - 预计冲突：`_ready` 里测试参数那两行（并起来：`--uishots=` + `--racetest`）；`load_map` 我只在 `car.track = …` 前加了 3 行（`score.map_id`、`lights_on`、`cam.world`），race 改的是它后面的墙 / 边界 / 检查点几行；`_physics_process` 掉出地图那段用 race 的 `_area_tick`。
-- `score.gd`：只改计分规则（衔接 2.4、漂移区 ×1.25 / 贴弯 ×1.65、擦墙 1.8–6.8 / 断连击 ≥ 8.5、撞道具不加分、事件文案中英）、影子 `best` / `peak` / `max_mult`、`map_id`、`clip_points()`、`fmt_lap()`。race 也改了 score.gd：逆行车速阈值那一行两边都改了（都是 18 km/h，用 race 的 `RaceGates.WRONG_KMH`），其余两边都保留。
+  - 试合并（`git merge-tree`）：和 race 只冲突 `_ready` 里测试参数那一块（并起来：`--uishots=` + `--racetest`），和 assets 只冲突文件末尾两边各加的函数（都留）；gfx / cars / items 不冲突（main.gd 的 `load_map`、`_physics_process` 都能自动合）。
+- `score.gd`：只改计分规则（衔接 2.4、漂移区 ×1.25 / 贴弯 ×1.65、擦墙 1.8–6.8 / 断连击 ≥ 8.5、撞道具不加分、事件文案中英）、影子 `best` / `peak` / `max_mult`、`map_id`、`clip_points()`、`fmt_lap()`。race 也改了 score.gd：试合并只冲突逆行那一行（都是 18 km/h，用 race 的 `RaceGates.WRONG_KMH` 那行），其余自动合。
 - `referee.gd`：`record_ok(key, v, meta)` 加新键的上下限、`NOTE_MS` 6 秒。`tick()` 已退回原样（竞速的加速 / 进度检查用 race 的版本：`score.race.on`、L_route）。
 - `car.gd`：手动挡。`cam.gd`：4 个机位、按住后视、视野偏移、5 机位运镜、菜单拖动环视、**机位抬到地形以上**（`_above_ground`：有 `world.terrain_height` 才处理；车自己在地形下面时——隧道、桥下——不抬）。
 - 新文件 `keys.gd`；`save.gd`、`game_data.gd`、`sfx.gd`、`puppet.gd`、`update.gd`、CI `build.yml`（截图步骤加两遍 `--uishots`）。
