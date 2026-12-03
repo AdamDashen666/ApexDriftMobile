@@ -4321,9 +4321,49 @@ func _bench() -> void:
 		for d in dts:
 			sum += d
 		dts.sort()
-		print("[BENCH] %s 帧数 %d 平均 %.2fms(%.0ffps) 中位 %.2f 99%% %.2f 最差 %.1f | 渲染CPU %.2f GPU %.2f | 窗口 %s 3D 比例 %.2f draws %d" % [GameData.MAPS[mi]["id"], n, sum / n, 1000.0 * n / sum, dts[n / 2], dts[int(n * 0.99)], dts[n - 1], rc / n, rg / n, str(DisplayServer.window_get_size()), perf.fixed_scale, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))])
+		print("[BENCH] %s 帧数 %d 平均 %.2fms(%.0ffps) 中位 %.2f 99%% %.2f 最差 %.1f | 渲染CPU %.2f GPU %.2f | 窗口 %s 3D 比例 %.2f draws %d 三角形 %d" % [GameData.MAPS[mi]["id"], n, sum / n, 1000.0 * n / sum, dts[n / 2], dts[int(n * 0.99)], dts[n - 1], rc / n, rg / n, str(DisplayServer.window_get_size()), perf.fixed_scale, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
 		car.stop_auto(false)
 	get_tree().quit(0)
+
+# 规格14 §2.6 / §2.7：离路的地方各拍几张（地形按相机分块、全区域的树、地形碰撞）。车放到离路几十到两百米的地形上，
+# 测试里临时不夹路面护墙 / 游乐场矩形边界，停稳后截图，并打出车和地形的高差（车停在地形碰撞上 ≈ 离地高度）
+func _shots_offroad(dir: String, mi: int) -> void:
+	if world.hdata.is_empty():
+		return
+	var wl := car.wall_lat
+	var bd := car.bounds
+	car.wall_lat = 0.0
+	car.bounds = Rect2()
+	var wz = world.meta.get("water")
+	var water: float = float(wz) if wz != null else -1e9
+	var tr := world.track
+	var cands: Array = []
+	if free_map():
+		var b: Array = world.meta.get("bounds", [0.0, 0.0, 0.0, 0.0])
+		cands = [[float(b[1]) + 140.0, (float(b[2]) + float(b[3])) * 0.5, PI], [(float(b[0]) + float(b[1])) * 0.5, float(b[2]) - 180.0, PI * 0.5], [float(b[0]) - 120.0, float(b[3]) - 300.0, 0.0]]
+	else:
+		for q in [[0.2, 80.0], [0.5, -150.0], [0.8, 220.0]]:
+			for sg in [1.0, -1.0]:
+				var ss := tr.length * float(q[0])
+				var p := tr.point(ss, float(q[1]) * sg)
+				var h := world.terrain_height(p.x, p.z)
+				if not is_nan(h) and h > water + 0.6:
+					var d := tr.dir_at(int(ss / tr.length * tr.n))
+					cands.append([p.x, p.z, atan2(d.y, d.x)])
+					break
+	var k := 0
+	for c in cands:
+		var h := world.terrain_height(float(c[0]), float(c[1]))
+		if is_nan(h) or h < water + 0.6:
+			continue
+		car.teleport(Vector3(float(c[0]), h + 0.8, float(c[1])), float(c[2]))
+		cam.snap()
+		await _cap(dir, "off%d_%d" % [mi, k], 45)
+		var g := car.global_position
+		print("[APEX] offroad %s %d 地形 %.2f 车 %.2f 高差 %.2f 着地 %d" % [GameData.MAPS[mi]["id"], k, world.terrain_height(g.x, g.z), g.y, g.y - world.terrain_height(g.x, g.z), car.grounded])
+		k += 1
+	car.wall_lat = wl
+	car.bounds = bd
 
 func _shots(dir: String) -> void:
 	external = true
@@ -4360,6 +4400,7 @@ func _shots(dir: String) -> void:
 			await _cap(dir, "map%d_%d" % [mi, k], 26)
 			k += 1
 		car.stop_auto(false)
+		await _shots_offroad(dir, mi)
 		if mi == 3:
 			# 坡道与道具
 			car.assist = 2

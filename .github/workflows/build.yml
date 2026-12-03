@@ -353,6 +353,23 @@ jobs:
           grep -q "shot ui_pause" "$OUT/logs/metal-shots.log" || { echo "::error::Metal 截图没跑完"; exit 1; }
           if grep -q -E "Failed to compile Metal library|out of bounds" "$OUT/logs/metal-shots.log"; then echo "::error::有着色器在 Metal 上编译不过"; exit 1; fi
 
+      # v2.14 工作分支：同一台机器上和 main（v2.13）交替跑分两轮（规格14 §0：每张老图平均帧数不低于 v2.13 的 90%；CI 机器之间能差 2–3 倍，只有同一次比才作数）。
+      # 只出数（ab-*.log 和下面的汇总），不拦后面的步骤
+      - name: Bench A/B vs main (Metal)
+        if: startsWith(github.ref_name, 'v214-')
+        continue-on-error: true
+        run: |
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          git fetch --depth=1 origin main
+          git worktree add "$RUNNER_TEMP/base" FETCH_HEAD
+          "$G" --headless --path "$RUNNER_TEMP/base/game" --import > "$OUT/logs/base-import.log" 2>&1 || true
+          run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
+          for r in 1 2; do
+            run 300 "$OUT/logs/ab-new-$r.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
+            run 300 "$OUT/logs/ab-base-$r.log" "$G" --path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
+          done
+          for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep "\[BENCH\]" "$f" || tail -5 "$f"; done
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:

@@ -21,7 +21,34 @@ var grass_nodes: Array[MultiMeshInstance3D] = []
 var _qm: Dictionary = {}
 var dist_mul := 1.0          # 可见距离倍数：手机 1；Mac 按画质加大（Desk.dist_mul，载入地图时定）
 
+# 地形（规格14 §2.1、§2.7）：height5.bin（5 m 网格，小端 float16，map.json 的 hgrid）= 地形碰撞 + 近处可见网格的高度
+var road_body: StaticBody3D      # 路面、游乐场平台、Solid_ 坡道的碰撞（规格14 §1.8 的“路面”）
+var terrain_body: StaticBody3D   # 地形碰撞（HeightMapShape3D，越野；带 meta "offroad" = true）
+var hdata := PackedFloat32Array()   # 5 m 网格高度（Godot y），terrain_height() 用；第 j 行（Godot z）第 i 列（Godot x）
+var hg_nx := 0
+var hg_ny := 0
+var hg_x0 := 0.0             # 网格原点（Godot x = UE x0）
+var hg_z0 := 0.0             # （Godot z = UE y0）
+const TERRAIN_LOD := [300.0, 600.0, 1300.0]   # 块中心离镜头多远换下一级（5 → 10 → 25 → 50 m 网格），乘 dist_mul
+
+# 树（规格14 §2.7）：全区域分块。近处低模按镜头位置重建（每种树一个 MultiMesh，镜头每走 TREE_STEP 米重选一次 tree_lod 米内的树），
+# 中格（256 m）画全部树的 impostor，远格（1024 m）画一部分树的 impostor；两两互补（impostor 着色器里把交给别的一级画的实例收掉）
+const TREE_IDX := 32.0
+const TREE_MID := 256.0
+const TREE_FAR := 1024.0
+const TREE_STEP := 12.0
+var tree_data := PackedFloat32Array()   # trees.bin：每棵 8 个数 x, y, z（UE 米）, yaw, scale, 树种, 变体, 远处保留
+var tree_idx := {}                      # Vector2i(32 m 格) -> Array[int]
+var tree_near := {}                     # 树种 -> MultiMeshInstance3D（近处低模）
+var tree_c := Vector3(INF, INF, INF)    # 上次选近处低模时的镜头位置
+var tree_lod := 92.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
+var _tree_shadow := false
+var imp_mid: ShaderMaterial
+var imp_far: ShaderMaterial
+
 func _init() -> void:
+	# 树的近处低模要在镜头（cam.gd）这一帧挪完之后再按它的位置重选
+	process_priority = 200
 	env = Environment.new()
 	env_node = WorldEnvironment.new()
 	env_node.environment = env
@@ -75,14 +102,17 @@ func load_map(id: String) -> void:
 		add_child(mi)
 	root.free()
 	_collision(road_faces, solids)
+	_terrain(dir)
 	_trees(dir)
 	_clutter(dir)
 	_props()
+	_obs_vis()
 	if meta.has("dyn"):
 		_dynamic(dir)
 
-func _make_mats(dir: String) -> void:
-	var det: Texture2D = Mats.tex("asphalt.jpg")
+func _make_mats(_dir: String) -> void:
+	# 沥青细节图：R 细节 + GB 路面法线（规格14 G6）；平场和标线只用 R
+	var det: Texture2D = Mats.tex("asphalt_n.png")
 	var mac: Texture2D = Mats.tex("macro.jpg")
 	var gr: Texture2D = Mats.tex("grass.jpg")
 	var tint := Color(0.40, 0.50, 0.20)
@@ -94,7 +124,6 @@ func _make_mats(dir: String) -> void:
 	var an := Desk.aniso()
 	mats["Road"] = Mats.make("road_a" if an else "road", Mats.aniso(Mats.ROAD) if an else Mats.ROAD, {"detail": det, "macro_t": mac, "center_dash": 0.0 if map_id == "MomijiTouge" else 1.0})
 	mats["Shoulder"] = Mats.make("shoulder_a" if an else "shoulder", Mats.aniso(Mats.SHOULDER) if an else Mats.SHOULDER, {"detail": gr, "tint": tint})
-	mats["Terrain"] = Mats.make("terrain", Mats.TERRAIN, {"ground": load(dir + "ground.jpg"), "detail": gr})
 	mats["Pad"] = Mats.make("pad_a" if an else "pad", Mats.aniso(Mats.PAD) if an else Mats.PAD, {"detail": det, "macro_t": mac})
 	mats["Paint"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.5, "spec": 0.45})
 	mats["Marks"] = Mats.make("marks", Mats.MARKS, {"detail": det})
@@ -105,12 +134,14 @@ func _make_mats(dir: String) -> void:
 
 func _collision(road: PackedVector3Array, solids: Array) -> void:
 	var body := StaticBody3D.new()
+	body.name = "Road"
 	body.collision_layer = 1
 	body.collision_mask = 0
 	var pm := PhysicsMaterial.new()
 	pm.friction = 0.15
 	body.physics_material_override = pm
 	add_child(body)
+	road_body = body
 	if road.size() > 0:
 		var cs := CollisionShape3D.new()
 		var sh := ConcavePolygonShape3D.new()
@@ -134,6 +165,182 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 			cs3.shape = sh3
 			cs3.transform = mi.transform   # 切块的网格节点不在原点
 			body.add_child(cs3)
+
+# ------------------------------------------------------------------ 地形（规格14 §2.1、§2.7）
+# height5.bin → ① 地形碰撞（HeightMapShape3D）② CPU 一份高度（terrain_height）③ 近处 5 m 可见网格的高度图；
+# terrain_lod.bin → 远处 10 / 25 / 50 m 三级的高度图（路下额外压低）。可见地形按 250 m 一块，每块四级各一个 MeshInstance3D，
+# 按块中心离镜头的距离由渲染器自己切换（visibility_range，四级包围盒相同、互补，没有过渡带）
+func _terrain(dir: String) -> void:
+	var hg: Dictionary = meta.get("hgrid", {})
+	var tm: Dictionary = meta.get("terrain", {})
+	if hg.is_empty() or tm.is_empty():
+		return
+	hg_nx = int(hg["nx"])
+	hg_ny = int(hg["ny"])
+	hg_x0 = float(hg["x0"])
+	hg_z0 = float(hg["y0"])
+	var raw := FileAccess.get_file_as_bytes(dir + String(hg["file"]))
+	if raw.size() != hg_nx * hg_ny * 2:
+		push_error("地形高度文件大小不对：%s %d" % [hg["file"], raw.size()])
+		return
+	var img := Image.create_from_data(hg_nx, hg_ny, false, Image.FORMAT_RH, raw)
+	var imf := Image.create_from_data(hg_nx, hg_ny, false, Image.FORMAT_RH, raw)
+	imf.convert(Image.FORMAT_RF)
+	hdata = imf.get_data().to_float32_array()
+	_terrain_collision(img)
+	# 各级高度图：第 0 级就是 height5；其余从 terrain_lod.bin 切
+	var texs: Array = [ImageTexture.create_from_image(img)]
+	var sizes: Array = [Vector2(hg_nx, hg_ny)]
+	var fs: Array = [1]
+	var lraw := FileAccess.get_file_as_bytes(dir + String(tm["file"]))
+	for l in tm["lods"]:
+		var nx := int(l["nx"])
+		var ny := int(l["ny"])
+		var off := int(l["off"])
+		texs.append(ImageTexture.create_from_image(Image.create_from_data(nx, ny, false, Image.FORMAT_RH, lraw.slice(off, off + nx * ny * 2))))
+		sizes.append(Vector2(nx, ny))
+		fs.append(int(l["f"]))
+	var gb: Array = meta.get("ground", [hg_x0, hg_z0, 5.0 * (hg_nx - 1)])
+	var gtex: Texture2D = load(dir + "ground.jpg")
+	var gr: Texture2D = Mats.tex("grass.jpg")
+	var ch := int(tm["chunk"])
+	var lmats: Array = []
+	var grids: Array = []
+	for k in texs.size():
+		var cm := 5.0 * float(fs[k])
+		lmats.append(Mats.make("terrain", Mats.TERRAIN, {"ground": gtex, "detail": gr, "hmap": texs[k], "org": Vector2(hg_x0, hg_z0), "cell": cm, "fstep": float(fs[k]),
+			"csize": sizes[k], "fmax": Vector2(hg_nx - 1, hg_ny - 1), "skirt": 1.0 + 0.32 * cm,
+			"gbox": Vector4(float(gb[0]), float(gb[1]), 1.0 / float(gb[2]), 1.0 / float(gb[2]))}))
+		grids.append(_grid_mesh(ch / int(fs[k]), cm))
+	mats["Terrain"] = lmats[0]
+	var skip := {}
+	for s in tm.get("skip", []):
+		skip[int(s)] = true
+	var ncx := int(tm["ncx"])
+	var ncz := int(tm["ncz"])
+	var aabb: Array = tm["aabb"]
+	var size := 5.0 * ch
+	var rng: Array = []
+	for r in TERRAIN_LOD:
+		rng.append(float(r) * dist_mul)
+	for b in ncz:
+		for a in ncx:
+			var ci := b * ncx + a
+			if skip.has(ci):
+				continue
+			var hb: Array = aabb[ci]
+			# 四级共用同一个包围盒（裙边最多往下 17 m）：可见距离按包围盒中心算，四级才会正好互补
+			var box := AABB(Vector3(0.0, float(hb[0]) - 18.0, 0.0), Vector3(size, float(hb[1]) - float(hb[0]) + 18.0, size))
+			var pos := Vector3(hg_x0 + a * size, 0.0, hg_z0 + b * size)
+			for k in grids.size():
+				var mi := MeshInstance3D.new()
+				mi.mesh = grids[k]
+				mi.material_override = lmats[k]
+				mi.position = pos
+				mi.custom_aabb = box
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+				if k > 0:
+					mi.visibility_range_begin = rng[k - 1]
+				if k < grids.size() - 1:
+					mi.visibility_range_end = rng[k]
+				add_child(mi)
+
+# 一块地形的共用网格：(cells+1)² 个格点（y = 0），对角线 (i+1, j)-(i, j+1)，和 HeightMapShape3D / Jolt 的三角化一样；
+# 四边另加一圈裙边（每边一排上沿 y = 0、一排下沿 y = -1，着色器把下沿往下拉），面朝块外
+static func _grid_mesh(cells: int, cm: float) -> ArrayMesh:
+	var n := cells + 1
+	var v := PackedVector3Array()
+	v.resize(n * n)
+	for j in n:
+		for i in n:
+			v[j * n + i] = Vector3(i * cm, 0.0, j * cm)
+	var idx := PackedInt32Array()
+	for j in cells:
+		for i in cells:
+			var a := j * n + i
+			idx.append_array(PackedInt32Array([a, a + 1, a + n, a + n + 1, a + n, a + 1]))
+	var sides := [[Vector2i(0, 0), Vector2i(1, 0), Vector3(0, 0, -1)], [Vector2i(cells, 0), Vector2i(0, 1), Vector3(1, 0, 0)],
+		[Vector2i(0, cells), Vector2i(1, 0), Vector3(0, 0, 1)], [Vector2i(0, 0), Vector2i(0, 1), Vector3(-1, 0, 0)]]
+	for sd in sides:
+		var st: Vector2i = sd[0]
+		var dv: Vector2i = sd[1]
+		var o: Vector3 = sd[2]
+		var base := v.size()
+		for k in n:
+			var g := st + dv * k
+			v.append(Vector3(g.x * cm, 0.0, g.y * cm))
+			v.append(Vector3(g.x * cm, -1.0, g.y * cm))
+		for k in cells:
+			var p := base + k * 2
+			_tri_out(idx, v, p, p + 2, p + 3, o)
+			_tri_out(idx, v, p, p + 3, p + 1, o)
+	var nrm := PackedVector3Array()
+	nrm.resize(v.size())
+	nrm.fill(Vector3.UP)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = nrm
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+# 三角形朝 o 那一面是正面（Godot：从正面看顺时针，叉积和正面法线反向）
+static func _tri_out(idx: PackedInt32Array, v: PackedVector3Array, a: int, b: int, c: int, o: Vector3) -> void:
+	if (v[b] - v[a]).cross(v[c] - v[a]).dot(o) < 0.0:
+		idx.append_array(PackedInt32Array([a, b, c]))
+	else:
+		idx.append_array(PackedInt32Array([a, c, b]))
+
+# 地形碰撞：一整张 HeightMapShape3D。Godot 4.7 的 Jolt 只要正方形（宽 = 深 ≥ 4）就建真正的高度场（不要求 2 的幂，
+# 不是块大小 2 的倍数时 Jolt 自己补一排“无碰撞”的点），不是正方形就退回网格形状 —— 所以长方形的图补成正方形（补的地方远在比赛区域外）。
+# 高度场的格距固定 1，靠节点缩放到 5 m：存 1/5 的高度、三个方向一起缩放 5 倍，Jolt 在形状自己的坐标里判有效边，等比缩放角度才对
+func _terrain_collision(img: Image) -> void:
+	terrain_body = StaticBody3D.new()
+	terrain_body.name = "Terrain"
+	terrain_body.collision_layer = 1
+	terrain_body.collision_mask = 0
+	terrain_body.set_meta("offroad", true)
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.15
+	terrain_body.physics_material_override = pm
+	add_child(terrain_body)
+	var n := maxi(hg_nx, hg_ny)
+	var sq := img
+	if hg_nx != hg_ny:
+		sq = Image.create_empty(n, n, false, Image.FORMAT_RH)
+		sq.fill(Color(-60.0, 0.0, 0.0, 1.0))
+		sq.blit_rect(img, Rect2i(0, 0, hg_nx, hg_ny), Vector2i.ZERO)
+	var hs := HeightMapShape3D.new()
+	hs.update_map_data_from_image(sq, 0.0, 0.2)
+	var cs := CollisionShape3D.new()
+	cs.shape = hs
+	cs.scale = Vector3(5.0, 5.0, 5.0)
+	cs.position = Vector3(hg_x0 + 2.5 * (n - 1), 0.0, hg_z0 + 2.5 * (n - 1))
+	terrain_body.add_child(cs)
+
+# 地形高度（Godot 坐标，米；和碰撞同一套数据、同一种三角化）。不在高度网格里返回 NAN
+func terrain_height(x: float, z: float) -> float:
+	if hdata.is_empty():
+		return NAN
+	var u := (x - hg_x0) / 5.0
+	var w := (z - hg_z0) / 5.0
+	if u < 0.0 or w < 0.0 or u > hg_nx - 1 or w > hg_ny - 1:
+		return NAN
+	var i := mini(int(u), hg_nx - 2)
+	var j := mini(int(w), hg_ny - 2)
+	var fu := u - i
+	var fv := w - j
+	var k := j * hg_nx + i
+	var h10 := hdata[k + 1]
+	var h01 := hdata[k + hg_nx]
+	if fu + fv <= 1.0:
+		var h00 := hdata[k]
+		return h00 + fu * (h10 - h00) + fv * (h01 - h00)
+	var h11 := hdata[k + hg_nx + 1]
+	return h11 + (1.0 - fu) * (h01 - h11) + (1.0 - fv) * (h10 - h11)
 
 # ------------------------------------------------------------------ 植被
 func _bin(path: String) -> PackedFloat32Array:
@@ -218,65 +425,54 @@ func _tree_mesh(sp: String) -> Mesh:
 	return m
 
 func _trees(dir: String) -> void:
+	tree_data = _bin(dir + "trees.bin")
+	var cnt := tree_data.size() / 8
+	tree_lod = 92.0 * dist_mul
+	var mid_r := 800.0 * dist_mul      # 中格（全部树）中心离镜头多远以内画
+	var far_r := 1500.0 * dist_mul     # 远格（一部分树）逐棵画到多远
+	var tm: Dictionary = meta.get("terrain", {})
+	var hlo := float(tm.get("hmin", -50.0))
+	var hhi := float(tm.get("hmax", 500.0))
+	# 中格的包围盒中心统一放在这个高度：渲染器按包围盒中心判断中格画不画，远格的着色器用同一个点判断“这棵树归中格画”
+	var mid_y := roundf((hlo + hhi) * 0.5)
+	var mid_h := (hhi - hlo) * 0.5 + 90.0
+	var atlas: Texture2D = Mats.tex("trees_atlas.png")
+	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas})
+	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r})
+	mats["Impostor"] = imp_mid
 	var cross := _cross_mesh()
-	var imp := Mats.make("imp", Mats.IMPOSTOR, {"tex": Mats.tex("trees_atlas.png")})
-	cross.surface_set_material(0, imp)
-	mats["Impostor"] = imp
 	var rect: Array = []
 	for a in GameData.atlas:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
-	# 近处树：64m 一格，近用低模、远用 impostor
-	var near := _bin(dir + "trees_near.bin")
-	var cells := {}
-	for i in range(0, near.size(), 7):
-		var key := Vector2i(floori(near[i] / 64.0), floori(near[i + 1] / 64.0))
-		if not cells.has(key):
-			cells[key] = []
-		cells[key].append(i)
-	var lod_dist := 92.0 * dist_mul
-	for key in cells:
-		var ids: Array = cells[key]
-		var ctr := Vector3((key.x + 0.5) * 64.0, 0, (key.y + 0.5) * 64.0)
-		_imp_mm(near, ids, cross, rect, ctr, lod_dist, 900.0)
-		var by := {}
-		for i in ids:
-			var sp := int(near[i + 5])
-			if not by.has(sp):
-				by[sp] = []
-			by[sp].append(i)
-		for sp in by:
-			var l: Array = by[sp]
-			var mm := MultiMesh.new()
-			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.use_custom_data = true
-			mm.mesh = _tree_mesh(GameData.TREE_ORDER[sp])
-			mm.instance_count = l.size()
-			for q in l.size():
-				var i: int = l[q]
-				var pos := Vector3(near[i], near[i + 2], near[i + 1]) - ctr
-				var sc := near[i + 4]
-				mm.set_instance_transform(q, Transform3D(Basis(Vector3.UP, -near[i + 3]).scaled(Vector3(sc, sc, sc)), pos))
-				mm.set_instance_custom_data(q, _tint(sp, int(near[i + 6]), fposmod(near[i] * 0.37 + near[i + 1] * 0.71, 1.0)))
-			var mi := MultiMeshInstance3D.new()
-			mi.multimesh = mm
-			mi.position = ctr
-			mi.visibility_range_end = lod_dist
-			mi.visibility_range_end_margin = 4.0
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(mi)
-			tree_lod0.append(mi)
-	# 远处树：192m 一格，只有 impostor
-	var far := _bin(dir + "trees_far.bin")
-	var cells2 := {}
-	for i in range(0, far.size(), 7):
-		var key := Vector2i(floori(far[i] / 192.0), floori(far[i + 1] / 192.0))
-		if not cells2.has(key):
-			cells2[key] = []
-		cells2[key].append(i)
-	for key in cells2:
-		_imp_mm(far, cells2[key], cross, rect, Vector3((key.x + 0.5) * 192.0, 0, (key.y + 0.5) * 192.0), 0.0, 1500.0)
+	var mids := {}
+	var fars := {}
+	for t in cnt:
+		var b := t * 8
+		var x := tree_data[b]
+		var y := tree_data[b + 1]
+		var k1 := Vector2i(floori(x / TREE_IDX), floori(y / TREE_IDX))
+		if not tree_idx.has(k1):
+			tree_idx[k1] = []
+		tree_idx[k1].append(t)
+		var k2 := Vector2i(floori(x / TREE_MID), floori(y / TREE_MID))
+		if not mids.has(k2):
+			mids[k2] = []
+		mids[k2].append(t)
+		if tree_data[b + 7] > 0.5:
+			var k3 := Vector2i(floori(x / TREE_FAR), floori(y / TREE_FAR))
+			if not fars.has(k3):
+				fars[k3] = []
+			fars[k3].append(t)
+	for k in mids:
+		var mi := _imp_cell(mids[k], k, TREE_MID, false, cross, rect)
+		mi.custom_aabb = AABB(Vector3(-TREE_MID * 0.5, mid_y - mid_h, -TREE_MID * 0.5), Vector3(TREE_MID, 2.0 * mid_h, TREE_MID))
+		mi.visibility_range_end = mid_r
+	for k in fars:
+		var mi := _imp_cell(fars[k], k, TREE_FAR, true, cross, rect)
+		mi.visibility_range_end = far_r + TREE_FAR * 0.75
 
-func _imp_mm(data: PackedFloat32Array, ids: Array, mesh: Mesh, rect: Array, ctr: Vector3, begin: float, end: float) -> void:
+func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, rect: Array) -> MultiMeshInstance3D:
+	var ctr := Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -284,24 +480,109 @@ func _imp_mm(data: PackedFloat32Array, ids: Array, mesh: Mesh, rect: Array, ctr:
 	mm.mesh = mesh
 	mm.instance_count = ids.size()
 	for q in ids.size():
-		var i: int = ids[q]
-		var sp := int(data[i + 5])
+		var b: int = ids[q] * 8
+		var sp := int(tree_data[b + 5])
 		var r: Array = rect[sp]
-		var sc := data[i + 4]
-		var pos := Vector3(data[i], data[i + 2] - 0.05, data[i + 1]) - ctr
-		var b := Basis(Vector3.UP, -data[i + 3]) * Basis.from_scale(Vector3(r[0] * sc, r[1] * sc, r[0] * sc))
-		mm.set_instance_transform(q, Transform3D(b, pos))
-		mm.set_instance_color(q, _tint(sp, int(data[i + 6]), fposmod(data[i] * 0.37 + data[i + 1] * 0.71, 1.0)))
+		var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
+		var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
+		var bs := Basis(Vector3.UP, -tree_data[b + 3]) * Basis.from_scale(Vector3(r[0] * sc, r[1] * sc, r[0] * sc))
+		mm.set_instance_transform(q, Transform3D(bs, pos))
+		mm.set_instance_color(q, _tint(sp, int(tree_data[b + 6]), fposmod(tree_data[b] * 0.37 + tree_data[b + 1] * 0.71, 1.0)))
 		mm.set_instance_custom_data(q, r[2])
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
+	mi.material_override = imp_far if far else imp_mid
 	mi.position = ctr
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	if begin > 0.0:
-		mi.visibility_range_begin = begin
-		mi.visibility_range_begin_margin = 4.0
-	mi.visibility_range_end = end
+	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 	add_child(mi)
+	return mi
+
+# impostor 着色器加上“把交给别的一级画的实例收掉”（顶点全收到原点 = 退化三角形，不画）。在 Mats.IMPOSTOR 的 vertex() 开头插入，
+# 不改 mats.gd 里的原文（树叶 / impostor 的画面归 gfx 那一路）。镜头位置用 MAIN_CAM_INV_VIEW_MATRIX：和渲染器判断可见距离用的是同一个主镜头
+static func _imp_code(far: bool) -> String:
+	var code: String = Mats.IMPOSTOR
+	var head := "void vertex() {"
+	var at := code.find(head)
+	if at < 0:
+		push_error("Mats.IMPOSTOR 里找不到 vertex()，树的近 / 远分级会重叠")
+		return code
+	var u := "uniform vec3 near_c = vec3(1e9);\nuniform float near_r = 0.0;\nuniform float far_r = 1e9;\nuniform float mid_r = 0.0;\nuniform float mid_cell = 256.0;\nuniform float mid_y = 0.0;\n"
+	var body := ""
+	if far:
+		# 远格：所在中格可见（中格包围盒中心离主镜头 ≤ mid_r）时由中格画；离镜头超过 far_r 不画
+		body = "\tvec3 cw_ = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;\n\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n" \
+			+ "\tvec2 mc_ = (floor(ow_.xz / mid_cell) + 0.5) * mid_cell;\n" \
+			+ "\tif (distance(vec3(mc_.x, mid_y, mc_.y), cw_) <= mid_r || distance(ow_, cw_) > far_r) { VERTEX = vec3(0.0); }\n"
+	else:
+		# 中格：离上次选近处低模的镜头位置 near_r 以内的树由低模画
+		body = "\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz + vec3(0.0, 0.05, 0.0);\n\tif (distance(ow_, near_c) < near_r) { VERTEX = vec3(0.0); }\n"
+	return code.substr(0, at) + u + head + "\n" + body + code.substr(at + head.length())
+
+# 近处低模：镜头离上次重选的位置超过 TREE_STEP 米就重选 tree_lod + TREE_STEP 米内的树（保证 tree_lod 米内一直是低模），
+# 每种树一个 MultiMesh，容量不够才扩（2 的幂），平时只改 visible_instance_count 和实例数据
+func _process(_dt: float) -> void:
+	if tree_data.is_empty():
+		return
+	var cam := get_viewport().get_camera_3d()
+	if cam != null:
+		_tree_update(cam.global_position)
+
+func _tree_update(cam: Vector3, force := false) -> void:
+	if tree_data.is_empty() or not cam.is_finite():
+		return
+	if not force and cam.distance_to(tree_c) < TREE_STEP:
+		return
+	tree_c = cam
+	var r := tree_lod + TREE_STEP
+	var lists := {}
+	for cx in range(floori((cam.x - r) / TREE_IDX), floori((cam.x + r) / TREE_IDX) + 1):
+		for cz in range(floori((cam.z - r) / TREE_IDX), floori((cam.z + r) / TREE_IDX) + 1):
+			var key := Vector2i(cx, cz)
+			if not tree_idx.has(key):
+				continue
+			for t in tree_idx[key]:
+				var b: int = t * 8
+				if Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1]).distance_to(cam) < r:
+					var sp := int(tree_data[b + 5])
+					if not lists.has(sp):
+						lists[sp] = []
+					lists[sp].append(t)
+	for sp in tree_near:
+		if not lists.has(sp):
+			(tree_near[sp] as MultiMeshInstance3D).multimesh.visible_instance_count = 0
+	for sp in lists:
+		var l: Array = lists[sp]
+		var mi: MultiMeshInstance3D = tree_near.get(sp)
+		if mi == null:
+			mi = MultiMeshInstance3D.new()
+			var mm0 := MultiMesh.new()
+			mm0.transform_format = MultiMesh.TRANSFORM_3D
+			mm0.use_custom_data = true
+			mm0.mesh = _tree_mesh(GameData.TREE_ORDER[sp])
+			mi.multimesh = mm0
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+			tree_near[sp] = mi
+			tree_lod0.append(mi)
+		var mm := mi.multimesh
+		if mm.instance_count < l.size():
+			mm.instance_count = maxi(64, nearest_po2(l.size()))
+		for q in l.size():
+			var b: int = l[q] * 8
+			var sc := tree_data[b + 4]
+			mm.set_instance_transform(q, Transform3D(Basis(Vector3.UP, -tree_data[b + 3]).scaled(Vector3(sc, sc, sc)), Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])))
+			mm.set_instance_custom_data(q, _tint(sp, int(tree_data[b + 6]), fposmod(tree_data[b] * 0.37 + tree_data[b + 1] * 0.71, 1.0)))
+		mm.visible_instance_count = l.size()
+	if imp_mid != null:
+		imp_mid.set_shader_parameter("near_c", cam)
+		imp_mid.set_shader_parameter("near_r", r)
+
+# 低模距离（米）。G8：掉帧时可以先缩短它（92 → 70）再降分辨率；恢复时传回 92 * dist_mul
+func set_tree_lod(d: float) -> void:
+	tree_lod = d
+	if tree_c.is_finite():
+		_tree_update(tree_c, true)
 
 static func _tuft(blades: int, h: float, spread: float) -> ArrayMesh:
 	var v := PackedVector3Array()
@@ -454,6 +735,42 @@ func _props() -> void:
 			xfs3.append(Transform3D(Basis(Vector3.UP, -float(r[3])), Vector3(r[0], r[1], r[2])))
 			cols.append(pal[int(r[4])])
 		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols)
+
+# 规格14 §2.2：obstacles.json 里能撞、但没有对上任何画出来的树 / 房屋 / 集装箱的东西（build_maps.py 对过，写在 map.json 的 obs_vis），
+# 这里用简单外形补画，保证不会撞到看不见的东西。cyl = [x, y, z0, r, h]，box = [x, y, z0, hx, hy, hz, yaw(度)]，UE 米
+func _obs_vis() -> void:
+	var ov = meta.get("obs_vis")
+	if not (ov is Dictionary):
+		return
+	var cyl: Array = ov.get("cyl", [])
+	var box: Array = ov.get("box", [])
+	if cyl.size() > 0:
+		var cm := CylinderMesh.new()
+		cm.top_radius = 1.0
+		cm.bottom_radius = 1.0
+		cm.height = 1.0
+		cm.radial_segments = 8
+		cm.rings = 1
+		cm.material = Mats.make("vcol", Mats.VCOL, {"rough": 0.9, "spec": 0.2, "raw": 1.0})
+		var xfs: Array = []
+		var cols: Array = []
+		for c in cyl:
+			var r := float(c[3])
+			var h := float(c[4])
+			xfs.append(Transform3D(Basis.from_scale(Vector3(r, h, r)), Vector3(float(c[0]), float(c[2]) + h * 0.5, float(c[1]))))
+			cols.append(Color(0.24, 0.20, 0.16) if r < 1.2 else Color(0.42, 0.41, 0.39))
+		_multi(cm, xfs, 220.0, 400.0, true, cols)
+	if box.size() > 0:
+		var bm := BoxMesh.new()
+		bm.size = Vector3.ONE
+		bm.material = Mats.make("vcol", Mats.VCOL, {"rough": 0.85, "spec": 0.25, "raw": 1.0})
+		var xfs2: Array = []
+		var cols2: Array = []
+		for b in box:
+			var hz := float(b[5])
+			xfs2.append(Transform3D(Basis(Vector3.UP, -deg_to_rad(float(b[6]))).scaled(Vector3(2.0 * float(b[3]), 2.0 * hz, 2.0 * float(b[4]))), Vector3(float(b[0]), float(b[2]) + hz, float(b[1]))))
+			cols2.append(Color(0.46, 0.43, 0.38))
+		_multi(bm, xfs2, 220.0, 900.0, true, cols2)
 
 func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, col: Color) -> void:
 	for tri in [[a, b, c], [a, c, d]]:
@@ -611,7 +928,7 @@ func set_weather(idx: int) -> void:
 	var sm := ShaderMaterial.new()
 	sm.shader = Mats._shader("sky", Mats.SKY)
 	sm.set_shader_parameter("hi", load("res://assets/sky/%s.jpg" % wx["sky"]))
-	sm.set_shader_parameter("lo", load("res://assets/sky/%s.hdr" % wx["sky"]))
+	sm.set_shader_parameter("lo", load("res://assets/sky/%s_rad.png" % wx["sky"]))   # 1024×512 HDR（RGBE 编码，规格14 G2）
 	sm.set_shader_parameter("k", float(si["k"]))
 	sm.set_shader_parameter("gain", float(wx["sky_gain"]))
 	sm.set_shader_parameter("sun_az", y + PI)
@@ -815,6 +1132,7 @@ func set_quality(q: int) -> void:
 	for g in grass_nodes:
 		g.visible = q >= 1
 	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
+	_tree_shadow = tree_shadow     # 之后才建的近处低模也照这个设
 	for tnode in tree_lod0:
 		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if not wx.is_empty():
