@@ -30,3 +30,6 @@
 - 按真实时间（毫秒时钟）到期的东西：车的 `nitro_t` / `shield_t` / `hit_t`（车辆记录效果位，v2.12 §4）、随机效果的时长和轮盘。CI 的 `--autotest` 用 `--fixed-fps 120`，物理帧和真实时间不同步（通常比真实时间快），测试等这些到期要按毫秒时钟等，不能按物理帧数等。
 - UE 的 FOV 是水平的，Godot `Camera3D.fov` 默认是竖直的（`keep_aspect = KEEP_HEIGHT`）：照搬 UE / 规格里的视野角要按画面宽高比换算（竖直 = 2·atan(tan(水平/2)/宽高比)），手机 19.5:9 上平时镜头的水平视野已有 105–124°。
 - 随机效果 / 任何玩法改动都不能改 `GameData.cars` / `car.info`（同一个字典，Guard 内存影子会判“内存被改”）、`Engine.time_scale`（联机时 Guard 盯着）、ProjectSettings 的重力：只用单独的倍率变量（`car.gd` 的 `cx_*`、这辆车的 `gravity_scale`）。
+- GDScript 里没有着色器函数（`step()` 等），`match` 的模式也不能换行写；`--import` 不编译脚本，脚本错误要靠导入后的 `--check-only` 那一步才能马上报出（v2.13 有一轮 CI 因此白等 32 分钟）。
+- 测试里停车别一直按刹车：停住后再按会挂倒挡往后开（最快 13 m/s），改成往前动才刹、快停住就松开。随机效果每帧设整个速度会把这一步的重力抵掉（车一直往上飞），只设水平速度（`Car.chaos_set_hvel`）。
+- 用户要求（2026-12-02，v2.13）：大的更新能并行就并行，各阶段只编译 + 自测，最后合并后统一测一遍，不要每个阶段都跑全套。移动版并行时用分支 + worktree（`.wt/`，写进 `.git/info/exclude`）；CI 的 push 只认 main，分支上要临时把 `on.push.branches` 加上分支名，合并后删分支。
