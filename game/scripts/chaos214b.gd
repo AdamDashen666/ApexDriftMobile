@@ -4,7 +4,8 @@ extends Node3D
 # begin / end / tick / frame / idle / warm 从 Chaos214 转过来（工具函数用 Chaos214 的）。只判自己的车，别人的按网络位置画。
 # 用到 v2.14 的比赛逻辑：每个车轮在不在路面上（Car.lava_wheels，规格14 §1.8）、水面支撑（Car.water_top_cx，和道具全地形同一套）、
 # 进度 ↔ 样条位置（ChaosWorld._prog_s / _my_s，规格14 §1.11）。
-# 岩浆的地面变色读全局着色器参数 lava（不改 project.godot：native 号不变，启动时由 ensure_globals 在运行时加；地形 / 地面 / 草的着色器要读它才看得到）；
+# 岩浆的地面变色读全局着色器参数 lava（不改 project.godot：native 号不变，启动时由 ensure_globals 在运行时加；mats.gd 的地形着色器读它变岩浆，
+# 路边的草、地表散布的着色器读它缩没）；
 # 这里另画火星、车上的火、暖色的雾。
 
 const SLOTS := 8
@@ -69,16 +70,11 @@ var _wave_mat: ShaderMaterial
 var _duck_mm: MultiMesh
 var _spray_t := 0.0
 
-static var _glob_ok := false
-
 # 全局着色器参数 lava（规格14 §8.9）：启动时在运行时加（Chaos 在 main._ready 里建，早于加载地图，所以地图的着色器编的时候已经有了）。
-# 别的地方要在这之前编读 `global uniform float lava;` 的着色器，先调这个
+# 注册统一在 Mats.ensure_globals（整个进程只加一次；Mats 编读它的着色器前也会调）。
+# 不用 global_shader_parameter_get_list 判断有没有：那个函数只在编辑器里能用，正式版 / CI 里一调就报错
 static func ensure_globals() -> void:
-	if _glob_ok:
-		return
-	_glob_ok = true
-	if not RenderingServer.global_shader_parameter_get_list().has(&"lava"):
-		RenderingServer.global_shader_parameter_add(&"lava", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
+	Mats.ensure_globals()
 
 func _ready() -> void:
 	ensure_globals()

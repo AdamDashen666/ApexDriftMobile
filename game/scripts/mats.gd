@@ -7,8 +7,22 @@ static var cache: Dictionary = {}
 static func reset() -> void:
 	cache.clear()
 
+# 全局着色器参数（不写进 project.godot：native 号不变，运行时注册）。现在只有 lava：随机效果“地板是岩浆”（规格14 §8.7 82），
+# 0 平时、1 全是岩浆，Chaos214B.lava_view 按 fade_s 过渡设；地形变岩浆，路边的草和地表散布缩没。
+# 运行时引擎不让列出 / 读取全局参数（global_shader_parameter_get_list 只在编辑器里能用，别处报错），重复 add 也报错，
+# 所以整个进程只在这里加一次：编读它的着色器之前（_shader）和 Chaos214B 设值之前都调这个
+static var _globals_ok := false
+
+static func ensure_globals() -> void:
+	if _globals_ok:
+		return
+	_globals_ok = true
+	RenderingServer.global_shader_parameter_add(&"lava", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
+
 static func _shader(name: String, code: String) -> Shader:
 	if not cache.has("sh_" + name):
+		if code.contains("global uniform"):
+			ensure_globals()
 		var s := Shader.new()
 		s.code = code
 		cache["sh_" + name] = s
@@ -98,8 +112,35 @@ uniform vec2 fmax = vec2(1.0);       // 5 m 网格的最大下标（nx - 1, ny -
 uniform float skirt = 2.0;
 uniform vec4 gbox = vec4(0.0, 0.0, 1.0, 1.0);   // ground.jpg 铺的范围：x0, z0, 1/宽, 1/高
 uniform float gain = 1.0;
+global uniform float lava;           // 随机效果“地板是岩浆”：0 平时、1 全是岩浆（见 Mats.ensure_globals）
 varying vec3 wp;
 float hat(ivec2 c) { return texelFetch(hmap, clamp(c, ivec2(0), ivec2(csize) - ivec2(1)), 0).r; }
+// 岩浆的裂纹：Voronoi 最近两点的距离差（F2 − F1），越小越靠近裂纹。哈希不用 sin（手机上大坐标的 sin 精度差，会出条纹）
+vec2 lava_h2(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
+}
+float lava_edge(vec2 x) {
+	vec2 n = floor(x);
+	vec2 f = fract(x);
+	float d1 = 8.0;
+	float d2 = 8.0;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 g = vec2(float(i), float(j));
+			vec2 r = g + lava_h2(n + g) - f;
+			float q = dot(r, r);
+			if (q < d1) {
+				d2 = d1;
+				d1 = q;
+			} else if (q < d2) {
+				d2 = q;
+			}
+		}
+	}
+	return sqrt(d2) - sqrt(d1);
+}
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
 	vec2 cf = clamp(round((w.xz - org) / cell), vec2(0.0), csize - vec2(1.0));
@@ -119,6 +160,17 @@ void fragment() {
 	float f = clamp(1.0 - length(VERTEX) / 140.0, 0.0, 1.0);
 	ALBEDO = g * gain * mix(1.0, 0.25 + d * 1.5, f * 0.85 + 0.1);
 	ROUGHNESS = 1.0;
+	if (lava > 0.0) {
+		// 地板是岩浆（规格14 §8.7 82）：越野地面先变成暗色的冷却壳，再从裂纹里透出橙红的光（约 3.6 m 一块，慢慢明暗起伏）。
+		// 只在效果期间算（全局参数，整屏走同一个分支，不多采样）；远处裂纹按像素宽度加宽，不闪
+		float e = lava_edge(wp.xz * 0.28);
+		float crack = 1.0 - smoothstep(0.02, 0.10 + fwidth(e) * 1.5, e);
+		float pulse = 0.78 + 0.22 * sin(TIME * 1.7 + dot(wp.xz, vec2(0.043, 0.061)));
+		vec3 hot = mix(vec3(0.9, 0.16, 0.02), vec3(1.0, 0.6, 0.12), crack * crack);
+		vec3 crust = vec3(0.05, 0.032, 0.026) * (0.55 + d * 0.9);
+		ALBEDO = mix(ALBEDO, crust, smoothstep(0.0, 0.7, lava));
+		EMISSION = hot * (crack * 1.7 + 0.05) * pulse * smoothstep(0.2, 1.0, lava);
+	}
 }
 """
 
@@ -261,10 +313,12 @@ shader_type spatial;
 render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
 uniform vec3 base : source_color = vec3(0.30, 0.42, 0.14);
 uniform vec3 tip : source_color = vec3(0.55, 0.68, 0.28);
+global uniform float lava;     // 地板是岩浆：草跟着缩进地里，lava = 1 时整丛缩没（见 Mats.ensure_globals）
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float h = COLOR.r;
 	VERTEX.xz += vec2(sin(TIME * 2.1 + w.x * 0.8 + w.z * 0.6)) * 0.07 * h * h;
+	VERTEX *= 1.0 - clamp(lava, 0.0, 1.0);
 	NORMAL = vec3(0.0, 1.0, 0.0);
 }
 void fragment() {
@@ -282,6 +336,7 @@ render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
 uniform vec3 base : source_color = vec3(0.30, 0.42, 0.14);
 uniform vec3 tip : source_color = vec3(0.55, 0.68, 0.28);
 uniform float fade_end = 50.0;
+global uniform float lava;     // 地板是岩浆：散布跟着缩没（见 Mats.ensure_globals）
 varying float vshade;
 void vertex() {
 	vec3 o = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -290,7 +345,7 @@ void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float h = COLOR.r;
 	VERTEX.xz += vec2(sin(TIME * 2.1 + w.x * 0.8 + w.z * 0.6)) * 0.07 * h * h;
-	VERTEX *= k;
+	VERTEX *= k * (1.0 - clamp(lava, 0.0, 1.0));
 	NORMAL = vec3(0.0, 1.0, 0.0);
 }
 void fragment() {
@@ -306,6 +361,7 @@ shader_type spatial;
 render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
 uniform float sway = 1.0;
 uniform float fade_end = 50.0;
+global uniform float lava;     // 地板是岩浆：花和碎石跟着缩没（见 Mats.ensure_globals）
 varying vec3 tint;
 void vertex() {
 	tint = INSTANCE_CUSTOM.rgb;
@@ -314,7 +370,7 @@ void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float h = clamp(VERTEX.y * 2.5, 0.0, 1.0);
 	VERTEX.xz += vec2(sin(TIME * 2.1 + w.x * 0.8 + w.z * 0.6)) * 0.06 * h * h * sway;
-	VERTEX *= k;
+	VERTEX *= k * (1.0 - clamp(lava, 0.0, 1.0));
 }
 void fragment() {
 	if (!FRONT_FACING) NORMAL = -NORMAL;
