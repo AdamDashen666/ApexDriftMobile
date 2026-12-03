@@ -822,7 +822,7 @@ static func _resets() -> void:
 	car.teleport(Vector3(ax - 5.0, _pad_top(400.0, [Vector2(ax - 5.0, ctr.y)]) + 5.0, ctr.y), 0.0)
 	for k in 6:
 		await m.get_tree().process_frame
-	_ck((m.ui as Ui).mm_zoom < 1.0, "小地图：车在离赛道很远的地方，地图缩小到 %.2f 倍（车点不出圈）" % (m.ui as Ui).mm_zoom)
+	_ck((m.ui as Ui)._mm_zoom < 1.0, "小地图：车在离赛道很远的地方，地图缩小到 %.2f 倍（车点不出圈）" % (m.ui as Ui)._mm_zoom)   # ui.gd 用 v214-ui 的，变量叫 _mm_zoom
 	m.goto_menu()
 
 # ------------------------------------------------------------------ 挪车（瞬移 / 时光弹 / tp_fwd / tp_back 走的 RaceGates.warp_s / warp_done，富士）
