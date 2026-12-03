@@ -44,6 +44,8 @@
 - G6：`tex/asphalt_n.png`（R 细节、G/B 法线 X/Y，OpenGL 约定，源图 asphalt_04 nor_dx 绿通道取反），ASTC 高质量；路面着色器 `NORMAL_MAP`，标线 / 积水 / 冰面处更平；平场、标线只用 R。采样器数量没变。
 
 ## 状态 / 待办
-- 见文末“CI 结果”。
-- 等场景代理：四张老图的 `obstacles.json`、`RailCol` / `BarrierCol` 碰撞带、红枫和黑潮修过的地形（直线断崖 / 窄沟）、黑潮 `props.json`、游乐场出口——出来后重跑对应的图（`build_maps.py <game/assets> Fuji Momiji Kuro Train`）再推 CI。
-- 黑潮的仓库、维修区、看台、龙门架、起重机、悬崖和石头移动版没有模型，有障碍表后先用上色的长方体补画；要好看得把 UE 的源网格（`RawAssets/Models/{overhead_crane,coastal_cliff_*,boulder_01,coast_rocks_05}` 等）减面转成移动版道具。
+- 四张老图已按场景代理 2026-12-03 08:00 的数据导出（obstacles.json、RailCol / BarrierCol、只留危险段的护栏、红枫修过断崖的地形和重撒的树、黑潮新 height.npz / props.json / SM_Kuro_Far 远景）。
+  场景代理还在修观察点，最后以它的回报为准：数据再变就重跑 `python Tools/mobile/build_maps.py <game/assets> data Fuji Momiji Kuro Train` + `write_imports.py`（约 1 分钟，日志里会打路面比地形高多少、障碍补画了多少）。
+- 黑潮的仓库、维修区、看台、龙门架、起重机脚移动版没有模型，按障碍表用上色的长方体画；悬崖 / 礁石 / 大石头用包住碰撞盒的凹凸石头网格。要好看得把 UE 的源网格（`RawAssets/Models/{overhead_crane,coastal_cliff_*,boulder_01,coast_rocks_05}` 等）减面转成移动版道具。游乐场的 30 座灯塔同样是长方体柱子。
+- 2026-12-03 起按用户要求本路不再推 CI：截图（含离路 `off<图>_<k>.jpg`，日志 `[APEX] offroad` 打车和地形的高差）、`--bench`（多打三角形数）、A/B 跑分、包体积对比合并后统一做。
+- 包体积（估算，没出包）：map.glb 去掉地形网格 −约 9 MB，height5 + terrain_lod +约 3 MB，trees.bin（全部的树）+约 1.3 MB，obstacles.json 四张 3.1 MB（压缩后约 0.9 MB），天空 PNG +约 2.6 MB → APK 大致持平（−2 ~ +1 MB）。
