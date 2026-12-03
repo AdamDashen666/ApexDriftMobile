@@ -1,18 +1,18 @@
 # 自动生成，不要手改：改 tools/net/chaos_effects.json（UE 工程 Tools/net/ 的副本）后运行 python scripts/gen_chaos_table.py
-# 随机效果总表（规则见 tools/net/CHAOS_EFFECTS.md 和 tools/SPEC_v2.13.md §2）。Godot / UE / Python 参考端用同一份数值，
+# 随机效果总表（规则见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2 和 SPEC_v2.14.md §8）。Godot / UE / Python 参考端用同一份数值，
 # --chaostest 开头逐项和 chaos_effects.json 比对。race_only = 要赛道样条（自由驾驶不出）；items_only = 只在房间开了道具时出；
-# min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（bomb_pass / bomb_boom，不参加抽取、不进“最近抽过”）
+# min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（bomb_pass / bomb_boom / box_tag，不参加抽取、不进“最近抽过”）
 class_name ChaosTable
 
 const VERSION := 2
-const CONTENT := "2.13"
+const CONTENT := "2.14"
 const EVERY := 30.0
 const ROULETTE := 3.0
 const NO_REPEAT := 8
 const RELAX_PAD := 3.0
 const TELEPORT_GRACE := 2.0
-const IDS := ["slow50", "rocket", "turbo_all", "shield_all", "leader_slow", "last_boost", "random_speed", "stall", "stuck_throttle", "no_brake", "pedal_swap", "nitro_rain", "reverse_steer", "heavy_steer", "twitchy", "ice", "glue", "drift_king", "drunk", "wobble", "spin", "lightning", "launch", "launch_all", "freeze", "ghost_all", "moon", "heavy", "pogo", "jump", "stop", "kick", "shockwave", "magnet", "tp_back", "tp_fwd", "swap", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow", "boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails", "police", "ufo", "bomb", "tether", "monster", "item_rain", "cannon", "parachute", "sideways", "hover", "decoys", "inferno", "sidecam", "rearview", "telephoto", "seasick", "ink", "glitch", "blizzard", "paper", "bomb_pass", "bomb_boom"]
-const INTERNAL := ["bomb_pass", "bomb_boom"]
+const IDS := ["slow50", "rocket", "turbo_all", "shield_all", "leader_slow", "last_boost", "random_speed", "stall", "stuck_throttle", "no_brake", "pedal_swap", "nitro_rain", "reverse_steer", "heavy_steer", "twitchy", "ice", "glue", "drift_king", "drunk", "wobble", "spin", "lightning", "launch", "launch_all", "freeze", "ghost_all", "moon", "heavy", "pogo", "jump", "stop", "kick", "shockwave", "magnet", "tp_back", "tp_fwd", "swap", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow", "boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails", "police", "ufo", "bomb", "tether", "monster", "item_rain", "cannon", "parachute", "sideways", "hover", "decoys", "inferno", "sidecam", "rearview", "telephoto", "seasick", "ink", "glitch", "blizzard", "paper", "tilt", "lava_floor", "underwater", "tsunami", "sweepers", "red_light", "ducks", "copter", "backwards", "bumper_cars", "car_swap", "tv_cam", "orbit_cam", "pixel", "dolly_zoom", "slipstream", "static_shock", "box_leader", "leader_ghost", "overtake", "bomb_pass", "bomb_boom", "box_tag"]
+const INTERNAL := ["bomb_pass", "bomb_boom", "box_tag"]
 
 const EFFECTS := [
 	{"id": "slow50", "name": "龟速", "target": "one", "dur": 30, "cat": "speed", "p": {"top": 0.5, "acc": 0.5}, "relax": {}},
@@ -95,8 +95,29 @@ const EFFECTS := [
 	{"id": "glitch", "name": "信号干扰", "target": "all", "dur": 15, "cat": "view", "p": {"every_min": 0.7, "every_max": 1.6, "burst_s": 0.35}, "relax": {}},
 	{"id": "blizzard", "name": "暴风雪", "target": "all", "dur": 25, "cat": "view", "p": {"fog_m": 70, "gust_every_min": 2, "gust_every_max": 3, "gust_v": 3, "frost": true}, "relax": {}},
 	{"id": "paper", "name": "纸片车", "target": "all", "dur": 20, "cat": "look", "p": {"width": 0.04}, "relax": {}},
+	{"id": "tilt", "name": "倾斜世界", "target": "all", "dur": 20, "cat": "physics", "p": {"g_side": 3.4, "flip_s": 5, "ramp_s": 0.6, "cam_deg": 16}, "relax": {}},
+	{"id": "lava_floor", "name": "地板是岩浆", "target": "all", "dur": 20, "cat": "track", "p": {"top_loss": 0.12, "ignite_s": 0.6, "tick_s": 0.5, "tick_mul": 0.9, "bit_s": 0.6, "fade_s": 1.5}, "relax": {}},
+	{"id": "underwater", "name": "水下世界", "target": "all", "dur": 20, "cat": "physics", "p": {"gravity": 0.5, "max_sink": 5, "top": 0.75, "acc": 0.8, "fog_m": 120}, "relax": {"air": true}},
+	{"id": "tsunami", "name": "大海啸", "target": "all", "dur": 20, "cat": "track", "race_only": true, "p": {"behind": 150, "speed": 70, "carry_v": 66, "carry_s": 1.5, "side_m": 30, "height": 7, "lat_damp": 0.5}, "relax": {"speed": 1.1}},
+	{"id": "sweepers", "name": "风车阵", "target": "all", "dur": 20, "cat": "track", "race_only": true, "p": {"spacing": 280, "offset": 40, "gate0_m": 80, "arm_extra": 1.5, "w_min": 0.7, "w_max": 1.2, "bar_lo": 0.4, "bar_hi": 1.6, "car_hi": 2.2, "hit_w": 1.6, "post_r": 0.8, "post_k": 0.6, "push": 6, "speed_mul": 0.6, "vy": 5, "yaw": 2.0, "no_throttle": 0.6, "cooldown": 1.5}, "relax": {}},
+	{"id": "red_light", "name": "一二三木头人", "target": "all", "dur": 20, "cat": "speed", "p": {"green_s": 4, "yellow_s": 1, "red_s": 2, "grace": 0.35, "thr_max": 0.15, "speed_mul": 0.35, "no_throttle": 1.5, "light_m": 25}, "relax": {}},
+	{"id": "ducks", "name": "小黄鸭", "target": "all", "dur": 20, "cat": "look", "p": {"water_top": 0.6, "bob": 0.15, "bob_hz": 1.5}, "relax": {}},
+	{"id": "copter", "name": "竹蜻蜓", "target": "all", "dur": 20, "cat": "action", "p": {"lift": 13, "ceil": 10, "fade_m": 3, "max_up": 6, "air_acc": 6, "air_top": 0.8, "air_yaw": 70, "drag": 0.15}, "relax": {"air": true}},
+	{"id": "backwards", "name": "倒着开", "target": "all", "dur": 20, "cat": "look", "p": {"yaw_deg": 180}, "relax": {}},
+	{"id": "bumper_cars", "name": "碰碰车", "target": "all", "dur": 20, "cat": "chase", "min_players": 2, "p": {"ring_r": 2.3, "contact_r": 4.6, "dy": 2, "min_close": 1, "k": 1.1, "kick": 5, "vy": 2.5, "yaw": 1.2, "cooldown": 0.5, "cap_top": 1.15}, "relax": {"speed": 1.2}},
+	{"id": "car_swap", "name": "大换车", "target": "all", "dur": 20, "cat": "look", "min_players": 2, "p": {"stats": true, "keep_paint": true}, "relax": {"speed": 1.4}},
+	{"id": "tv_cam", "name": "转播镜头", "target": "all", "dur": 15, "cat": "view", "p": {"ahead": 70, "side": 6, "height": 4, "frame_m": 9, "fov_min": 12, "fov_max": 70, "pass_m": 15, "far_m": 140, "off_m": 40, "heli_h": 30, "heli_back": 30}, "relax": {}},
+	{"id": "orbit_cam", "name": "环绕镜头", "target": "one", "dur": 15, "cat": "view", "p": {"dist": 9, "height": 3, "rev_s": 5, "ramp_s": 0.6}, "relax": {}},
+	{"id": "pixel", "name": "像素世界", "target": "all", "dur": 20, "cat": "view", "p": {"rows": 90, "levels": 5, "dither": 0.5}, "relax": {}},
+	{"id": "dolly_zoom", "name": "眩晕变焦", "target": "one", "dur": 15, "cat": "view", "p": {"fov_min": 18, "fov_max": 115, "period": 3, "max_dist": 45}, "relax": {}},
+	{"id": "slipstream", "name": "尾流", "target": "all", "dur": 20, "cat": "chase", "min_players": 2, "p": {"len": 45, "near": 3, "w0": 1.5, "w_k": 0.05, "dy": 3, "min_v": 10, "acc": 9, "top": 1.2}, "relax": {"speed": 1.25}},
+	{"id": "static_shock", "name": "静电", "target": "all", "dur": 20, "cat": "chase", "min_players": 2, "p": {"arc_r": 15, "dy": 4, "tick_s": 0.6, "speed_mul": 0.9, "yaw": 0.5, "bit_s": 0.4}, "relax": {}},
+	{"id": "box_leader", "name": "活体道具箱", "target": "leader", "dur": 20, "cat": "chase", "race_only": true, "items_only": true, "min_players": 2, "p": {"tag_r": 6, "dy": 3, "check_s": 0.1, "cd_s": 3, "tag_mul": 0.92, "box_m": 3.2}, "relax": {}},
+	{"id": "leader_ghost", "name": "追影", "target": "all", "dur": 20, "cat": "chase", "race_only": true, "min_players": 2, "p": {"delay_s": 3, "sample": 0.05, "touch_r": 3.2, "dy": 2.5, "add": 10, "cap_top": 1.2, "cooldown": 2.5, "alpha": 0.35}, "relax": {"speed": 1.25}},
+	{"id": "overtake", "name": "超车抢速", "target": "all", "dur": 20, "cat": "chase", "race_only": true, "min_players": 2, "p": {"close_m": 18, "max_dp": 60, "gain": 10, "cap_top": 1.2, "loss_mul": 0.82, "cooldown": 3}, "relax": {"speed": 1.25}},
 	{"id": "bomb_pass", "name": "炸弹传递", "target": "one", "dur": 0, "cat": "chase", "internal": true, "p": {}, "relax": {}},
 	{"id": "bomb_boom", "name": "炸弹爆炸", "target": "one", "dur": 0, "cat": "chase", "internal": true, "p": {"vy": 14, "side": 6, "speed_mul": 0.3, "yaw": 2.5, "no_throttle": 1.5}, "relax": {"air": true}},
+	{"id": "box_tag", "name": "摸到道具箱", "target": "one", "dur": 0, "cat": "chase", "internal": true, "p": {}, "relax": {}},
 ]
 
 

@@ -1,6 +1,7 @@
 class_name Chaos
 extends Node
-# 联机“随机效果模式”的 80 个效果本身（规则、数值见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2 和 ChaosTable，表是唯一来源）。
+# 联机“随机效果模式”的 100 个效果本身（规则、数值见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2、SPEC_v2.14.md §8 和 ChaosTable，表是唯一来源）。
+# v2.14 的 81–100 和内部效果 box_tag 在子节点 Chaos214（chaos214.gd）。
 # v2.13 的 51–80：摆在世界里的东西、它们的判定、画在别人车上的部分在子节点 ChaosWorld（chaos_world.gd）；镜头 / 画面类
 # （横版过关、倒视镜头、望远镜、晕船、墨汁、信号干扰、暴风雪）和外观类（悬浮、大脚怪、纸片车、分身的名牌）在这里。
 # 内部效果 bomb_pass / bomb_boom（房主发的烫手山芋后续）不走轮盘、不改当前效果的倒计时和横幅，直接交给 ChaosWorld.internal。
@@ -23,7 +24,8 @@ const WARM_FRAMES := 4
 const SWAP_LINE_M := 40.0         # 乾坤大挪移：任何一方离起终点线不到这么远就取消（两边各自判，线附近靠这段缓冲判得一致）
 # 加速类：结束时比极速快就收回来（房主的反作弊在效果结束后只再放宽 3 秒）。v2.13：表里放宽“速度×k”的新效果都算
 const SPEEDY := ["rocket", "turbo_all", "last_boost", "random_speed", "drift_king", "magnet",
-	"boost_pads", "tornado", "black_hole", "tether", "monster", "sideways", "hover", "inferno"]
+	"boost_pads", "tornado", "black_hole", "tether", "monster", "sideways", "hover", "inferno",
+	"tsunami", "bumper_cars", "car_swap", "slipstream", "leader_ghost", "overtake"]       # v2.14（规格14 §8.6）
 # v2.13 新加的 30 个（51–80）
 const NEW_IDS := ["boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails",
 	"police", "ufo", "bomb", "tether", "monster", "item_rain", "cannon", "parachute", "sideways", "hover", "decoys", "inferno",
@@ -214,6 +216,7 @@ var _ring: MeshInstance3D
 var _rmat: ShaderMaterial
 # ---- v2.13（51–80）
 var _cw: ChaosWorld                # 摆在世界里的东西和它们的判定（chaos_world.gd）
+var _c2: Chaos214                  # v2.14 的 81–100（chaos214.gd，规格14 §8.6–§8.8）
 var _glitch: ColorRect
 var _gmat: ShaderMaterial
 var _g_next := 0.0                 # 信号干扰：下一次干扰的时刻 / 这一次干扰到什么时候（Net.now()）
@@ -260,10 +263,9 @@ func announce(e: Dictionary) -> void:
 	var d := ChaosTable.find(id)
 	if d.is_empty():
 		return
-	# 内部效果（bomb_pass / bomb_boom）：房主发的 delay 0，收到马上处理；不改当前效果的倒计时、横幅，不算“最近一个 n”
+	# 内部效果（bomb_pass / bomb_boom / v2.14 box_tag）：房主发的 delay 0，收到马上处理；不改当前效果的倒计时、横幅，不算“最近一个 n”
 	if bool(d.get("internal", false)):
-		if _cw != null:
-			_cw.internal(e)
+		_internal(id, e)
 		return
 	var n := int(e.get("n", -1))
 	var race := int(e.get("race", 0))
@@ -290,8 +292,7 @@ func apply_now(e: Dictionary) -> void:
 	if d.is_empty():
 		return
 	if bool(d.get("internal", false)):
-		if _cw != null:
-			_cw.internal(e)
+		_internal(String(e.get("id", "")), e)
 		return
 	var x := e.duplicate()
 	if not x.has("to"):
@@ -303,6 +304,14 @@ func apply_now(e: Dictionary) -> void:
 	pend = {}
 	pend_end = 0
 	_activate(x)
+
+# 内部效果交给谁：box_tag（活体道具箱，v2.14）→ Chaos214，bomb_pass / bomb_boom → ChaosWorld
+func _internal(id: String, e: Dictionary) -> void:
+	if id == "box_tag":
+		if _c2 != null:
+			_c2.internal(e)
+	elif _cw != null:
+		_cw.internal(e)
 
 # 所有效果立刻结束：倍率回 1、开关全关，镜头 / 画面 / 傀儡外观全部复原（结算、回大厅、离开房间、换局时调）
 func clear_all() -> void:
@@ -324,6 +333,8 @@ func clear_all() -> void:
 		_ring.visible = false
 	if _cw != null:
 		_cw.clear()
+	if _c2 != null:
+		_c2.clear()
 	_flame_until = 0
 	_flame_slot = NONE
 	_fovk = 0.0
@@ -349,6 +360,8 @@ func tick(dt: float) -> void:
 		_activate(e)
 	if _cw != null:
 		_cw.tick(dt)
+	if _c2 != null:
+		_c2.tick(dt)
 	if cur_id == "":
 		return
 	if now >= cur_end:
@@ -434,6 +447,8 @@ func hud_state() -> Dictionary:
 			_hud["label_pos"] = lb[0]
 		if cur_id == "police" and mine:
 			hint = "警车在追你！"
+	if hint == "" and _c2 != null:
+		hint = _c2.hint_text()                  # v2.14：红灯、自己是活体道具箱
 	_hud["hint"] = hint
 	_hud["label"] = label
 	return _hud
@@ -444,6 +459,8 @@ func _activate(e: Dictionary) -> void:
 	# 上一个画面效果自然到期后还在 0.4 秒淡出（cur_id 已经空了，_end_effect 不管它）：先全部复位，免得环境参数留下来
 	if _view_id != "":
 		_view_reset()
+	if _c2 != null:
+		_c2.view_reset()                       # v2.14 的镜头 / 画面效果同样马上复位
 	var id := String(e.get("id", ""))
 	var d := ChaosTable.find(id)
 	if d.is_empty() or car == null:
@@ -490,6 +507,8 @@ func _end_effect(immediate: bool) -> void:
 			car.cx_bleed = true
 	if _cw != null:
 		_cw.end()
+	if _c2 != null:
+		_c2.end(immediate)
 	if _view_id != "":
 		if immediate:
 			_view_reset()
@@ -648,6 +667,11 @@ func _start(id: String, e: Dictionary) -> void:
 			_cw.begin(id, e)
 			if m:
 				_view_start(id)
+		# ---- v2.14（81–100，规格14 §8.7）：全在 Chaos214（match 的模式不能换行写，分两条）
+		"tilt", "lava_floor", "underwater", "tsunami", "sweepers", "red_light", "ducks", "copter", "backwards", "bumper_cars":
+			_c2.begin(id, e)
+		"car_swap", "tv_cam", "orbit_cam", "pixel", "dolly_zoom", "slipstream", "static_shock", "box_leader", "leader_ghost", "overtake":
+			_c2.begin(id, e)
 
 # ------------------------------------------------------------------ v2.13 给 ChaosWorld 用的
 # 车尾喷火 sec 秒（加速带 0.6 秒、人间大炮的飞行）：和火箭引擎同一套尾焰，跟着那个槽的车
@@ -1376,6 +1400,8 @@ func _process(dt: float) -> void:
 	_sync_puppets()
 	if _cw != null:
 		_cw.frame(dt)
+	if _c2 != null:
+		_c2.frame(dt)                          # 排在 Cam / Car 之后：v2.14 的镜头、倒着开、大换车在这里改
 	# 视野猛推一下（加速带 / 黑洞附近）：在这一帧镜头的 fov 上加（下一帧 Cam 算之前 _pre_cam 还原）
 	if _fovk > 0.05 and cam != null:
 		if not _fov_mod:
@@ -1530,6 +1556,11 @@ func _build() -> void:
 	_cw.name = "ChaosWorld"
 	_cw.ch = self
 	add_child(_cw)
+	# v2.14（81–100）：风车、红绿灯、竹蜻蜓、橡胶圈、像素世界……
+	_c2 = Chaos214.new()
+	_c2.name = "Chaos214"
+	_c2.ch = self
+	add_child(_c2)
 
 # 预热：有地图和镜头、没有效果时，把冰块 / 火焰 / 圆环（缩到看不见放在镜头前）、两个全屏着色器（不改画面的参数）、
 # 自己的车半透明（0.2%）、去色调整（0.1%）各画几帧，让着色器 / 管线在载入时就编译好
@@ -1563,6 +1594,8 @@ func _warm_on(on: bool) -> void:
 	_glitch.visible = on
 	if _cw != null:
 		_cw.warm(on, p)
+	if _c2 != null:
+		_c2.warm(on, p)
 	if car != null:
 		car.cx_alpha(0.002 if on else 0.0)
 	_world_view(0.0, 0.0, 1.0, 0.001 if on else 0.0)
@@ -1635,7 +1668,9 @@ static func _names_build() -> void:
 # 每个效果一行 “[CHAOS] id PASS|FAIL 说明”，再测烫手山芋的内部效果 / 轮盘 / 去重 / 同时只有一个效果 / 真实时间到期 / 中途 clear_all / 反作弊约束，最后一行汇总。
 # 失败数在 Chaos.test_fails（main 据此定退出码）。截图那一遍是软件渲染、物理比真实时间慢：只跑下面这些画面 / 外观类效果，结果只看图不算数
 const SHOT_IDS := ["rocket", "ice", "drunk", "freeze", "ghost_all", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow",
-	"boost_pads", "traffic", "narrow", "tornado", "black_hole", "meteor", "police", "ufo", "bomb", "monster", "hover", "decoys", "inferno", "sidecam", "seasick", "ink", "blizzard", "paper"]
+	"boost_pads", "traffic", "narrow", "tornado", "black_hole", "meteor", "police", "ufo", "bomb", "monster", "hover", "decoys", "inferno", "sidecam", "seasick", "ink", "blizzard", "paper",
+	"tilt", "underwater", "sweepers", "red_light", "copter", "backwards", "bumper_cars", "car_swap", "tv_cam", "orbit_cam", "pixel", "dolly_zoom", "slipstream", "static_shock",
+	"box_leader", "leader_ghost", "overtake"]
 static var test_fails := 0
 static var _s0 := 0.0             # 测试路段（最直的一段）起点 s
 static var _slen := 300.0
@@ -1703,6 +1738,11 @@ static func run_test(m) -> void:
 		_extra("layout", lerr == "", _msg if lerr == "" else _msg + "；" + lerr)
 		ntot += 1
 		npass += 1 if lerr == "" else 0
+		_msg = ""
+		var l2err := ChaosTest214.layout()
+		_extra("layout214", l2err == "", _msg if l2err == "" else _msg + "；" + l2err)
+		ntot += 1
+		npass += 1 if l2err == "" else 0
 	for d in ChaosTable.EFFECTS:
 		var id := String(d["id"])
 		if bool((d as Dictionary).get("internal", false)):
@@ -1711,7 +1751,9 @@ static func run_test(m) -> void:
 			continue
 		_fake_near(m)
 		var err := ""
-		if NEW_IDS.has(id):
+		if Chaos214.IDS.has(id):
+			err = await ChaosTest214.case(m, c, id, shots)
+		elif NEW_IDS.has(id):
 			err = await ChaosTest2.case(m, c, id, shots)
 		else:
 			err = await _case(m, c, id, shots)
@@ -1741,6 +1783,14 @@ static func run_test(m) -> void:
 	_extra("bomb_internal", berr == "", _msg if berr == "" else _msg + "（" + berr + "）")
 	ntot += 1
 	npass += 1 if berr == "" else 0
+	# ---- v2.14 活体道具箱的内部效果 box_tag（房主发的，不进轮盘、不改当前效果）
+	_msg = ""
+	var xerr: String = await ChaosTest214.box_internal(m, c)
+	if xerr == "":
+		xerr = await _restore(m, c)
+	_extra("box_tag_internal", xerr == "", _msg if xerr == "" else _msg + "（" + xerr + "）")
+	ntot += 1
+	npass += 1 if xerr == "" else 0
 	# ---- 轮盘、同一个 n 只认一次、横幅 / HUD、新效果生效前上一个全部结束
 	await _place(m, c, 60.0)
 	c.announce({"n": 41, "race": 7, "id": "fog", "to": [0], "dur": 30, "delay": 1000, "seed": 3})
@@ -1849,7 +1899,7 @@ static func run_test(m) -> void:
 	c.clear_all()
 	_inputs(car, 0.0, 0.0, 0.0, false)
 	test_fails = ntot - npass
-	print("[CHAOS] 汇总：%d / %d 项通过（表 + 赛道摆放 + 80 个效果 + 内部效果 + 6 项）— CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
+	print("[CHAOS] 汇总：%d / %d 项通过（表 + 赛道摆放 ×2 + 100 个效果 + 内部效果 ×2 + 6 项）— CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
 
 static func _extra(id: String, ok: bool, msg: String) -> void:
 	print("[CHAOS] %s %s %s" % [id, "PASS" if ok else "FAIL", msg])
@@ -2515,6 +2565,9 @@ static func _neutral(m, c: Chaos, strict := true) -> String:
 	var cwi: String = c._cw.idle(strict)
 	if cwi != "":
 		bad.append(cwi)
+	var c2i: String = c._c2.idle(strict)
+	if c2i != "":
+		bad.append(c2i)
 	if _fake != null and (_fake.vis.position != Vector3.ZERO or _fake.cx_hide_tag or _fake.cx_dark or _fake._cx_v != Vector3.ONE):
 		bad.append("傀儡的 v2.13 外观没还原")
 	if car.cx_top != 1.0 or car.cx_acc != 1.0 or car.cx_steer != 1.0 or car.cx_grip_lat != 1.0 or car.cx_grip_long != 1.0 or car.cx_dcharge != 1.0 or car.cx_dpush != 1.0:

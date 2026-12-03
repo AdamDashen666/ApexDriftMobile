@@ -2,7 +2,7 @@
 
   python scripts/gen_chaos_table.py
 
-v2.13（tools/SPEC_v2.13.md §2）：80 个可抽的效果 + 2 个内部效果（bomb_pass / bomb_boom，internal = true，不参加抽取）。
+v2.14（规格14 §8）：100 个可抽的效果 + 3 个内部效果（bomb_pass / bomb_boom / box_tag，internal = true，不参加抽取）。
 表里的新键 race_only / items_only / min_players / internal 原样带进生成的表（抽取规则见 net.gd 的 _chaos_usable）。
 UE 版的 C++ 表手写，它的测试读 json 逐项比对；Godot 的 --chaostest 开头也拿生成的表和 json 逐项比对。
 UE 工程里的 Tools/net/gen_chaos_table.py 生成一字不差的内容（另外把 json / md 拷进本仓库 tools/net/），两个生成器要一起改。
@@ -22,8 +22,8 @@ def main():
     if len(ids) != len(set(ids)):
         sys.exit("效果 id 有重复")
     pub = [e for e in fx if not e.get("internal")]
-    if len(pub) != 80 or len(fx) != 82:
-        sys.exit(f"必须正好 80 个可抽的效果 + 2 个内部效果（现在 {len(pub)} + {len(fx) - len(pub)}）")
+    if len(pub) != 100 or len(fx) != 103:
+        sys.exit(f"必须正好 100 个可抽的效果 + 3 个内部效果（现在 {len(pub)} + {len(fx) - len(pub)}）")
     for e in fx:
         if e["target"] not in TARGETS or e["dur"] < 0 or e["dur"] > 30:
             sys.exit(f"效果 {e['id']} 的目标或时长不对")
@@ -38,9 +38,9 @@ def main():
 
     lines = [
         "# 自动生成，不要手改：改 tools/net/chaos_effects.json（UE 工程 Tools/net/ 的副本）后运行 python scripts/gen_chaos_table.py",
-        "# 随机效果总表（规则见 tools/net/CHAOS_EFFECTS.md 和 tools/SPEC_v2.13.md §2）。Godot / UE / Python 参考端用同一份数值，",
+        "# 随机效果总表（规则见 tools/net/CHAOS_EFFECTS.md、tools/SPEC_v2.13.md §2 和 SPEC_v2.14.md §8）。Godot / UE / Python 参考端用同一份数值，",
         "# --chaostest 开头逐项和 chaos_effects.json 比对。race_only = 要赛道样条（自由驾驶不出）；items_only = 只在房间开了道具时出；",
-        "# min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（bomb_pass / bomb_boom，不参加抽取、不进“最近抽过”）",
+        "# min_players = 至少几个在赛的人；internal = 房主内部发的后续效果（bomb_pass / bomb_boom / box_tag，不参加抽取、不进“最近抽过”）",
         "class_name ChaosTable",
         "",
         f"const VERSION := {t['version']}",

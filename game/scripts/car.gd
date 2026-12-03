@@ -293,6 +293,26 @@ var _ice_xf := Transform3D.IDENTITY
 var _alpha_cx := 0.0         # 半透明：随机效果的和道具（幽灵）的取大的
 var _alpha_it := 0.0
 var _look_cur := Vector3.ONE
+var _st_ysign := 0.0         # 排队的中招的横摆方向（0 = 随机；拳击手套“往离开的方向转”）
+# ---- v2.14 道具（规格14 §8.2，items214.gd 设）：同样只用单独的变量，计时按真实时间（毫秒时钟）
+var bag_t: float:            # 安全气囊剩余：撞墙 / 护栏 / 障碍不扣速、不失速、不起飞，法向按 bag_rest 弹开、切向扣 bag_fric × 法向变化
+	get:
+		return _left(_bag_end)
+	set(v):
+		_bag_end = _until(float(v))
+var iframe_t: float:         # 侧闪的无敌（hit_guard 免疫一切中招；风、重力、环境照常）
+	get:
+		return _left(_iframe_end)
+	set(v):
+		_iframe_end = _until(float(v))
+var _bag_end := 0
+var _iframe_end := 0
+var bag_rest := 0.35
+var bag_fric := 0.3
+var bag_hits := 0            # 气囊弹开的次数（画“噗”、测试看）
+var it_acc_v := Vector3.ZERO # 道具的持续水平加速度 m/s²（鱼叉拽、大风扇）：Items214 每个物理帧设，物理步末尾加上
+var it_steer_lock := false   # 遥控器：自己的方向输入整个不用、手刹不能起漂（步末还原），横摆跟 it_yaw_deg
+var it_yaw_deg := 0.0        # 遥控器：横摆角速度目标（度/秒，右正）
 
 # ---- 自动漂移
 var auto: AutoRun = null
@@ -556,6 +576,32 @@ func clear_items() -> void:
 	_ice_lock = false
 	_boost_was = false
 	it_alpha(0.0)
+	bag_t = 0.0
+	iframe_t = 0.0
+	it_acc_v = Vector3.ZERO
+	it_steer_lock = false
+	it_yaw_deg = 0.0
+	_st_ysign = 0.0
+
+# 清障波（规格14 §8.2 34）：清掉自己身上道具造成的负面——钉刺带、胶水（含 linger）、万雷缩小、铁砧压扁、电磁脉冲断电、
+# 中招的不能给油 / bit2 计时。墨汁、烟幕、遥控、粘弹、鱼叉拽在 Items214 清；随机效果不清
+func cleanse_bad() -> void:
+	spike_t = 0.0
+	_shake_amp = 0.0
+	glue_t = 0.0
+	thunder_t = 0.0
+	squash_t = 0.0
+	emp_t = 0.0
+	hit_t = 0.0
+	_hit_air = -1.0
+	_st_on = false
+	if stun_mul < 0.01:
+		stun_t = 0.0
+		stun_mul = 1.0
+
+# 一次性横摆角速度 rad/s（Godot 绕 +Y，正 = 左转），下一个物理步末尾加上（碰碰车、静电这类不算中招的甩一下）
+func yaw_kick(rate: float) -> void:
+	_mine_yaw += rate
 
 # 被道具打中（协议“道具 / 中招”）：side +1 往右甩、−1 往左。护盾挡掉（护盾消失）、免疫的都返回 false（原因在 last_guard）
 func item_hit(kind: String, side: float) -> bool:
@@ -568,7 +614,7 @@ func item_hit(kind: String, side: float) -> bool:
 # 谁挡得住（规格13 §1.1）：无敌星、幽灵道具、随机效果 inferno 全免疫（自己不消失）；hover 只免疫地上的东西（ground）；
 # 护盾（道具护盾、随机效果 shield_all）挡一次、挡下就消失。返回 GUARD_HIT / GUARD_SHIELD / GUARD_IMMUNE（也记在 last_guard）
 func hit_guard(ground := false) -> int:
-	if star_t > 0.0 or ghost_t > 0.0 or cx_immune or (ground and cx_ground_immune):
+	if star_t > 0.0 or ghost_t > 0.0 or cx_immune or iframe_t > 0.0 or (ground and cx_ground_immune):
 		last_guard = GUARD_IMMUNE
 	elif shield_t > 0.0:
 		shield_t = 0.0
@@ -580,8 +626,8 @@ func hit_guard(ground := false) -> int:
 # 中招（规格13 §1.1，公用函数）：下一个物理步一次性施加——水平速度 × speed_mul、竖直速度设成至少 vy、
 # 一次性横摆 ±yaw rad/s（方向随机）、no_throttle 秒不能给油；side = 额外加的水平速度（无敌星把人往外撞）。
 # 同时 bit2 亮 max(no_throttle, 0.8) 秒；被抛起来的（vy > 0）落地后 0.5 秒才灭（房主那边这段不查加速）。
-# 不查护盾 / 免疫：调用方先 hit_guard
-func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side := Vector3.ZERO) -> void:
+# yaw_sign：横摆方向（Godot 绕 +Y，正 = 左转；0 = 随机）。不查护盾 / 免疫：调用方先 hit_guard
+func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side := Vector3.ZERO, yaw_sign := 0.0) -> void:
 	if _st_on:
 		# 同一步挨了两下：合起来（速度取小的倍数、竖直取大的、失速取长的）
 		_st_k = minf(_st_k, speed_mul)
@@ -589,6 +635,8 @@ func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side :=
 		_st_yaw = maxf(_st_yaw, yaw)
 		_st_nt = maxf(_st_nt, no_throttle)
 		_st_side += side
+		if _st_ysign == 0.0:
+			_st_ysign = signf(yaw_sign)
 		return
 	_st_on = true
 	_st_k = speed_mul
@@ -596,6 +644,7 @@ func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side :=
 	_st_yaw = yaw
 	_st_nt = no_throttle
 	_st_side = side
+	_st_ysign = signf(yaw_sign)
 
 # ---- 自己用的道具（Items.use 调，数值从 ItemTable 来）
 func use_mega(sec: float, acc: float, cap: float) -> void:
@@ -679,7 +728,7 @@ func bump_launch(s: float, from: Vector3) -> void:
 # 撞击起飞（v2.12 规格 §3）：竖直速度 + 往远离对方 / 墙那边倒的滚转（+ 抬头）。away = 从墙 / 对方指向本车的水平方向。
 # 撞墙和车车互撞共用 0.25 秒冷却，只在自己着地（≥ 2 个轮子）时起飞，旋转轴 = 路面法线 × 离开方向
 func _launch(st: PhysicsDirectBodyState3D, vy: float, roll: float, pitch: float, away: Vector3) -> void:
-	if _launch_cd > 0.0 or grounded < 2 or locked:
+	if _launch_cd > 0.0 or grounded < 2 or locked or bag_t > 0.0:      # 安全气囊：撞墙 / 车车互撞都不起飞
 		return
 	_launch_cd = 0.25
 	launches += 1
@@ -1017,9 +1066,13 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var raw_b := in_brake
 	var raw_s := in_steer
 	var raw_h := in_hand
-	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0 or cx_no_input)
+	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0 or cx_no_input or it_steer_lock)
 	if cx_in:
 		_chaos_input(dt)
+		if it_steer_lock:
+			# 遥控器（规格14 §8.2 43）：自己的方向输入整个不用（盖过方向反转 / 醉驾），手刹不能起漂；横摆在 _drive 里跟 it_yaw_deg
+			in_steer = 0.0
+			in_hand = false
 		if _ice_ramp > 0.0 or cx_no_input:
 			# 冰冻弹正在把车速降到 0 / UFO 绑架：所有输入无效（步末还原）
 			in_throttle = 0.0
@@ -1050,6 +1103,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		w = wy + (w - wy) * exp(-3.6 * dt)
 		var err := up.cross(Vector3.UP)
 		w += err * minf(5.0 * dt, 1.0)
+		if it_steer_lock:
+			# 遥控器：空中照样跟（只转车身）
+			w += up * ((-deg_to_rad(it_yaw_deg) - w.dot(up)) * (1.0 - exp(-8.0 * dt)))
 		st.angular_velocity = w
 		path_rate = lerpf(path_rate, 0.0, 1.0 - exp(-4.0 * dt))
 	_wall_begin(st)
@@ -1246,6 +1302,8 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		# 低速按几何转角
 		var geo := rad_to_deg(speed * tan(absf(steer) * MAX_STEER) / WHEELBASE)
 		tgt_rate = signf(steer) * minf(absf(steer) * mxy, geo)
+		if it_steer_lock:
+			tgt_rate = it_yaw_deg            # 遥控器：行进方向和车头跟使用者的横摆（Items214 已按 max_deg 限好）
 		path_rate = lerpf(path_rate, tgt_rate, 1.0 - exp(-(9.0 if assist_t <= 0.0 else 12.0) * dt))
 		yaw_want = clampf(path_rate + (6.5 + 3.0 * float(assist_t > 0.0)) * gl * b, -160.0, 160.0)
 		stiff = lerpf(16.0, 40.0, clampf((speed - 35.0) / 50.0, 0.0, 1.0))
@@ -1608,7 +1666,8 @@ func _item_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
 			_hit_air = 0.0
 		st.linear_velocity = v
 		if _st_yaw > 0.0:
-			_mine_yaw = _st_yaw if randf() < 0.5 else -_st_yaw
+			var ys := _st_ysign if _st_ysign != 0.0 else (1.0 if randf() < 0.5 else -1.0)
+			_mine_yaw += _st_yaw * ys
 		if _st_nt > 0.0:
 			_stun(_st_nt, 0.0)
 		hit_t = maxf(hit_t, maxf(_st_nt, 0.8))
@@ -1644,6 +1703,10 @@ func _item_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	if locked:
 		return
 	var lv := st.linear_velocity
+	if it_acc_v != Vector3.ZERO:
+		# v2.14 道具的持续加速度（鱼叉拽、大风扇，规格14 §8.2）：只有水平分量
+		lv += Vector3(it_acc_v.x, 0.0, it_acc_v.z) * dt
+		st.linear_velocity = lv
 	var hsp := Vector2(lv.x, lv.z).length()
 	if tow_v != Vector3.ZERO and stun_t <= 0.0:
 		# 牵引光束：沿赛道切线额外加速，最高到极速 × tow_cap
@@ -1716,7 +1779,7 @@ func _after_walls(st: PhysicsDirectBodyState3D, dt: float) -> void:
 # hit > 10 的加项和封顶（以前 0.55 / 1 秒）只管大撞击：拿墙当刹车（不刹车冲进弯、靠撞墙减速）要比好好刹车慢；
 # hit ≤ 6.4 时掉速、hit ≤ 10 时失速和以前完全一样，小擦碰（hit 2–5）手感不变
 func _wall_penalty(st: PhysicsDirectBodyState3D, hit: float, sp: float, away := Vector3.ZERO) -> void:
-	if locked or hit < 1.0 or wall_scrub_cd > 0.0:
+	if locked or hit < 1.0 or wall_scrub_cd > 0.0 or bag_t > 0.0:      # 安全气囊（规格14 §8.2 35）：不扣速、不失速、不起飞
 		return
 	wall_scrub_cd = 0.15
 	var big := maxf(hit - 10.0, 0.0)
@@ -1824,6 +1887,10 @@ func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> v
 		cx_bounces += 1
 		cx_bounce_at = pos
 		return
+	if bag_t > 0.0:
+		# 安全气囊（规格14 §8.2 35）：法向按 bag_rest 弹开、切向扣 bag_fric × 法向变化；不记进这一步的墙接触（不扣速、不失速、不起飞）
+		_bag_bounce(st, n, -vn)
+		return
 	wall_touch_t = 0.12
 	v -= n * vn * 1.08
 	var hit := -vn
@@ -1844,6 +1911,26 @@ func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> v
 	if t.length() > 0.2 and absf(f.dot(n)) > 0.05 and f.dot(n) < 0.0:
 		var e := f.cross(t.normalized())
 		st.angular_velocity += Vector3(0, e.y, 0) * clampf(hit * 0.35, 0.0, 1.6)
+
+# 安全气囊弹开（n = 离墙的法线，into = 撞墙前朝墙的速度 > 0）：法向速度至少 bag_rest × into 往外，
+# 切向（水平）扣 bag_fric × 法向速度的变化（(1 + bag_rest) × into），最多扣到 0
+func _bag_bounce(st: PhysicsDirectBodyState3D, n: Vector3, into: float) -> void:
+	if into <= 0.0:
+		return
+	var v := st.linear_velocity
+	var vn := v.dot(n)
+	if vn < bag_rest * into:
+		v += n * (bag_rest * into - vn)
+	var nh := Vector3(n.x, 0.0, n.z)
+	nh = nh.normalized() if nh.length() > 0.01 else Vector3.ZERO
+	var hv := Vector3(v.x, 0.0, v.z)
+	var tv := hv - nh * hv.dot(nh)
+	var tl := tv.length()
+	if tl > 0.001:
+		v -= tv * (minf(bag_fric * (1.0 + bag_rest) * into, tl) / tl)
+	st.linear_velocity = v
+	if into > 0.5:
+		bag_hits += 1
 
 func _contacts(st: PhysicsDirectBodyState3D) -> void:
 	var now := Time.get_ticks_msec() * 0.001
@@ -1880,6 +1967,13 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 							bounced = true
 							cx_bounces += 1
 							cx_bounce_at = st.get_contact_collider_position(i)
+				elif bag_t > 0.0:
+					# 安全气囊：同弹球护墙按撞墙前一帧朝墙的速度弹开（× bag_rest），不算撞墙；这一步只弹一次（几个接触点不重复扣切向）
+					var nb := _wall_nh(st, i, n)
+					var into_b := -_v_prev.dot(nb)
+					if into_b > 0.0 and not bounced:
+						bounced = true
+						_bag_bounce(st, nb, into_b)
 				else:
 					wall_touch_t = 0.12
 					_w_dvn += hn

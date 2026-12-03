@@ -9,27 +9,40 @@ extends Node3D
 # （bit0 氮气 bit1 护盾 bit2 被打中 bit3 加速中 bit4 无敌星 bit5 幽灵道具）知道。
 # 中招一律“各端只判自己的车”：Car.hit_guard（护盾 / 无敌星 / 幽灵 / 随机效果的免疫）→ Car.strike 等公用函数。
 # 画面全在 ItemFx（子节点 fx，节点和材质都在 _ready 里预先建池，比赛中不新建）。
+# v2.14（规格14 §8）：道具 26–45 在子节点 x（items214.gd，画面在它的子节点 ItemFx214）；这里只在几处转过去
+#（use / on_event / tick / give 的宽限 / 打人的道具生效前的反弹镜 / 地上的新道具建节点）。
 
 signal message(text: String, kind: int)      # HUD 提示：0 普通 1 好事 2 坏事
 
 const KINDS := ItemTable.IDS
-const NAMES := ItemTable.NAMES
-const HINTS := ItemTable.DESCS
+# 名字 / 说明：表里的 + 粘弹的“引爆”（det 不是道具，只是使用者道具格里的状态，名字带倒计时，Items214 每帧改）
+static var NAMES: Dictionary = _ext(ItemTable.NAMES, "引爆")
+static var HINTS: Dictionary = _ext(ItemTable.DESCS, "再按一次道具键引爆粘弹")
 const COLORS := {"nitro": Color(0.35, 0.75, 1.0), "oil": Color(0.55, 0.35, 0.95), "mine": Color(1.0, 0.32, 0.22),
 	"pulse": Color(0.3, 1.0, 0.85), "shield": Color(0.45, 0.85, 1.0), "mega_nitro": Color(0.62, 0.45, 1.0), "spring": Color(1.0, 0.86, 0.25),
 	"ghost": Color(0.8, 0.9, 1.0), "star": Color(1.0, 0.9, 0.3), "warp": Color(0.3, 0.95, 1.0), "tow": Color(0.25, 1.0, 0.95),
 	"spikes": Color(0.85, 0.85, 0.9), "glue": Color(0.45, 0.95, 0.3), "fake_box": Color(1.0, 0.35, 0.3), "barrier": Color(1.0, 0.55, 0.15),
 	"smoke": Color(0.75, 0.76, 0.8), "missile": Color(1.0, 0.4, 0.3), "ice_shot": Color(0.5, 0.85, 1.0), "rewind": Color(0.75, 0.45, 1.0),
 	"anvil": Color(0.7, 0.72, 0.78), "thunder": Color(1.0, 0.95, 0.5), "ink_bomb": Color(0.55, 0.4, 0.75), "emp": Color(0.35, 0.65, 1.0),
-	"bowling": Color(1.0, 0.4, 0.85), "twister": Color(0.8, 0.72, 0.55)}
+	"bowling": Color(1.0, 0.4, 0.85), "twister": Color(0.8, 0.72, 0.55),
+	# v2.14（规格14 §8）
+	"laser": Color(1.0, 0.18, 0.12), "boomerang": Color(1.0, 0.6, 0.15), "glove": Color(0.95, 0.15, 0.12), "sticky": Color(0.9, 0.25, 0.2),
+	"harpoon": Color(0.7, 0.75, 0.82), "sentry": Color(0.95, 0.45, 0.2), "reflector": Color(0.85, 0.92, 1.0), "undo": Color(0.7, 0.45, 1.0),
+	"cleanse": Color(1.0, 0.92, 0.6), "airbag": Color(0.96, 0.96, 0.94), "bullet": Color(0.45, 0.45, 0.5), "zipline": Color(0.55, 0.9, 1.0),
+	"allterrain": Color(0.65, 0.5, 0.3), "dash": Color(0.3, 0.95, 1.0), "fan": Color(0.6, 0.85, 1.0), "bumper": Color(1.0, 0.35, 0.65),
+	"cows": Color(0.95, 0.95, 0.9), "remote": Color(0.75, 0.35, 1.0), "steal": Color(1.0, 0.85, 0.3), "prank": Color(1.0, 0.5, 0.9),
+	"dud": Color(0.7, 0.7, 0.7), "det": Color(1.0, 0.2, 0.1)}
 # 分类（规格13 §1.1）。cls 以 ItemTable 为准，这几张表只是查起来方便（--itemtest 核对过和表一致）
-const SELF := ["nitro", "shield", "mega_nitro", "spring", "ghost", "star", "warp", "tow"]
-const DROP := ["oil", "mine", "spikes", "glue", "fake_box", "barrier", "smoke"]
-const TARGET := ["missile", "ice_shot", "rewind", "anvil", "thunder", "ink_bomb"]
-const AREA := ["pulse", "emp"]
+const SELF := ["nitro", "shield", "mega_nitro", "spring", "ghost", "star", "warp", "tow",
+	"reflector", "undo", "airbag", "bullet", "zipline", "allterrain", "dash", "dud"]
+const DROP := ["oil", "mine", "spikes", "glue", "fake_box", "barrier", "smoke", "sentry", "fan", "bumper", "cows"]
+const TARGET := ["missile", "ice_shot", "rewind", "anvil", "thunder", "ink_bomb", "sticky", "harpoon", "remote", "steal", "prank"]
+const AREA := ["pulse", "emp", "laser", "boomerang", "glove", "cleanse"]
 const TRACK := ["bowling", "twister"]
-const DIR_KINDS := ["pulse", "spikes", "barrier", "missile", "ice_shot", "rewind", "anvil", "thunder", "bowling", "twister"]
-const HIT_KINDS := ["oil", "mine", "fake_box", "barrier"]   # 被吃掉 / 撞碎时吃的人发 hit，所有人删掉
+# 要方向 d 的（规格13 §1.3 + 规格14 §8.3）
+const DIR_KINDS := ["pulse", "spikes", "barrier", "missile", "ice_shot", "rewind", "anvil", "thunder", "bowling", "twister",
+	"laser", "boomerang", "glove", "sticky", "harpoon", "remote", "sentry", "fan", "bumper", "cows"]
+const HIT_KINDS := ["oil", "mine", "fake_box", "barrier", "sentry"]   # 被吃掉 / 撞碎时吃的人发 hit，所有人删掉
 const GROUND := ["oil", "mine", "spikes", "glue"]            # “地上的东西”（随机效果 hover 只免疫这些）
 const BOX_ROWS := [0.20, 0.50, 0.80]
 const BOX_LATS := [-4.5, -1.5, 1.5, 4.5]
@@ -141,6 +154,7 @@ var main: Node
 var net: Net
 var car: Car
 var fx: ItemFx
+var x: Items214                    # v2.14 的道具 26–45（items214.gd）
 var track: Track
 var wall_lat := 8.95
 var on := false
@@ -186,6 +200,11 @@ var _spark_t := 0.0
 func _init() -> void:
 	_held_x = Guard.mix("")
 
+static func _ext(d: Dictionary, det: String) -> Dictionary:
+	var out := d.duplicate()
+	out["det"] = det
+	return out
+
 func _ready() -> void:
 	rng.randomize()
 	_box_mesh = BoxMesh.new()
@@ -195,6 +214,10 @@ func _ready() -> void:
 	fx.name = "ItemFx"
 	fx.items = self
 	add_child(fx)
+	x = Items214.new()
+	x.name = "Items214"
+	x.it = self
+	add_child(x)
 	# 房主抽道具用这里的 draw_item（带 force_next / --item-seq）
 	if net != null:
 		net.roll_fn = draw_item
@@ -268,6 +291,7 @@ func start(tr: Track, wall: float) -> void:
 		boxes.append({"pos": p, "t": 0.0, "node": mi})
 	# 预热：比赛中第一次出现才编着色器的话手机上会卡一下，倒计时里每种画面各画 2 帧
 	fx.warmup(_box_mesh, _box_mat)
+	x.start()
 
 func stop() -> void:
 	on = false
@@ -291,6 +315,8 @@ func stop() -> void:
 	_prev_pos = Vector3.INF
 	if fx != null:
 		fx.clear()
+	if x != null:
+		x.stop()
 	if car != null:
 		car.clear_items()
 
@@ -315,7 +341,7 @@ func tick(dt: float, ghost: bool) -> void:
 		var pe: Array = pend[i]
 		if t >= float(pe[0]):
 			pend.remove_at(i)
-			_victim(String(pe[1]), int(pe[2]))
+			_victim(String(pe[1]), int(pe[2]), int(pe[3]))
 	if ghost:
 		car.glue_in = false
 	else:
@@ -323,6 +349,7 @@ func tick(dt: float, ghost: bool) -> void:
 		_star_ram(t)
 	_shots_tick(t)
 	_tow_tick()
+	x.tick(dt, t)
 	var p := car.global_position
 	var online := net != null and net.items_on()
 	for i in boxes.size():
@@ -344,6 +371,7 @@ func tick(dt: float, ghost: bool) -> void:
 func _pick(i: int) -> void:
 	if net != null and net.items_on():
 		wait_t = 1.5
+		x.pick_t = Net.now()
 		net.send_item("pick", {"box": i})
 		return
 	_got(draw_item(1, 1))
@@ -391,6 +419,8 @@ func use() -> bool:
 	if not on or held == "" or car == null:
 		return false
 	var k := held
+	if Items214.OWN.has(k):
+		return x.use(k)                 # v2.14 的道具 26–45、粘弹的“引爆”
 	var xf := car.global_transform
 	var f := xf.basis.x
 	f.y = 0.0
@@ -566,10 +596,17 @@ func on_event(j: Dictionary) -> void:
 					_hazard_gone(hazards[i])
 					_remove_hazard(i)
 		"give":
-			# 房主发来的道具：收到才算拿到。等了 1.5 秒后才到的也收（手里空着就收下，免得房主记着他有、他自己却没有）
+			# 房主发来的道具：收到才算拿到。等了 1.5 秒后才到的也收（手里空着就收下，免得房主记着他有、他自己却没有）。
+			# v2.14：顺手牵羊 / 恶作剧的宽限里收到的先过 x.give_filter（丢掉被偷的、换成哑炮）；拿着粘弹的“引爆”时先放着，引爆后进手里
 			var it := String(j.get("item", ""))
-			if net != null and int(j.get("to", -1)) == net.slot and held == "" and KINDS.has(it):
-				_got(it)
+			if net != null and int(j.get("to", -1)) == net.slot and KINDS.has(it):
+				it = x.give_filter(it, int(j.get("box", 0)))
+				if it != "" and held == "":
+					_got(it)
+				elif it != "" and held == "det":
+					x.det_next = it
+		_:
+			x.on_event(j)                 # v2.14 的道具 26–45 和 det
 
 # 别人用了自己用的道具（房主核对后转发）：一次性的画面（瞬移的两团闪光、弹簧、牵引光束连到谁）
 func _on_use(j: Dictionary) -> void:
@@ -591,6 +628,8 @@ func _on_use(j: Dictionary) -> void:
 			var to := _slots(j.get("to"))
 			if not to.is_empty():
 				tow_by[owner] = [int(to[0]), Net.now() + pf("tow", "max_s", 4.0) + 0.5]
+		_:
+			x.on_use(j)                   # v2.14：反弹镜、安全气囊、侧闪、哑炮
 
 # ------------------------------------------------------------------ 打人的（受害者这一侧：按本地收到时刻 + 飞行时间生效）
 func _on_target(j: Dictionary) -> void:
@@ -614,7 +653,7 @@ func _on_target(j: Dictionary) -> void:
 	for s in to:
 		fx.target_shot(kind, owner, p0, d0, int(s), fl)
 		if int(s) == me and owner != me:
-			pend.append([t + fl, kind, owner])
+			pend.append([t + fl, kind, owner, int(j.get("id", 0))])
 
 static func _flight(kind: String) -> float:
 	match kind:
@@ -626,9 +665,13 @@ static func _flight(kind: String) -> float:
 			return pf(kind, "delay", 0.2)
 	return 0.5
 
-# 自己被 owner 的 kind 打中（飞到了）：先看护盾 / 免疫，再按表施加
-func _victim(kind: String, owner: int) -> void:
+# 自己被 owner 的 kind 打中（飞到了，eid = 那个事件的 id）：先看免疫 / 反弹镜 / 护盾，再按表施加。
+# 反弹镜（规格14 §8.2 32）：免疫的根本不中、镜子不消耗；护盾和镜子都在时先镜子、护盾留着
+func _victim(kind: String, owner: int, eid := 0) -> void:
 	if car == null or _net_ghost:
+		return
+	if x.mirror_ready() and not x.immune():
+		x.reflect(kind, owner, eid)
 		return
 	var p: Dictionary = prm(kind)
 	var g := car.hit_guard(false)
@@ -778,7 +821,7 @@ func _shots_tick(t: float) -> void:
 		_took(kind, int(sh["owner"]))
 
 # ------------------------------------------------------------------ 地上的东西
-func _add_hazard(owner: int, id: int, kind: String, pos: Vector3, dir := Vector3.RIGHT) -> void:
+func _add_hazard(owner: int, id: int, kind: String, pos: Vector3, dir := Vector3.RIGHT, extra := {}) -> void:
 	if dead.has("%d/%d" % [owner, id]):
 		return
 	for h in hazards:
@@ -797,8 +840,11 @@ func _add_hazard(owner: int, id: int, kind: String, pos: Vector3, dir := Vector3
 	var ttl := OIL_TTL if kind == "oil" else (MINE_TTL if kind == "mine" else pf(kind, "ttl", 20.0))
 	var d := Vector3(dir.x, 0.0, dir.z)
 	d = d.normalized() if d.length() > 0.01 else Vector3.RIGHT
-	var node: Node3D = fx.hazard_node(kind, pos, d)
-	hazards.append({"owner": owner, "id": id, "kind": kind, "pos": pos, "dir": d, "age": 0.0, "ttl": ttl, "node": node, "done": false, "state": 0})
+	# v2.14 的哨戒炮 / 大风扇 / 弹力蘑菇 / 牛群：节点和各自的状态由 Items214 建（extra 里补上）
+	var node: Node3D = x.hazard_node(kind, pos, d, extra) if Items214.DROPS.has(kind) else fx.hazard_node(kind, pos, d)
+	var hz := {"owner": owner, "id": id, "kind": kind, "pos": pos, "dir": d, "age": 0.0, "ttl": ttl, "node": node, "done": false, "state": 0}
+	hz.merge(extra)
+	hazards.append(hz)
 
 # 收到的地面点按本地地面再贴一次（±0.5 米以内才贴）
 func _reground(p: Vector3) -> Vector3:
@@ -820,6 +866,8 @@ func _hazard_gone(h: Dictionary) -> void:
 			fx.explode(hp + Vector3(0, 1.0, 0), COLORS["fake_box"])
 		"barrier":
 			fx.debris(hp + Vector3(0, 0.7, 0), h["dir"], COLORS["barrier"])
+		"sentry":
+			fx.debris(hp + Vector3(0, 1.2, 0), h["dir"], COLORS["sentry"])
 
 # 自己的车碰到地上的东西（自己放的 1.5 秒内对自己无效）。幽灵道具：地上的东西全当没有（不触发、不吃掉）；
 # 无敌星 / inferno / hover：照样触发（油渍、雷、假道具箱、路障墙被吃掉 / 撞碎），只是不中招
@@ -903,6 +951,9 @@ func _check_hazards() -> void:
 			"barrier":
 				# 车中心穿过墙线（离墙线 < 1 米、在宽度内）= 正面撞墙；有护盾 / 无敌的直接冲碎、没有惩罚
 				if absf(dy) > 2.5 or not _crossed(pp, p, hp, hd, 1.0, float(pr["width"]) * 0.5):
+					continue
+				if car.bag_t > 0.0:
+					_eat(i, h)                # 安全气囊（规格14 §8.2 35）：路障墙直接撞碎、不罚，气囊不消失
 					continue
 				var g4 := car.hit_guard(false)
 				var vn := absf(car.linear_velocity.dot(hd))
