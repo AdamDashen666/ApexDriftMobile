@@ -30,7 +30,11 @@ void fragment() {
 	float lat = (UV.x - 0.5) * 15.0;
 	float s = UV.y * 15.0;
 	float al = abs(lat);
-	float d = texture(detail, UV * vec2(2.6, 2.6)).r;
+	// 细节图（规格14 G6）：R = 沥青细节，G / B = 路面法线的 X / Y（同一次采样，采样器数量不变）
+	vec4 dt = texture(detail, UV * vec2(2.6, 2.6));
+	float d = dt.r;
+	// G3：顶点色是烘焙的 AO（树冠下、护栏脚；glTF 顶点色导入后是 sRGB 编码，先还原成线性）
+	float ao = pow(COLOR.r, 2.2);
 	float m = texture(macro_t, UV * vec2(0.31, 0.43)).r;
 	vec3 c = vec3(0.082, 0.083, 0.088) * (0.30 + d * 1.4) * (0.62 + m * 0.76);
 	float rut = exp(-pow((al - 1.9) / 0.6, 2.0)) + exp(-pow((al - 4.6) / 0.6, 2.0));
@@ -45,10 +49,14 @@ void fragment() {
 	c = mix(c, vec3(0.62, 0.36, 0.05), yel * wear * 0.9);
 	float pud = smoothstep(0.50, 0.62, m) * wet;
 	float ww = clamp(wet * 0.55 + pud, 0.0, 1.0);
-	ALBEDO = c * mix(1.0, 0.5, ww);
+	ALBEDO = c * mix(1.0, 0.5, ww) * ao;
 	ROUGHNESS = mix(mix(0.82, 0.92, d), 0.10, pud);
 	ROUGHNESS = mix(ROUGHNESS, ROUGHNESS * 0.6, wet);
-	SPECULAR = mix(0.32, 0.5, ww);
+	SPECULAR = mix(0.32, 0.5, ww) * mix(0.4, 1.0, ao);
+	// 路面法线：标线（漆把纹理填平）、积水、冰面处更平
+	float paint = clamp(edge + dash + yel, 0.0, 1.0) * wear;
+	NORMAL_MAP = vec3(dt.g, dt.b, 1.0);
+	NORMAL_MAP_DEPTH = mix(0.85, 0.2, clamp(paint + pud, 0.0, 1.0)) * (1.0 - 0.85 * ice);
 	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
 	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
 	SPECULAR = mix(SPECULAR, 0.65, ice);
@@ -68,19 +76,43 @@ void fragment() {
 	vec3 gr = tint * (0.45 + d * 1.1);
 	vec3 c = mix(conc, grav, smoothstep(8.3, 8.7, al));
 	c = mix(c, gr, smoothstep(9.2, 10.2, al + (d - 0.5) * 1.6));
-	ALBEDO = c;
+	ALBEDO = c * pow(COLOR.r, 2.2);   // G3 顶点 AO（树冠下、护栏脚）
 	ROUGHNESS = 1.0;
 }
 """
 
+# 规格14 §2.7：按相机分块的地形（world.gd 的 _terrain）。网格是每一级共用的平面格子，顶点高度在这里从高度图取
+# （texelFetch，不过滤；5 m 那一级就是 height5.bin，和地形碰撞同一套高度、同一种三角化）；法线用相邻格点的高度差。
+# 块边的裙边顶点（网格里 y < -0.5）往下拉 skirt 米，盖住相邻两级之间的缝。块在数据边外的顶点收到边上（退化三角形，不画）
 const TERRAIN := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 uniform sampler2D ground : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform sampler2D hmap : filter_nearest, repeat_disable;
+uniform vec2 org = vec2(0.0);        // 高度网格原点（Godot x, z = UE x0, y0）
+uniform float cell = 5.0;            // 这一级的格距（米）
+uniform float fstep = 1.0;           // 这一级一格合几个 5 m 格
+uniform vec2 csize = vec2(2.0);      // 这一级高度图的格点数
+uniform vec2 fmax = vec2(1.0);       // 5 m 网格的最大下标（nx - 1, ny - 1）
+uniform float skirt = 2.0;
+uniform vec4 gbox = vec4(0.0, 0.0, 1.0, 1.0);   // ground.jpg 铺的范围：x0, z0, 1/宽, 1/高
 uniform float gain = 1.0;
 varying vec3 wp;
-void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float hat(ivec2 c) { return texelFetch(hmap, clamp(c, ivec2(0), ivec2(csize) - ivec2(1)), 0).r; }
+void vertex() {
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
+	vec2 cf = clamp(round((w.xz - org) / cell), vec2(0.0), csize - vec2(1.0));
+	ivec2 c = ivec2(cf);
+	vec2 p = org + min(cf * fstep, fmax) * 5.0;
+	float h = hat(c);
+	NORMAL = normalize(vec3(hat(c - ivec2(1, 0)) - hat(c + ivec2(1, 0)), 2.0 * cell, hat(c - ivec2(0, 1)) - hat(c + ivec2(0, 1))));
+	VERTEX.x += p.x - w.x;
+	VERTEX.z += p.y - w.z;
+	VERTEX.y = h - (VERTEX.y < -0.5 ? skirt : 0.0);
+	wp = vec3(p.x, VERTEX.y, p.y);
+	UV = (p - gbox.xy) * gbox.zw;
+}
 void fragment() {
 	vec3 g = texture(ground, UV).rgb;
 	float d = texture(detail, wp.xz * 0.23).r;
@@ -277,7 +309,9 @@ void fragment() {
 const SKY := """
 shader_type sky;
 uniform sampler2D hi : filter_linear, repeat_enable;
-uniform sampler2D lo : filter_linear, repeat_enable;
+// 反射 / 辐射度的源（规格14 G2）：1024×512 HDR，RGBE 编码存在 PNG 里（无损导入）。RGBE 不能让硬件插值（指数不同的两点插出来是错的），
+// 这里取最近点、自己解码再双线性；只有算辐射度的立方图那一遍用（每次换天气算一次）
+uniform sampler2D lo : filter_nearest, repeat_enable;
 uniform float k = 1.0;
 uniform float gain = 1.0;
 uniform float sun_az = 0.0;
@@ -285,12 +319,27 @@ uniform vec3 horizon : source_color = vec3(0.6, 0.75, 0.95);
 uniform float haze = 0.10;
 uniform float haze_k = 0.75;
 uniform float warm = 0.0;
+vec3 rgbe(ivec2 p) {
+	vec4 t = texelFetch(lo, p, 0);
+	return (t.rgb * 255.0 + 0.5) * exp2(t.a * 255.0 - 136.0);
+}
+vec3 lo_at(vec2 uv) {
+	ivec2 s = textureSize(lo, 0);
+	vec2 q = uv * vec2(s) - 0.5;
+	vec2 f = fract(q);
+	ivec2 i = ivec2(floor(q));
+	int x0 = i.x < 0 ? s.x - 1 : min(i.x, s.x - 1);
+	int x1 = x0 + 1 >= s.x ? 0 : x0 + 1;
+	int y0 = clamp(i.y, 0, s.y - 1);
+	int y1 = clamp(i.y + 1, 0, s.y - 1);
+	return mix(mix(rgbe(ivec2(x0, y0)), rgbe(ivec2(x1, y0)), f.x), mix(rgbe(ivec2(x0, y1)), rgbe(ivec2(x1, y1)), f.x), f.y);
+}
 void sky() {
 	float az = atan(EYEDIR.z, EYEDIR.x);
 	float u = fract(0.5 + (az - sun_az) / 6.2831853);
 	float v = acos(clamp(EYEDIR.y, -1.0, 1.0)) / 3.14159265;
 	if (AT_CUBEMAP_PASS) {
-		COLOR = textureLod(lo, vec2(fract(u + 0.25), v), 0.0).rgb * gain;
+		COLOR = lo_at(vec2(fract(u + 0.25), v)) * gain;
 	} else {
 		vec3 c = textureLod(hi, vec2(u, min(v / 0.56, 0.995)), 0.0).rgb;
 		c = pow(c, vec3(2.2)) * k * gain;
