@@ -2996,6 +2996,10 @@ func _lantest(role: String, args: PackedStringArray) -> void:
 			await _lantest_relay_report(peer, plog)
 		"hostfx_client":
 			await _lantest_hostfx_client(peer, plog)
+		"v214_items_client":
+			await _lantest_v214_items_client(peer, plog)
+		"v214_chaos_client":
+			await _lantest_v214_chaos_client(peer, plog)
 		_:
 			await _lantest_join(peer, plog)
 	if lan_peer_pid > 0 and OS.is_process_running(lan_peer_pid):
@@ -3923,6 +3927,77 @@ func _lantest_chaos_client(peer: String, plog: String) -> void:
 	_ck(int(n.get("chaos_seen", 0)) >= 1, "Python 房主在本机的车辆记录里看到效果（%s）" % str(ev.get("chaos_seen", {})))
 	_lan_py_clean(ev, "Python 房主（随机效果）对本机")
 
+# --lantest=v214_chaos_client（规格14 §8.6–§8.8：v2.14 新效果，Python 参考端 v2.14 当房主）：Python 房主开新车 TSUBAME、本机开新车（车表倒数第二辆），
+# 房主按 --chaos-seq 每 4 秒发一个新效果（停着的车不会被挪走的 10 个），本机停在发车格：每个只收一次、按顺序、加到了自己车上，双方违规分都是 0
+const CHAOS_SEQ214 := ["tilt", "lava_floor", "underwater", "red_light", "ducks", "copter", "backwards", "tv_cam", "pixel", "dolly_zoom"]
+
+func _lantest_v214_chaos_client(peer: String, plog: String) -> void:
+	chaos_log.clear()
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	var ci := GameData.cars.size() - 2
+	Save.car = ci
+	car.set_car(ci, int(Save.paints[ci]))
+	load_map(mi)
+	goto_menu()
+	await ticks(10)
+	# Python 房主 60 秒就报冲线：本机查房主不查“成绩”（这一条在 --lantest=hostcheat_client 里单独测）
+	net.watch.skip_finish = true
+	_lan_py(peer, ["host", "--name", "PyV214Chaos", "--room", "Py 新效果", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2", "--car", "Tsubame",
+		"--no-items", "--chaos", "--chaos-every", "4", "--chaos-delay", "1000", "--chaos-seq", ",".join(PackedStringArray(CHAOS_SEQ214)), "--chaos-to", "1",
+		"--finish-after", "60", "--rounds", "1", "--center=5000,5000,0", "--log", plog, "--quit-after", "150"])
+	_on_action("lan")
+	var ok: bool = await _lan_until(func(): return _lan_room_index("Py 新效果") >= 0, 20.0, "找到 Python 的房间")
+	if not ok:
+		return
+	await _lan_wait_sec(1.5)
+	_on_action("lan_join:%d" % _lan_room_index("Py 新效果"))
+	ok = await _lan_until(func(): return net.active(), 10.0, "加入")
+	if not ok:
+		return
+	_on_action("lan_start")
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 50.0, "房主开始 → 开跑")
+	if not ok:
+		return
+	var my_id := String(GameData.cars[ci]["id"])
+	_ck(String(net._player(net.slot).get("car", "")) == my_id and String(net._player(0).get("car", "")) == "Tsubame" and String(car.info.get("id", "")) == my_id,
+		"v2.14 新车：本机 %s、Python 房主 %s" % [String(net._player(net.slot).get("car", "")), String(net._player(0).get("car", ""))])
+	var n_want := CHAOS_SEQ214.size()
+	var seen := {}
+	var flag_max := 0
+	var t_w := Net.now()
+	while Net.now() - t_w < 4.0 * n_want + 10.0:
+		await get_tree().process_frame
+		_park_step()
+		if chaos != null and String(chaos.cur_id) != "":
+			seen[String(chaos.cur_id)] = true
+		flag_max = maxi(flag_max, int(net._player(net.slot).get("flag", 0)))
+		var ml0 := _chaos_main_log()
+		if ml0.size() >= n_want and Net.now() - float((ml0[n_want - 1] as Dictionary).get("at", 0.0)) > 1.0:
+			break
+	var ml := _chaos_main_log()
+	var ns: Array = []
+	var ids: Array = []
+	for e in ml:
+		ns.append(int(e["n"]))
+		ids.append(String(e["id"]))
+	_ck(ids.slice(0, n_want) == CHAOS_SEQ214 and ns.slice(0, n_want) == range(n_want), "收到 v2.14 新效果，每个只收一次、按顺序：%s %s" % [str(ids), str(ns)])
+	var miss: Array = []
+	for id in CHAOS_SEQ214:
+		if not seen.has(id):
+			miss.append(id)
+	var ln: int = int(chaos.last_n) if chaos != null else -1
+	_ck(miss.is_empty() and ln >= n_want - 1, "每个都加到了本机车上（没生效的：%s，last_n=%d）" % [str(miss), ln])
+	_ck(net.cviol_count == 0 and flag_max == 0, "本机检查房主的车没记过分（%d 条），房主给本机的违规分一直是 0（最高 %d）" % [net.cviol_count, flag_max])
+	_net_finish()
+	ok = await _lan_until(func(): return net.phase() == "results", 30.0, "Python 冲线 → 结算")
+	ok = await _lan_until(func(): return not net.active() and ui.screen == "lan" and ui.lan_modal == "msg", 25.0, "房主关房间")
+	await _lan_wait_sec(1.0)
+	var ev := _lan_events(plog)
+	var n: Dictionary = ev.get("_n", {})
+	_ck(int(n.get("effect_tx", 0)) >= n_want, "Python 房主发了 %d 个效果（要 ≥ %d）" % [int(n.get("effect_tx", 0)), n_want])
+	_lan_py_clean(ev, "Python 房主（v2.14 新效果）对本机")
+
 # 烫手山芋三人测试（规格13 §2.3）：本机房主 + 两个 Python 客户端。两辆假车在同一个圆上、相位差 0.05 弧度（半径 60 米 → 相距约 3 米，
 # 一直在 pass_r 5.5 米以内），车速一样。炸弹先给槽 1，房主每 0.1 秒查一次：马上传给槽 2，之后新持有者 1 秒内不能传回，
 # 所以大约每秒来回传一次；20 秒到了发 bomb_boom 给当时的持有者，他的假车被炸飞（车辆记录竖直速度）。三方的违规分都是 0
@@ -4349,6 +4424,109 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 		fxu |= int(x)
 	_ck((fxu & 56) == 56, "Python 房主看到本机的加速中 / 无敌星 / 幽灵道具位（0x%02x）" % fxu)
 	_lan_py_clean(_lan_events(plog), "Python 房主（道具）对本机")
+
+# --lantest=v214_items_client（规格14 §8：v2.14 新道具，Python 参考端 v2.14 当房主）：Python 房主开新车 TYPHON，本机开新车（车表最后一辆），
+# 摆位同 items_client；房主按 --item-seq 依次发 20 个新道具里停着就能用的 17 个（子弹头 / 滑索 / 鱼叉会把车带走，在 --itemtest 里测），
+# 本机依次捡、用掉（粘弹回发后道具格变成“引爆”，按一下引爆）：房主账本核对全部通过（17 个 pick + 17 个使用都是 item_ok、没有 item_bad），双方违规分都是 0
+const ITEM_SEQ214 := ["laser", "boomerang", "glove", "sticky", "sentry", "reflector", "undo", "cleanse", "airbag", "allterrain", "dash", "fan",
+	"bumper", "cows", "remote", "steal", "prank"]
+
+func _lantest_v214_items_client(peer: String, plog: String) -> void:
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	var ci := GameData.cars.size() - 1
+	Save.car = ci
+	car.set_car(ci, int(Save.paints[ci]))
+	load_map(mi)
+	goto_menu()
+	await ticks(10)
+	var tr: Track = world.track
+	var L := tr.length
+	var b0 := _lan_ground(Items.box_points(tr, car.wall_lat)[0])
+	tr.query(b0, -1)
+	var s_b := tr.q_s
+	var me_p := _lan_ground(tr.point(fposmod(s_b - 5.0, L), -1.5))
+	tr.query(me_p, -1)
+	var me_yaw := atan2(tr.q_dir.y, tr.q_dir.x)
+	var py_p := _lan_ground(tr.point(fposmod(s_b + 20.0, L), 4.5))
+	tr.query(py_p, -1)
+	var d_ue := Net.to_ue(Vector3(tr.q_dir.x, 0, tr.q_dir.y).normalized())
+	var a0 := atan2(-d_ue.x, d_ue.y)
+	var c := Net.to_ue(py_p) - Vector3(cos(a0), sin(a0), 0.0) * 60.0
+	var me_prog := tr.cp.s_to_prog(fposmod(s_b - 5.0, L), 1) if tr.cp != null and tr.cp.k >= 2 else s_b - 5.0
+	_lan_py(peer, ["host", "--name", "PyV214Host", "--room", "Py 新道具", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2", "--car", "Typhon",
+		"--item-seq", ",".join(PackedStringArray(ITEM_SEQ214)), "--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0,
+		"--park-until", "999", "--dist0=%.1f" % (me_prog + 125.0), "--track-len=%.1f" % L, "--rounds", "1", "--log", plog, "--quit-after", "150"])
+	_on_action("lan")
+	var ok: bool = await _lan_until(func(): return _lan_room_index("Py 新道具") >= 0, 20.0, "找到 Python 的房间")
+	if not ok:
+		return
+	await _lan_wait_sec(1.5)
+	_on_action("lan_join:%d" % _lan_room_index("Py 新道具"))
+	ok = await _lan_until(func(): return net.active(), 10.0, "加入")
+	if not ok:
+		return
+	items.test_no_pick = true
+	_on_action("lan_start")
+	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 50.0, "房主开始 → 开跑")
+	if not ok:
+		return
+	var my_id := String(GameData.cars[ci]["id"])
+	_ck(String(net._player(net.slot).get("car", "")) == my_id and String(net._player(0).get("car", "")) == "Typhon" and String(car.info.get("id", "")) == my_id,
+		"v2.14 新车：本机 %s（车上 %s）、Python 房主 %s" % [String(net._player(net.slot).get("car", "")), String(car.info.get("id", "")), String(net._player(0).get("car", ""))])
+	ghost_until = Net.now() + 3.0
+	car.teleport(me_p + Vector3(0, 0.06, 0), me_yaw)
+	Chaos._race_sync(self, s_b - 5.0)
+	_park_step()
+	await ticks(2)
+	_ck(net.items_on() and items.on and net.slot == 1, "竞速道具开着，本机槽 %d" % net.slot)
+	# 幽灵结束、房主手里那条车辆记录也不带幽灵位了再捡（带着会判“幽灵状态”，不给道具）
+	await _lan_wait_sec(3.6)
+	var got: Array = []
+	var flag_max := 0
+	var dets := 0
+	for i in ITEM_SEQ214.size():
+		var it := String(ITEM_SEQ214[i])
+		var t0 := Net.now()
+		items._pick(i % 4)
+		ok = await _lan_until(func(): return items.held != "", 3.0, "第 %d 次 pick（%d 号箱）→ 房主发来 %s" % [i + 1, i % 4, it])
+		if not ok:
+			break
+		got.append(items.held)
+		await _lan_wait_sec(0.3)
+		_on_action("item")
+		if items.held != "":
+			_ck(false, "用不掉 %s（还拿着 %s）" % [it, items.held])
+			break
+		while Net.now() - t0 < 1.8:
+			await get_tree().process_frame
+			_park_step()
+			flag_max = maxi(flag_max, int(net._player(net.slot).get("flag", 0)))
+		# 粘弹：房主回发那份到了以后道具格变成“引爆”（拿着它不捡箱子）→ 按一下引爆
+		if items.held == "det":
+			_on_action("item")
+			dets += 1
+			await _park_wait(0.5)
+		if items.held != "":
+			_ck(false, "%s 用完手里还有 %s" % [it, items.held])
+			break
+	await _park_wait(2.0)
+	print("  [道具] 本机 v2.14：统计 %s" % str(items.stats))
+	_ck(got == ITEM_SEQ214, "房主按 --item-seq 的顺序发 v2.14 新道具：%s" % str(got))
+	_ck(int(items.stats["picked"]) == ITEM_SEQ214.size() and int(items.stats["used"]) >= ITEM_SEQ214.size() and items.held == "" and dets == 1,
+		"捡到 %d 个、用掉 %d 个，粘弹引爆 %d 次" % [int(items.stats["picked"]), int(items.stats["used"]), dets])
+	_ck(net.cviol_count == 0 and not net.flagged(0) and flag_max == 0, "本机检查房主的车没有记过违规（%d 条），房主给本机的违规分一直是 0（ROOM_STATE 最高 %d）" % [net.cviol_count, flag_max])
+	_on_action("lan_leave")
+	await _lan_wait_sec(1.5)
+	var evs := _lan_ev_list(plog)
+	var gv := _lan_ev_field(evs, "give_tx", "item", {"to": 1})
+	_ck(gv == ITEM_SEQ214, "Python 房主按顺序发了 %d 个 give：%s" % [gv.size(), str(gv)])
+	var oks := _lan_ev_field(evs, "item_ok", "kind", {"slot": 1})
+	var n_pick := oks.count("pick")
+	var n_det := oks.count("det")
+	var n_use := oks.size() - n_pick - n_det
+	_ck(n_pick == ITEM_SEQ214.size() and n_use == ITEM_SEQ214.size() and n_det == 1, "Python 房主核对通过 %d 个 pick、%d 个使用、%d 个引爆" % [n_pick, n_use, n_det])
+	_lan_py_clean(_lan_events(plog), "Python 房主（v2.14 新道具）对本机")
 
 # --lantest=cheat：本机开竞速房（不带道具），依次让带 --cheat 的 Python 加入，房主判定后踢掉、原因对；
 # 再让一个不发 DISCOVER 的 Python 靠房主在房间界面的 ROOM 广播 / 反向扫描找到房间加入，它另发的签错的包必须全被丢掉；最后 tamper
