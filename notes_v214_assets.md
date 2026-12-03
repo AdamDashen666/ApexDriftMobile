@@ -28,6 +28,8 @@
 - gfx 的地表散布（scatter.gd）读 height5.bin，向下打射线时只认 `"terrain"` 组：`terrain_body` 已加进这个组。
 - race 的 `Car.is_road_hit` 看碰撞形状 / 碰撞体的 meta `road`：地形、护栏碰撞带都没有这个 meta = 越野；race 那边 `_collision` 里给路面 / 平台 / Solid_ 加 `set_meta("road", true)` 的改动和这里给 body 起名、记 `road_body` 的改动在同一个函数里，合并时两边都留。
 - race 的掉落判定用 `World.terrain_height(x, z)`（has_method），已提供。
+- 游乐场的水泥墩碰撞带（`Col_Barrier_0`）按 `barrier_runs` / `exits` 生成，8 个出口都留了口子（出口点离最近的墩 9–12 m）。但 `main.gd` 里 `car.bounds` 还按 bounds 内缩 16 m 夹车（夹的线在墩里面 4 m，出口出不去）；
+  按 walls_freeroam.md 的分工，`car.bounds` 设空归 race 那一路（`main.gd` 的出界），这边没动。
 - CI：`.github/workflows/build.yml` 的 iOS 任务里加了 “Bench A/B vs main” 一步（只在 `v214-*` 分支上跑，和 main 交替跑分两轮）；合并后要在 main 上比 v2.13，可以改成按 tag / 提交号取基线。
 
 ## CI（2026-12-03，本路最后一次，run 47110743046，提交 e3c143b）
