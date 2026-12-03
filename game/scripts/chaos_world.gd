@@ -1729,7 +1729,7 @@ func _meteor_frame(now: float) -> void:
 		w.visible = true
 		var rr := _f("hit_r", 5.5)
 		w.global_transform = Transform3D(Basis.from_scale(Vector3(rr, 1.0, rr)), lp + Vector3(0, 0.15, 0))
-		((w as MeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(&"a", 0.35 + 0.65 * step(0.5, fmod(now * (3.0 + u * 6.0), 1.0)))
+		((w as MeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(&"a", 1.0 if fmod(now * (3.0 + u * 6.0), 1.0) >= 0.5 else 0.35)
 		m["puff"] = float(m["puff"]) - 1.0
 		if float(m["puff"]) <= 0.0:
 			m["puff"] = 2.0
@@ -1827,7 +1827,7 @@ func _bomb_frame(now: float) -> void:
 	_bomb_n.visible = true
 	_bomb_n.global_transform = Transform3D(x.basis.orthonormalized(), x * Vector3(-0.1, hh + 0.65, 0.0))
 	var hz := lerpf(9.0, 1.2, clampf(left / 20.0, 0.0, 1.0))
-	_bomb_glow.set_shader_parameter(&"a", 0.25 + 0.75 * step(0.5, fmod(now * hz, 1.0)))
+	_bomb_glow.set_shader_parameter(&"a", 1.0 if fmod(now * hz, 1.0) >= 0.5 else 0.25)
 	var fxn := _fx()
 	if fxn != null and randf() < 0.6:
 		fxn.spark(x * Vector3(-0.1, hh + 1.45, 0.0), Vector3(randf_range(-1.5, 1.5), randf_range(1.0, 3.0), randf_range(-1.5, 1.5)), Color(1.0, 0.55, 0.15), 0.25, 0.35)

@@ -633,8 +633,9 @@ func _start(id: String, e: Dictionary) -> void:
 			_per_t = float(p["every"])
 			if m:
 				_view_start(id)
-		# ---- v2.13（51–80）：摆在世界里的、判定都在 ChaosWorld
-		"boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails",
+		# ---- v2.13（51–80）：摆在世界里的、判定都在 ChaosWorld（match 的模式不能换行写，分两条）
+		"boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "pinball", "tornado", "black_hole", "meteor", "light_trails":
+			_cw.begin(id, e)
 		"ufo", "bomb", "tether", "item_rain", "cannon", "parachute", "sideways", "inferno":
 			_cw.begin(id, e)
 		"police", "hover", "monster", "paper", "decoys":

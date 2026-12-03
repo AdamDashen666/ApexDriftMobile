@@ -62,7 +62,18 @@ jobs:
           # --import 不编脚本：脚本错误要到运行时加载 main.gd 才报，那时后面每个测试都卡到各自超时（白等半小时）。先只编一遍 main.gd 和它用到的脚本
           timeout 120 ~/godot/godot --headless --path game --check-only -s res://scripts/main.gd > "$OUT/check.log" 2>&1 || true
           grep -E -A1 "SCRIPT ERROR|Parse Error|Compile Error" "$OUT/check.log" | head -60 || true
-          if grep -q -E "Parse Error|Compile Error|Failed to load script" "$OUT/check.log"; then echo "::error::脚本编译不过（见 check.log）"; exit 1; fi
+          if grep -q -E "Parse Error|Compile Error|Failed to load script" "$OUT/check.log"; then
+            # main.gd 只报“Could not resolve class X”：逐个脚本再编一遍，打出真正出错的那一行
+            for f in game/scripts/*.gd; do
+              n=$(basename "$f")
+              timeout 60 ~/godot/godot --headless --path game --check-only -s "res://scripts/$n" > "$OUT/check_$n.log" 2>&1 || true
+              if grep -q -E "Parse Error|Compile Error" "$OUT/check_$n.log"; then
+                echo "==== $n"
+                grep -E -A1 "Parse Error|Compile Error" "$OUT/check_$n.log" | grep -v -E "Could not resolve (class|script)" | head -30
+              fi
+            done
+            echo "::error::脚本编译不过（见 check.log）"; exit 1
+          fi
 
       # --autotest：逻辑 / 物理 / 道具 / 联机单元测试；--chaostest：80 个随机效果逐个加到本机车上量（chaos.gd 的 run_test + chaos_test2.gd，开头和 chaos_effects.json 逐项比对、
       # 打印 seed 123456 的赛道摆放并和 Python 参考端 / UE 的结果比对，
