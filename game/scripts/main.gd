@@ -42,10 +42,10 @@ func _ready() -> void:
 	var test_mode := false
 	for a in args:
 		if a == "--autotest" or a == "--desktest" or a == "--chaostest" or a == "--itemtest" or a == "--bench" or a == "--relaysmoke" or a.begins_with("--lantest=") or a.begins_with("--shots=") \
-				or a.begins_with("--guardtest=") or a == "--cartest":
+				or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest":
 			test_mode = true
 		# 这些测试在 CI 里用 --fixed-fps 跑（每帧固定步长，和真实时间对不上）：不比物理步数和真实时间（规格13 §3.2，测试模式本来就不写纪录）
-		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--guardtest=") or a == "--cartest":
+		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest":
 			Referee.ratio_on = false
 	for a in args:
 		if a.begins_with("--relay-url="):
@@ -156,6 +156,9 @@ func _ready() -> void:
 		if a == "--cartest":
 			_cartest()
 			return
+		if a == "--racetest":
+			_racetest()
+			return
 	await get_tree().process_frame
 	await get_tree().process_frame
 	load_map(Save.map)
@@ -217,11 +220,15 @@ func load_map(i: int) -> void:
 	_perf_step()
 	loaded_map = i
 	car.track = world.track
-	car.wall_lat = float(world.meta.get("wall", 0.0))
+	# 规格14 §1.1：去掉空气墙，竞速图 wall_lat = 0、游乐场 bounds 清空（car._walls 不再夹车）；出界 / 落水 / 掉落按检查点数据判（§1.7，_area_tick）
+	car.wall_lat = 0.0
 	car.free_roam = free_map()
-	# 游乐场边界：水泥墩在边界内 12m，车中心再往里 4m
-	var bd: Array = world.meta.get("bounds", [-500.0, 500.0, -500.0, 500.0])
-	car.bounds = Rect2(float(bd[0]) + 16.0, float(bd[2]) + 16.0, float(bd[1]) - float(bd[0]) - 32.0, float(bd[3]) - float(bd[2]) - 32.0) if free_map() else Rect2()
+	car.bounds = Rect2()
+	car.in_water = false
+	# 检查点 / 比赛区域（规格14 §1.2，res://assets/data/checkpoints.json）：门对到本端样条上，挂到 Track.cp
+	world.track.cp = Checkpoints.for_map(world.map_id, world.track)
+	area.reset()
+	_race_world_setup()
 	ui.set_map(world.track, world.meta)
 	ui.accent = GameData.MAPS[i]["accent"]
 	_light_fx()
@@ -309,6 +316,9 @@ func begin_auto() -> void:
 func _physics_process(dt: float) -> void:
 	if world == null:
 		return
+	# 可撞障碍：自己的车 60 m 内的变成静态碰撞体（规格14 §2.2；这张图没有 obstacles.json 时什么都不做）
+	if obstacles != null:
+		obstacles.tick(car.global_position)
 	# 随机效果：每个物理帧调一次（不管什么状态；轮盘到点生效、到时结束、周期效果）
 	if chaos != null:
 		chaos.tick(dt)
@@ -343,16 +353,7 @@ func _physics_process(dt: float) -> void:
 				_finish()
 			if car.flip_t > 2.2 and not external:
 				reset_car()
-			if car.global_position.y < world.track.q_y - 40.0 or car.global_position.y < -60.0 and free_map():
-				# 掉出地图：赛道上放回最近的赛道点（和复位一样；回发车位的话后半圈掉下去会多记一圈），游乐场回发车位。
-				# 联机时 3 秒幽灵（房主不把这次瞬移算违规，也不会和别人叠在一起）
-				if not free_map():
-					_reset_to_track()
-				elif net_on():
-					ghost_until = Net.now() + 3.0
-					_net_place(net.slot)
-				else:
-					place_at_start()
+			_area_tick(dt)
 			_drift_haptic()
 	if ui:
 		ui.count = count if st == St.COUNT else 0.0
@@ -434,27 +435,112 @@ func reset_car() -> void:
 		var h := get_world_3d().direct_space_state.intersect_ray(q)
 		var y: float = h.position.y if not h.is_empty() else p.y
 		car.teleport(Vector3(p.x, y + 0.1, p.z), car.heading())
+	elif score.race.on:
+		_race_reset()
 	else:
 		_track_point_place()
 	cam.snap()
 
-# 放回最近的赛道点（中线附近、朝向沿赛道）
+# 非竞速模式：放回最近的赛道点（中线附近、朝向沿赛道；最近点按规格14 §1.11 带高度找）
 func _track_point_place() -> void:
 	world.track.query(car.global_position, car.hint)
 	var tr := world.track
 	var pt := tr.point(tr.q_s, clampf(tr.q_lat, -4.0, 4.0))
 	car.teleport(pt + Vector3(0, 0.1, 0), atan2(tr.q_dir.y, tr.q_dir.x))
 
-# 赛道上掉出地图：和复位一样放回最近的赛道点（圈数不变，不会因为回到发车位多记一圈），联机时 3 秒幽灵
-func _reset_to_track() -> void:
+# ------------------------------------------------------------------ 规格14：检查点、复位、出界 / 落水 / 掉落
+var area := RaceArea.new()       # 出界倒计时、落水计时、复位提示（race_area.gd）
+var area_force := false          # 测试：脚本直接控车（external）时也按 §1.7 自动复位
+var gate_marks: GateMarks        # 下一个门的三维标记（gate_marks.gd，没有碰撞）
+var obstacles: ObstaclePool      # 可撞障碍的碰撞池（obstacle_pool.gd，规格14 §2.2）
+
+# 换图后：门标、碰撞池按新地图建
+func _race_world_setup() -> void:
+	if gate_marks == null:
+		gate_marks = GateMarks.new()
+		gate_marks.name = "GateMarks"
+		add_child(gate_marks)
+	gate_marks.setup(world.track.cp)
+	# §1.8 路面判断：素材那一路的 world.gd 把路面 / 游乐场平台 / Solid_ 放在 world.road_body（地形是 terrain_body，meta offroad），
+	# 整个 body 标成路面（Car.is_road_hit 先看碰撞体的 road 元数据，再看形状的）；没有这个属性（老 world.gd）时形状上已经标了
+	var rb: Variant = world.get("road_body")
+	if rb is Node:
+		(rb as Node).set_meta("road", true)
+	if obstacles == null:
+		obstacles = ObstaclePool.new()
+		obstacles.name = "ObstaclePool"
+		add_child(obstacles)
+	obstacles.setup(world.map_id)
+
+# 竞速中复位（规格14 §1.6，R、暂停菜单、翻车 / 出界 / 落水 / 掉落都走这里）：放回最后过的门——门中心、朝 d、贴地、车速 0，b_ref 重新取；
+# 还没出发时放回发车位
+func _race_reset() -> void:
+	var rg := score.race
+	if not rg.started:
+		if net_on():
+			_net_place(net.slot)
+		else:
+			place_at_start()
+		rg.put(0, false, car.global_position, car.teleports)
+		return
+	var cp := rg.cp
+	var p := cp.gp[rg.last]
+	p.y = _ground_y(p, 6.0, 30.0)
+	car.teleport(p + Vector3(0, 0.1, 0), cp.gate_yaw(rg.last))
+	rg.put(rg.last, true, car.global_position, car.teleports)
+
+# 测试：临时关掉 / 打开真实的护栏碰撞带（规格14 §2.3；素材那一路的 world.set_walls_enabled，老 world.gd 没有这个方法时什么都不做）。
+# 立虚拟护墙测贴墙 / 拿墙当刹车 / 弹球护墙时关掉，免得车先撞上危险路段的真实碰撞带
+func _real_walls(on: bool) -> void:
+	if world != null and world.has_method("set_walls_enabled"):
+		world.call("set_walls_enabled", on)
+
+# 往下打射线找地面（打不到返回 p.y）
+func _ground_y(p: Vector3, above: float, below: float) -> float:
+	var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, above, 0), p - Vector3(0, below, 0), 1)
+	var h := get_world_3d().direct_space_state.intersect_ray(q)
+	return (h["position"] as Vector3).y if not h.is_empty() else p.y
+
+# 规格14 §1.7（所有模式都判）：出界 5 秒倒计时 / 越出 hard_m 立即、落水（低于水面 0.5 m 连续 1 秒）、掉落（低于 floor_z 或脚下地形 5 m）→ 复位。
+# 水的阻力一直加（car.in_water）；测试脚本直接控车（external）时不自动复位（测试自己摆车），除非打开 area_force
+func _area_tick(dt: float) -> void:
+	var why: String = area.tick(dt, car, world)
+	if why != "" and (not external or area_force):
+		_auto_reset(why)
+
+func _auto_reset(why: String) -> void:
+	area.done(why)
 	if car.auto != null:
 		car.stop_auto(false)
 		cam.director = false
 	score.bank()
 	if net_on():
 		ghost_until = Net.now() + 3.0
-	_track_point_place()
+	if free_map():
+		# 游乐场：回发车位（联机回自己的发车位）
+		if net_on():
+			_net_place(net.slot)
+		else:
+			place_at_start()
+	elif score.race.on:
+		_race_reset()
+	else:
+		_track_point_place()
 	cam.snap()
+	ui.show_callout(area.note, 2)
+
+# 赛道长（规格14 §1.5 / §1.12）：有门的竞速图 L_route / L_min，没有检查点数据时退回样条长
+func route_m() -> float:
+	var cp: Checkpoints = world.track.cp if world != null and world.track != null else null
+	if cp != null and cp.k >= 2:
+		return cp.route_m
+	return world.track.length if world != null and world.track != null else 0.0
+
+func route_min() -> float:
+	var cp: Checkpoints = world.track.cp if world != null and world.track != null else null
+	if cp != null and cp.k >= 2:
+		return cp.min_m
+	return route_m()
 
 func _on_impact(strength: float, pos: Vector3, is_prop: bool) -> void:
 	impacts_seen += 1
@@ -474,6 +560,9 @@ func _on_impact(strength: float, pos: Vector3, is_prop: bool) -> void:
 func _process(_dt: float) -> void:
 	if world != null and car != null:
 		world.follow(car.visual_xf().origin)
+		# 下一个门的三维标记（竞速中才有，规格14 §1.13）
+		if gate_marks != null:
+			gate_marks.show_for(score.race if (st == St.PLAY or st == St.COUNT or st == St.PAUSE) else null)
 
 func _set_paused(p: bool) -> void:
 	if net_on():
@@ -774,6 +863,12 @@ func _cartest() -> void:
 	await get_tree().process_frame
 	await CarTest.run(self)
 	get_tree().quit(0 if CarTest.fails == 0 else 1)
+
+# --racetest：规格14 §1.15 的检查点 / 计圈 / 进度 / 复位 / 出界 / 落水 / 越野 / 挪车 / 反作弊测试（race_test.gd），最后一行 RACETEST PASS|FAIL
+func _racetest() -> void:
+	await get_tree().process_frame
+	await RaceTest.run(self)
+	get_tree().quit(0 if RaceTest.fails == 0 else 1)
 
 # --relaysmoke：连线上中转（wss://8.148.152.154/apexdrift/ws，正常校验证书、用 Godot 自带的 CA），只做 HELLO → WELCOME 就断开，
 # 不建房、不开 UDP。看 Godot 自带的 CA 认不认这张 Let's Encrypt 的 IP 证书（短期证书可能挂在新的根证书下）。最后一行 RELAYSMOKE PASS|FAIL
@@ -1104,17 +1199,19 @@ func _tick_net(dt: float) -> void:
 					car.locked = true
 					ui.screen = "lanwait"
 	net_seen = ph
-	# 反作弊要的赛道长（竞速、地图加载好了才给；自由驾驶 0 = 不查进度 / 成绩）；房主核对 pick 要的 12 个道具箱位置
+	# 反作弊要的赛道长（竞速、地图加载好了才给；自由驾驶 0 = 不查进度 / 成绩）：进度检查 L_route、成绩下限 L_min（规格14 §1.12）；
+	# 房主核对 pick 要的 12 个道具箱位置
 	var race_mode: bool = String(room.get("mode", "")) == "race"
-	net.track_len = world.track.length if (net_placed and race_mode and not free_map() and world.track != null) else 0.0
+	net.track_len = route_m() if (net_placed and race_mode and not free_map() and world.track != null) else 0.0
+	net.track_min = route_min() if net.track_len > 0.0 else 0.0
 	if net.is_host() and net.items_on() and net_placed and net.item_boxes.is_empty() and (ph == "countdown" or ph == "race"):
-		net.set_item_boxes(Items.box_points(world.track, car.wall_lat))
+		net.set_item_boxes(Items.box_points(world.track))
 	# 本地车上报
 	var ghost := st == St.COUNT or st == St.PAUSE or st == St.MENU or Net.now() < ghost_until or net_done
 	# 道具：竞速且房主开了道具时，从倒计时到冲线
 	var want_items := net.items_on() and net_run and not net_done and (ph == "countdown" or ph == "race")
 	if want_items and not items.on:
-		items.start(world.track, car.wall_lat)
+		items.start(world.track)
 	elif not want_items and items.on:
 		items.stop()
 	if items.on:
@@ -1138,14 +1235,15 @@ func _tick_net(dt: float) -> void:
 		if car.grounded >= 2:
 			fl |= Net.F_GROUNDED
 		var racing: bool = race_mode and net_run
-		# 圈数的内存核对（只会 +1 或回到 1）；比赛进度冲线后补到 3 圈：score 冲线时圈数不再加一，progress_m 会掉回 2 圈 + 一点，
+		# 圈数的内存核对（只会 +1 或回到 1）；比赛进度（规格14 §1.5 路线米，倒计时里就按检查点算）冲线后固定为 圈数 × L_route：
 		# 房主按“报冲线时进度不到 3 圈 − 300 米”会判成绩不可能
 		var dist := 0.0
 		if racing:
 			Guard.check_lap(score.lap)
+			score.race_check(world.track, car, free_map())
 			dist = score.progress_m(world.track)
 			if score.finished or net_done:
-				dist = maxf(dist, float(maxi(score.laps_total, 1)) * world.track.length)
+				dist = maxf(dist, float(maxi(score.laps_total, 1)) * score.route_len(world.track))
 		else:
 			Guard.lap_reset()
 		net.submit_car(car.global_position, car.global_transform.basis, car.visual_vel(), car.angular_velocity.y, {"flags": fl, "steer": rad_to_deg(car.steer_vis),
@@ -1381,7 +1479,8 @@ func _run(sec: float, th: float, br: float, steer: float, hand: bool, cruise := 
 		_upmin = minf(_upmin, car.global_transform.basis.y.y)
 
 # ---- v2.12 玩法测试：撞墙惩罚、漂移加速、道具效果（离线）
-# 撞墙：赛道 35% 处、车头往右偏 18°、144km/h 全油门冲向护墙：要明显掉速、失速、出提示
+# 撞墙：最直的一段、车头往右偏 18°、144km/h 全油门冲向护墙：要明显掉速、失速、出提示。
+# 规格14 §1.1 起游戏里没有护墙：调用方先立好测试用的虚拟护墙（car.wall_lat = Track.ROAD_HW）
 func _wall_test() -> void:
 	var tr := world.track
 	# 找最直的一段（90 m 内曲率和最小），免得弯道把车带离护墙
@@ -1758,13 +1857,19 @@ func _autotest() -> void:
 		else:
 			await _drive_track(3.0)
 		_ck(car.kmh > 85.0, "3 秒加速到 %.0f（%s，撞墙 %d 次，失速剩 %.2fs）" % [car.kmh, "直线" if free_map() else "沿赛道打方向", car.wall_impacts - imp0, car.stun_t])
-		# 撞墙：满舵开 6 秒，不出护墙、不翻、不 NaN
+		# 撞墙：满舵开 6 秒，不出护墙、不翻、不 NaN。规格14 §1.1 起游戏里没有护墙：竞速图这一段测试自己立一道虚拟护墙（car.wall_lat，同以前的护墙），
+		# 真实的护栏碰撞带（§2.3，只在危险路段）临时关掉，免得车先撞上它（撞真实碰撞带的结算在 --racetest 里单独测），测完拆掉 / 打开
+		if not free_map():
+			car.wall_lat = Track.ROAD_HW
+			_real_walls(false)
 		await hold(6.0, 1, 0, 1, false)
 		world.track.query(car.global_position, -1)
 		# 游乐场满舵乱开会开上倾角椭圆（坡面最陡约 60°），只要求没翻
 		_ck(car.global_position.is_finite() and (free_map() or absf(world.track.q_lat) < 9.2) and car.global_transform.basis.y.y > (0.2 if free_map() else 0.5), "乱开：横偏 %.1f 竖直 %.2f 车速 %.0f" % [world.track.q_lat, car.global_transform.basis.y.y, car.kmh])
 		if not free_map():
 			await _wall_test()
+		car.wall_lat = 0.0
+		_real_walls(true)
 	# ---- 操控（训练场平地）
 	for asst in 3:
 		for ci in [0, 2, 6]:
@@ -2183,12 +2288,22 @@ func _lan_arg(args: PackedStringArray, k: String) -> String:
 			return a.substr(k.length() + 1)
 	return ""
 
+# Python 参考端（tools/net/apex_lan_peer.py）。内容版本按本机 Net.CONTENT 跑：参考端归 UE 那一路改（v2.14 的参考端还没并进来时它还是 2.13，
+# 版本不同就进不了房间）。只在测试进程里把它的 CONTENT 换掉，协议本身（PROTO 2、60 字节车辆记录）两边一样；参考端已经是这个版本时什么都不换
+const LAN_PY_BOOT := """import re, sys
+p = sys.argv[1]
+src = open(p, encoding="utf-8").read()
+src = re.sub(r'^CONTENT = "[^"]*"', 'CONTENT = "%s"', src, count=1, flags=re.M)
+sys.argv = sys.argv[1:]
+exec(compile(src, p, "exec"), {"__name__": "__main__", "__file__": p})
+"""
+
 func _lan_py(peer: String, extra: Array) -> void:
-	var argv := PackedStringArray([peer])
+	var argv := PackedStringArray(["-c", LAN_PY_BOOT % Net.CONTENT, peer])
 	for e in extra:
 		argv.append(String(e))
 	lan_peer_pid = OS.create_process("python" if OS.get_name() == "Windows" else "python3", argv)
-	print("[LAN] python 对端 pid=%d %s" % [lan_peer_pid, " ".join(argv)])
+	print("[LAN] python 对端 pid=%d（内容版本按 %s）%s" % [lan_peer_pid, Net.CONTENT, " ".join(argv.slice(2))])
 
 func _lan_until(cond: Callable, sec: float, what: String) -> bool:
 	var t0 := Net.now()
@@ -3454,10 +3569,12 @@ func _lantest_items_host(peer: String, plog: String) -> void:
 	for i in ITEM_SEQ20.size():
 		picks.append("%.1f" % (5.0 + 1.5 * i))
 		pboxes.append(str(i % 4))
+	# Python 报的比赛进度比本机（停在 0 号箱前 20 m）少 150 m：牵引光束要找到本机当前车。进度是路线米（规格14 §1.5），按本机的检查点换算
+	var me_prog := tr.cp.s_to_prog(fposmod(s_b + 20.0, L), 1) if tr.cp != null and tr.cp.k >= 2 else s_b + 20.0
 	_lan_py(peer, ["join", "auto", "--name", "PyItems", "--car", String(GameData.cars[1]["id"]), "--ready",
 		"--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0, "--park-until", "999",
 		"--pick-box", ",".join(pboxes), "--pick-at", ",".join(picks), "--use-delay", "0.3",
-		"--dist0=%.1f" % (s_b - 150.0), "--track-at=%.2f,%.2f" % [s_b, lat_b], "--track-len=%.1f" % L, "--item-seed", "0",
+		"--dist0=%.1f" % (me_prog - 170.0), "--track-at=%.2f,%.2f" % [s_b, lat_b], "--track-len=%.1f" % L, "--item-seed", "0",
 		"--log", plog, "--quit-after", "150", "--find-timeout", "40"])
 	var ok: bool = await _lan_until(func(): return net.room["players"].size() == 2 and bool(net._player(1).get("ready", false)), 40.0, "Python 加入、准备")
 	if not ok:
@@ -3468,9 +3585,10 @@ func _lantest_items_host(peer: String, plog: String) -> void:
 	if not ok:
 		return
 	var t_go := net.go_time
-	# 本机摆到 Python 前面 20 m（带 3 秒幽灵：房主自查和 Python 的本机检查都不算瞬移 / 进度跳）
+	# 本机摆到 Python 前面 20 m（带 3 秒幽灵：房主自查和 Python 的本机检查都不算瞬移 / 进度跳）；检查点状态当作沿赛道开到这里（规格14）
 	ghost_until = Net.now() + 3.0
 	car.teleport(me_p + Vector3(0, 0.06, 0), me_yaw)
+	Chaos._race_sync(self, s_b + 20.0)
 	_park_step()
 	await ticks(2)
 	_ck(net.items_on() and items.on and net.item_boxes.size() == 12, "竞速道具开着，房主核对 pick 用 12 个箱子")
@@ -3563,9 +3681,11 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 	var d_ue := Net.to_ue(Vector3(tr.q_dir.x, 0, tr.q_dir.y).normalized())
 	var a0 := atan2(-d_ue.x, d_ue.y)
 	var c := Net.to_ue(py_p) - Vector3(cos(a0), sin(a0), 0.0) * 60.0
+	# Python 报的比赛进度比本机（0 号箱后 5 m）多 125 m（名次第一；本机的牵引光束要找到它）。进度是路线米（规格14 §1.5），按本机的检查点换算
+	var me_prog := tr.cp.s_to_prog(fposmod(s_b - 5.0, L), 1) if tr.cp != null and tr.cp.k >= 2 else s_b - 5.0
 	_lan_py(peer, ["host", "--name", "PyItemHost", "--room", "Py 道具", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2",
 		"--item-seq", ",".join(PackedStringArray(ITEM_SEQ20)), "--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0,
-		"--park-until", "999", "--dist0=%.1f" % (s_b + 120.0), "--track-len=%.1f" % L, "--rounds", "1", "--log", plog, "--quit-after", "150"])
+		"--park-until", "999", "--dist0=%.1f" % (me_prog + 125.0), "--track-len=%.1f" % L, "--rounds", "1", "--log", plog, "--quit-after", "150"])
 	_on_action("lan")
 	var ok: bool = await _lan_until(func(): return _lan_room_index("Py 道具") >= 0, 20.0, "找到 Python 的房间")
 	if not ok:
@@ -3582,6 +3702,7 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 		return
 	ghost_until = Net.now() + 3.0
 	car.teleport(me_p + Vector3(0, 0.06, 0), me_yaw)
+	Chaos._race_sync(self, s_b - 5.0)
 	_park_step()
 	await ticks(2)
 	_ck(net.items_on() and items.on and net.slot == 1, "竞速道具开着，本机槽 %d" % net.slot)
@@ -3600,10 +3721,12 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 			break
 		got.append(items.held)
 		await _lan_wait_sec(0.3)
-		var p0 := score.progress_m(tr)
+		var p0 := Chaos._race_s(self)
 		_on_action("item")
 		if it == "warp":
-			warp_d = score.progress_m(tr) - p0        # 瞬移当场换位置（Score 的进度跟着改）
+			# 瞬移当场换位置：从自己的进度换成的样条位置沿赛道往前 70 m（规格14 §1.11）
+			tr.query(car.global_position, -1)
+			warp_d = tr.ds(tr.q_s, p0)
 		if items.held != "":
 			_ck(false, "用不掉 %s" % items.held)
 			break
@@ -4238,6 +4361,17 @@ func _net_v2_tests() -> void:
 	var bad_k := Guard.check_memory()
 	GameData.cars[0]["top"] = top0
 	_ck(bad_k == "car/%s/top" % String(GameData.cars[0]["id"]) and Guard.check_memory() == "", "内存影子：改了车的极速能发现（%s），改回去又对得上" % bad_k)
+	# 越野系数（规格14 §1.8，cars.json 的 off_grip / off_drag）也在影子里：改了能发现（车表里没写这个字段时加上也算改）
+	var c0: Dictionary = GameData.cars[0]
+	var had_og := c0.has("off_grip")
+	var og0: Variant = c0.get("off_grip", Car.OFF_GRIP)
+	c0["off_grip"] = float(og0) + 0.2
+	var bad_og := Guard.check_memory()
+	if had_og:
+		c0["off_grip"] = og0
+	else:
+		c0.erase("off_grip")
+	_ck(bad_og == "car/%s/off_grip" % String(c0["id"]) and Guard.check_memory() == "", "内存影子：改了车的越野抓地能发现（%s），改回去又对得上" % bad_og)
 	items.held = "oil"
 	_ck(items.held == "oil" and Guard.tampered == "", "手里道具的影子跟着正常修改走")
 	items._held_x ^= 0x5A5A

@@ -25,6 +25,8 @@ static var _fx_ok := {}          # 位掩码 -> 合法 use 之后多久内算正
 static var _fx_items := {}       # 位掩码 -> [道具 id, ...]
 # 加速：被道具打中（第 59 字节 bit2）的记录、以及这个位灭掉后这么多秒内（发送方时钟）不查
 const HIT_GRACE := 0.5
+# 加速：车在空中（第 1 字节没有着地位 bit7）的记录、以及落地后这么多秒内（发送方时钟）不查（规格14 §1.12：飞坡、从坡上冲下来落地）
+const LAND_GRACE := 0.5
 
 var st := {}                     # 槽 -> 检查状态
 var score := {}                  # 槽 -> 违规分
@@ -180,7 +182,7 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 	var out: Array = []
 	if not st.has(slot):
 		st[slot] = {"prev": {}, "ut": 0.0, "win": [], "near": -1e9, "ck": [], "ck_t0": recv_t, "ck_next": 0.0, "ck_bad": 0, "ck_ratio": 1.0, "ck_rt": -1e9,
-			"last_recv": recv_t, "fxs": {}, "fxc": {}, "dists": [], "hit_ut": -1e9}
+			"last_recv": recv_t, "fxs": {}, "fxc": {}, "dists": [], "hit_ut": -1e9, "air_ut": -1e9}
 	var s: Dictionary = st[slot]
 	var prev: Dictionary = s["prev"]
 	var rk := float(relax.get("speed", 1.0))
@@ -206,6 +208,7 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 	# 只在竞速比赛中查：游乐场的翻滚环 / 半管 / 碗池壁上竖直和水平速度互相转换，水平速度零点几秒能涨几十 m/s，会误报（赛道上没有这种地形）。
 	# 随机效果放宽速度 / 空中 / 传送的窗口里也不查（效果本身就是突然加速 / 弹起；乾坤大挪移连车速一起换成对方的）；
 	# 被道具打中（第 59 字节 bit2：油渍 / 震荡雷 / 冲击波）的记录、以及这个位灭掉后 HIT_GRACE 秒内也不查（中招会被抛起，落地一弹水平速度会突然涨）。
+	# 规格14 §1.12：任何时候车在空中（第 1 字节没有着地位）和落地后 LAND_GRACE 秒内也不查（去掉空气墙后飞坡、从坡上冲下来落地）。
 	# 不查的时候窗口从头算：之后不拿不查那段的车速来比
 	for o in others:
 		var op: Vector3 = o
@@ -213,7 +216,9 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 			s["near"] = ut
 	if (int(r.get("fx", 0)) & 4) != 0:
 		s["hit_ut"] = ut
-	if not racing or rk > 1.0 or r_air or r_tp or ut - float(s["hit_ut"]) < HIT_GRACE:
+	if (int(r["flags"]) & 128) == 0:
+		s["air_ut"] = ut
+	if not racing or rk > 1.0 or r_air or r_tp or ut - float(s["hit_ut"]) < HIT_GRACE or ut - float(s["air_ut"]) < LAND_GRACE:
 		s["win"] = [[ut, hs]]
 	else:
 		var win: Array = s["win"]

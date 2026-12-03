@@ -672,7 +672,8 @@ func banner_now(t: String) -> void:
 	banner = t
 	banner_end = Time.get_ticks_msec() + BANNER_MS
 
-# 沿赛道往回 back 米、保持横向偏移（收在护墙内），速度留 keep（黑洞吞噬）；游乐场沿车头往回挪
+# 沿赛道往回 back 米、保持横向偏移（收在路面半宽 − 1.5 内），速度留 keep（黑洞吞噬）；游乐场沿车头往回挪。
+# 竞速（有门）按规格14 §1.11：从自己的进度换成的样条位置往回挪，不跨门 0，按新位置重算门的状态
 func tp_back_keep_lat(back: float, keep: float) -> void:
 	var w: World = main.get("world")
 	var spd := car.speed * keep
@@ -681,6 +682,10 @@ func tp_back_keep_lat(back: float, keep: float) -> void:
 		return
 	w.track.query(car.global_position, car.hint)
 	var lat := w.track.q_lat
+	var sc: Score = main.get("score")
+	if sc != null and sc.race.on:
+		_place_s(sc.race.warp_s(-back), spd, lat)
+		return
 	_place_track(_lap_d() - back, spd, lat)
 
 # 横版过关：镜头在车的右边（按赛道切线算的右方向；游乐场按行进方向）
@@ -755,8 +760,9 @@ func _periodic(dt: float) -> void:
 			car.cx_acc_v = acc
 
 # ------------------------------------------------------------------ 位置类（时光倒流 / 传送门 / 乾坤大挪移）
-# 和复位回赛道一样放到赛道中线、朝向沿赛道、复位后 3 秒幽灵；圈数不变（圈数只会 +1 或回到 1，见 Guard.check_lap），
-# score 的进度状态（half_passed / last_s）按新位置改，比赛进度 = Score.progress_m 照常算
+# 和复位回赛道一样放到赛道中线、朝向沿赛道、复位后 3 秒幽灵；圈数不变（圈数只会 +1 或回到 1，见 Guard.check_lap）。
+# 竞速（有门，规格14 §1.11）：从自己的进度换成的样条位置加减距离、不跨门 0（往前最远门 0 前 30 m，往后最远门 0 后 30 m），
+# 按新位置重算门的状态、b_ref 重新取。非竞速照旧：score 的进度状态（half_passed / last_s）按新位置改
 func _tp(dist: float, keep: float, margin: float) -> void:
 	var w: World = main.get("world")
 	var spd := car.speed * keep
@@ -765,6 +771,9 @@ func _tp(dist: float, keep: float, margin: float) -> void:
 		return
 	var tr := w.track
 	var sc: Score = main.get("score")
+	if sc != null and sc.race.on:
+		_place_s(sc.race.warp_s(dist), spd)
+		return
 	var d := _lap_d()
 	var goal := d + dist
 	if dist > 0.0 and sc != null and sc.laps_total > 0 and sc.lap >= sc.laps_total:
@@ -781,13 +790,27 @@ func _lap_d() -> float:
 		return s - tr.length
 	return s
 
-# 放到这一圈 goal 米处（可以为负 = 起点线后面；≥ 赛道长 = 往前跨过起点线，下一帧照常记一圈）
+# 竞速：放到样条 ss 米处（横向 lat，收在路面半宽 − 1.5 内），按新位置重算门的状态（规格14 §1.11）
+func _place_s(ss: float, spd: float, lat := 0.0) -> void:
+	var tr: Track = (main.get("world") as World).track
+	var lim := maxf(0.0, Track.ROAD_HW - 1.5)
+	var la := clampf(lat, -lim, lim)
+	var p := tr.point(ss, la)
+	p.y = _ground_y(p, 4.0, 12.0)
+	car.teleport(p + Vector3(0, 0.1, 0), tr.yaw_s(ss), dir3(tr, ss, la) * spd)
+	var sc: Score = main.get("score")
+	if sc != null:
+		sc.bank()
+		sc.race.warp_done(ss, car.global_position, car.teleports)
+	_after_tp()
+
+# 非竞速：放到这一圈 goal 米处（可以为负 = 起点线后面；≥ 赛道长 = 往前跨过起点线，下一帧照常记一圈）
 func _place_track(goal: float, spd: float, lat := 0.0) -> void:
 	var tr: Track = (main.get("world") as World).track
 	var L := tr.length
 	goal = clampf(goal, -L * 0.24, L * 1.2)
 	var s := fposmod(goal, L)
-	var lim := maxf(0.0, car.wall_lat - 1.5) if car.wall_lat > 0.0 else 7.0
+	var lim := maxf(0.0, Track.ROAD_HW - 1.5)
 	var la := clampf(lat, -lim, lim)
 	var p := tr.point(s, la)
 	tr.query(p, -1)
@@ -847,6 +870,31 @@ func _swap(e: Dictionary) -> void:
 	var tr := w.track
 	var sc: Score = main.get("score")
 	var goal := 0.0
+	if sc != null and sc.race.on and r.has("dist"):
+		# 竞速（有门，规格14 §1.11）：两辆车交换实际位置、朝向、速度，同时接过对方的比赛状态（他车辆记录里的圈数和进度，按 R_k 算出他最后过的门）。
+		# 圈数不同、任何一方已冲线、或任何一方的进度按圈取模离门 0 不到 40 m 就取消（双方各自按同一条规则判）
+		var od := float(r["dist"])
+		var olap := int(r.get("lap", sc.lap))
+		var cancel2 := olap != sc.lap or bool(r.get("fin", false)) or sc.finished or _net_done()
+		cancel2 = cancel2 or sc.race.near_line(od) or sc.race.near_line(sc.progress_m(tr))
+		if cancel2:
+			banner = "%s：交换取消" % cur_name
+			banner_end = Time.get_ticks_msec() + BANNER_MS
+			stat["swap_cancel"] = int(stat.get("swap_cancel", 0)) + 1
+			return
+		var fw := Vector3(vel.x, 0.0, vel.z)
+		var rf2: Vector3 = r.get("fwd", Vector3.RIGHT)
+		var hd := Vector3(rf2.x, 0.0, rf2.z)
+		if hd.length() < 0.01:
+			hd = fw if fw.length() > 0.01 else Vector3.RIGHT
+		hd = hd.normalized()
+		var p2 := Vector3(pos.x, _ground_y(pos, 4.0, 12.0), pos.z)
+		car.teleport(p2 + Vector3(0, 0.1, 0), atan2(hd.z, hd.x), vel)
+		sc.bank()
+		sc.race.take_over(od, olap, car.global_position, car.teleports)
+		_after_tp()
+		_swap_bleed(spd)
+		return
 	if sc != null and sc.laps_total > 0 and r.has("dist"):
 		# 竞速：发包时房主要求两人同一圈，但轮盘那 3 秒里可能有人过线 / 冲线（冲线后进度补成 3 圈）。生效时再判一次：
 		# 圈数不同、任何一方已冲线、或任何一方离起终点线不到 SWAP_LINE_M 米，就取消（横幅“交换取消”）。
@@ -2258,41 +2306,46 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			if not (pulled < -1.0):
 				return "没被吸"
 		"tp_back", "tp_fwd":
+			# 规格14 §1.11：从自己的进度换成的样条位置沿赛道挪 dist 米（不跨门 0），按新位置重算门的状态
 			var sc: Score = m.score
 			await _place(m, c, 100.0, 200.0 if id == "tp_back" else 100.0)
 			await _frames(m, 3)
-			var p0 := sc.progress_m(tr)
+			var s0 := _race_s(m)
 			var v0 := car.kmh
+			var want := -80.0 if id == "tp_back" else 60.0
+			# 离门 0 不到 30 米时挪不过去（往前最远门 0 前 30 米，往后最远门 0 后 30 米）
+			if sc.race.on:
+				var cp0 := sc.race.cp
+				var u0 := cp0.u_of(s0)
+				want = clampf(u0 + want, minf(u0, 30.0), maxf(u0, cp0.L - 30.0)) - u0
 			_apply(c, id, [0])
 			await _frames(m, 3)
-			var p1 := sc.progress_m(tr)
 			tr.query(car.global_position, -1)
+			var moved := tr.ds(tr.q_s, s0)
 			var lat := tr.q_lat
-			var want := -80.0 if id == "tp_back" else 60.0
 			var vk := 0.5 if id == "tp_back" else 1.0
-			_msg = "比赛进度 %+.1f m（要 %+.0f），车速 %.0f → %.0f km/h（留 %d%%），横偏 %.1f m（放到中线）" % [p1 - p0, want, v0, car.kmh, int(vk * 100.0), lat]
-			if not (absf(p1 - p0 - want) < 6.0 and absf(car.kmh - v0 * vk) < 10.0 and absf(lat) < 1.0):
-				return "位置 / 车速不对"
-			if id == "tp_fwd":
-				# 最后一圈：最远到终点线前 30 米
-				var L := tr.length
-				sc.lap = sc.laps_total
-				var q := tr.point(L - 50.0, 0.0)
-				tr.query(q, -1)
-				var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
+			var gate_ok := not sc.race.on or (sc.race.started and sc.race.last == sc.race.cp.gate_at_u(sc.race.cp.u_of(tr.q_s)))
+			_msg = "沿赛道 %+.1f m（要 %+.0f），车速 %.0f → %.0f km/h（留 %d%%），横偏 %.1f m（放到中线），门的状态对 %s" % [moved, want, v0, car.kmh, int(vk * 100.0), lat, gate_ok]
+			if not (absf(moved - want) < 6.0 and absf(car.kmh - v0 * vk) < 10.0 and absf(lat) < 1.0 and gate_ok):
+				return "位置 / 车速 / 门的状态不对"
+			if id == "tp_fwd" and sc.race.on:
+				# 不跨门 0：离门 0 还有 50 米时只往前 20 米（最远门 0 前 30 米），圈数不变、下一个门还是门 0
+				var g0 := sc.race.cp.gs[0]
+				var q := tr.point(g0 - 50.0, 0.0)
+				var yaw := tr.yaw_s(g0 - 50.0)
 				car.teleport(Vector3(q.x, _gy(car, q) + 0.1, q.z), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * (60.0 / 3.6))
-				sc.half_passed = true
+				_race_sync(m, g0 - 50.0)
+				var lap0 := sc.lap
 				await _frames(m, 3)
-				var p2 := sc.progress_m(tr)
+				var s2 := _race_s(m)
 				_apply(c, id, [0])
 				await _frames(m, 3)
-				var p3 := sc.progress_m(tr)
-				var lap_ok := sc.lap == sc.laps_total
-				sc.reset()
-				sc.laps_total = 3
-				_msg += "；最后一圈离终点线 50 米时只往前 %.1f m（最远到终点线前 30 米），圈数不变 %s" % [p3 - p2, lap_ok]
-				if not (p3 - p2 > 15.0 and p3 - p2 < 25.0 and lap_ok):
-					return "过了终点线前 30 米"
+				tr.query(car.global_position, -1)
+				var d2 := tr.ds(tr.q_s, s2)
+				var lap_ok := sc.lap == lap0 and sc.race.next == 0
+				_msg += "；离门 0 还有 %.0f 米时只往前 %.1f m（最远门 0 前 30 米），圈数不变、下一个门还是门 0 %s" % [tr.ds(g0, s2), d2, lap_ok]
+				if not (d2 > 15.0 and d2 < 25.0 and lap_ok):
+					return "过了门 0 前 30 米"
 		"swap":
 			# 两人都在第 1 圈、离起终点线远的地方（线前后 SWAP_LINE_M 米内会取消）
 			var sc: Score = m.score
@@ -2301,23 +2354,32 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			var L := tr.length
 			var s_a := L * 0.30
 			var s_b := s_a + 110.0
-			# 1) 同一圈、都没冲线：换到对方位置和车速（比极速慢，不用收车速）
+			# 1) 同一圈、都没冲线：换到对方的实际位置（横偏 2 米）和车速（比极速慢，不用收车速），接过对方的比赛状态（规格14 §1.11）
 			await _place(m, c, 80.0, s_a - _s0)
-			c.test_recs = {1: _rec_at(tr, s_b, 30.0, sc.lap, float(sc.lap - 1) * L + s_b, false)}
+			var od := _prog_at(m, s_b, sc.lap)
+			var rec_b := _rec_at(tr, s_b, 30.0, sc.lap, od, false)
+			c.test_recs = {1: rec_b}
 			_apply(c, id, [0, 1], {"a": 0, "b": 1})
 			await _frames(m, 3)
 			var p1 := sc.progress_m(tr)
+			var at := car.global_position.distance_to(rec_b["pos"])
 			tr.query(car.global_position, -1)
 			var lat := tr.q_lat
 			var v1 := car.kmh
-			var ok1 := absf(p1 - s_b) < 4.0 and absf(v1 - 108.0) < 10.0 and absf(lat) < 1.0 and not car.cx_bleed
+			# 进度：有门时最后过的门 = 对方进度按 R_k 算出来的门，进度接着对方的进度（规格14 §1.5；WARP_KEEP_PROGRESS 为假时是最初的写法：R_k）
+			var p_want := od
+			if sc.race.on:
+				var g := sc.race.cp.seg_of(od - float(sc.lap - 1) * sc.race.cp.route_m)
+				p_want = od if RaceGates.WARP_KEEP_PROGRESS else float(sc.lap - 1) * sc.race.cp.route_m + sc.race.cp.R[g]
+				lat = 0.0 if sc.race.last == g else 99.0
+			var ok1 := absf(p1 - p_want) < 6.0 and at < 2.5 and absf(v1 - 108.0) < 10.0 and absf(lat) < 3.0 and not car.cx_bleed
 			# 2) 对方已经到下一圈、3) 对方已冲线：取消，原地不动，横幅“交换取消”
 			var cancels := 0
 			for k2 in 2:
 				await _place(m, c, 80.0, s_a - _s0)
 				var p0 := sc.progress_m(tr)
 				var olap := sc.lap + 1 if k2 == 0 else sc.laps_total
-				var odist := float(olap - 1) * L + s_b if k2 == 0 else float(sc.laps_total) * L
+				var odist := _prog_at(m, s_b, olap) if k2 == 0 else float(sc.laps_total) * sc.route_len(tr)
 				c.test_recs = {1: _rec_at(tr, s_b, 30.0, olap, odist, k2 == 1)}
 				var n0 := int(c.stat["swap_cancel"])
 				_apply(c, id, [0, 1], {"a": 0, "b": 1})
@@ -2326,12 +2388,12 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 					cancels += 1
 			# 4) 对方比自己的极速还快：换过去后收车速（cx_bleed）
 			await _place(m, c, 80.0, s_a - _s0)
-			c.test_recs = {1: _rec_at(tr, s_b, top / 3.6 * 1.3, sc.lap, float(sc.lap - 1) * L + s_b, false)}
+			c.test_recs = {1: _rec_at(tr, s_b, top / 3.6 * 1.3, sc.lap, _prog_at(m, s_b, sc.lap), false)}
 			_apply(c, id, [0, 1], {"a": 0, "b": 1})
 			await _frames(m, 2)
 			var bl := car.cx_bleed
 			c.test_recs = {}
-			_msg = "同一圈：换到对方位置 进度 %.1f m（对方 %.1f），车速 %.0f km/h（对方 108），横偏 %.1f m；对方下一圈 / 已冲线时取消 %d/2；对方比极速快时收车速 %s" % [p1, s_b, v1, lat, cancels, bl]
+			_msg = "同一圈：换到对方位置（差 %.2f m）进度 %.1f m（要 %.1f，对方 %.1f），车速 %.0f km/h（对方 108），门的状态对 %s；对方下一圈 / 已冲线时取消 %d/2；对方比极速快时收车速 %s" % [at, p1, p_want, od, v1, lat < 3.0, cancels, bl]
 			if not (ok1 and cancels == 2 and bl):
 				return "没换过去 / 该取消的没取消 / 没收车速"
 		"fisheye":
@@ -2588,10 +2650,41 @@ static func _place(m, c: Chaos, kmh: float, ds := 20.0, lat := 0.0) -> void:
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
 	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, dir3(tr, _s0 + ds, lat) * (kmh / 3.6))
+	_race_sync(m, _s0 + ds)
 	var cm: Variant = m.cam
 	if cm is Cam:
 		(cm as Cam).snap()
 	await _frames(m, 3)
+
+# 测试摆车后：竞速模式（有门）里当作沿赛道正常开到这里（已出发、过了这之前的门，进度 = 这个样条位置换算的进度，规格14）
+static func _race_sync(m, ss: float) -> void:
+	var car: Car = m.car
+	var tr: Track = m.world.track
+	var sc: Score = m.score
+	sc.race_check(tr, car, bool(m.free_map()))
+	sc.race.sync_at(fposmod(ss, tr.length), car.global_position, car.teleports)
+
+# 自己的进度换成的样条位置（竞速有门时，规格14 §1.11）；否则离车最近的样条点
+static func _race_s(m) -> float:
+	var sc: Score = m.score
+	var tr: Track = m.world.track
+	if sc.race.on:
+		return sc.race.cp.prog_to_s(sc.progress_m(tr))
+	tr.query((m.car as Car).global_position, -1)
+	return tr.q_s
+
+# 样条位置 s（第 lap 圈）的比赛进度：竞速有门时按门换算（路线米），否则（圈 − 1）× 赛道长 + s
+static func _prog_at(m, ss: float, lap: int) -> float:
+	var sc: Score = m.score
+	var tr: Track = m.world.track
+	if sc.race.on:
+		return sc.race.cp.s_to_prog(ss, lap)
+	return float(lap - 1) * tr.length + ss
+
+# 自己前面（沿样条）ds 米处的比赛进度（EFFECT 的 s 是路线米，测试要“前面 60 米”用它换）
+static func _prog_ahead(m, ds: float) -> float:
+	var sc: Score = m.score
+	return _prog_at(m, _race_s(m) + ds, sc.lap)
 
 # 效果还开着，把车挪回测试路段起点（慢速），等到时
 static func _park(m) -> void:
@@ -2602,6 +2695,7 @@ static func _park(m) -> void:
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
 	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, dir3(tr, _s0 + 20.0) * 11.0)
+	_race_sync(m, _s0 + 20.0)
 	await _frames(m, 2)
 
 # 赛道 s 米处（横偏 lat）沿赛道、带坡度的方向。放车给速度要用它：只给水平速度的话，在下坡路段车会先“飞”出去

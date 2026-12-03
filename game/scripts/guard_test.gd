@@ -132,33 +132,85 @@ static func _ref_tp() -> void:
 	await _check_finish("瞬移")
 
 static func _ref_lap() -> void:
-	var mi := GameData.map_index("KuroshioCircuit")
+	# 规格14 §1.12：竞速模式里按顺序过检查点计的圈（Score.race_lap），比 L_min ÷ (极速 m/s × 1.12 + 8) 快 = 圈速不可能。
+	# 这一圈至少 15 秒才算（Score 的保护），所以挑圈速下限最长的竞速图（L_min 最长）；下限不到 15.4 秒伪造不出来时直接发 race_lap 测接线
+	var top := float(GameData.cars[Save.car]["top"])
+	var mi := -1
+	var lim := 0.0
+	for i in GameData.MAPS.size():
+		var cp0 := Checkpoints.for_map(String(GameData.MAPS[i]["id"]), null)
+		if cp0 == null or cp0.k < 2:
+			continue
+		var l0 := Referee.lap_min(cp0.min_m, top)
+		if l0 > lim:
+			lim = l0
+			mi = i
+	_ck(mi >= 0, "有带检查点的竞速图（圈速下限最长 %.1f 秒）" % lim)
+	if mi < 0:
+		return
 	await _start(mi)
 	var car: Car = m.car
 	var w: World = m.world
 	var tr := w.track
-	var L := tr.length
-	var lim := Referee.lap_min(L, float(car.info["top"]))
 	var sc: Score = m.score
-	# 摆到赛道 55%（过半圈）、90%，停 16 秒（一圈 > 15 秒 Score 才记），再摆过起终点线到 5%：一圈 16 秒多，比下限快
-	for f in [0.55, 0.90]:
-		_place(tr, L * f)
-		await _frames(12)
-	# 停着不动（不踩刹车：静止时踩刹车会挂倒挡往后走）
-	car.in_throttle = 0.0
-	car.in_brake = 0.0
-	car.in_steer = 0.0
-	await _frames(int(16.0 * 120.0))
-	_ck(Referee.session_void == "" and sc.lap_t > 15.0, "停在 90%% 处 16 秒：成绩还有效（这一圈 %.1f 秒）" % sc.lap_t)
-	var lap_t := sc.lap_t
-	_place(tr, L * 0.05)
-	await _frames(12)
-	_ck(Referee.session_void == "圈速不可能" and sc.best_lap > 0.0 and sc.best_lap < lim, "伪造一圈 %.1f 秒（黑潮 %.0f 米，APEX GT 最少 %.1f 秒）：本次成绩无效“%s”"
-		% [lap_t, L, lim, Referee.session_void])
-	# 正常的圈（比下限慢）不判：下限对每辆车、每张图都算得出来，自动漂移一圈也远在下限之上
-	_ck(Referee.lap_min(4100.0, 368.0) > 30.0 and Referee.lap_min(2800.0) > 20.0, "圈速下限：富士 4.1 km APEX GT %.1f 秒，黑潮按 400 km/h %.1f 秒"
+	sc.laps_total = 3
+	await _frames(3)
+	var rg := sc.race
+	_ck(rg.on and not rg.started, "竞速模式：检查点开着、还没出发（%s，%d 个门，L_min %.0f 米）" % [String(GameData.MAPS[mi]["id"]), rg.cp.k if rg.cp != null else 0, rg.cp.min_m if rg.cp != null else 0.0])
+	if lim > 15.4:
+		# 开过门 0（出发）→ 碰到其余的门 → 停在门 0 后面等这一圈到 lim − 0.6 秒 → 开过门 0：一圈比下限快
+		var t_lap := minf(lim - 0.6, 15.0 + (lim - 15.0) * 0.5)
+		await _cross(tr, rg, 0)
+		for g in range(1, rg.cp.k):
+			await _cross(tr, rg, g)
+		_ck(rg.started and rg.next == 0 and Referee.session_void == "", "出发、过完门 1…K−1：下一个门是门 0，成绩还有效")
+		_put_before(tr, rg, 0, 6.0, 0.0)
+		car.in_throttle = 0.0
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+		var n := 0
+		while sc.lap_t < t_lap - 0.45 and n < 120 * 30:
+			await m.get_tree().physics_frame
+			n += 1
+		var lap_t := sc.lap_t
+		await _cross(tr, rg, 0)
+		_ck(Referee.session_void == "圈速不可能" and sc.best_lap > 0.0 and sc.best_lap < lim and sc.lap == 2, "伪造一圈 %.1f 秒（%s L_min %.0f 米，最少 %.1f 秒）：本次成绩无效“%s”，圈数 %d"
+			% [lap_t, String(GameData.MAPS[mi]["id"]), rg.cp.min_m, lim, Referee.session_void, sc.lap])
+	else:
+		sc.race_lap.emit(lim * 0.8, 1)
+		await _frames(2)
+		_ck(Referee.session_void == "圈速不可能", "下限 %.1f 秒不到 15 秒（伪造不出来）：直接报一圈 %.1f 秒 → 本次成绩无效“%s”" % [lim, lim * 0.8, Referee.session_void])
+	# 正常的圈（比下限慢）不判：下限对每辆车、每张图都算得出来
+	_ck(Referee.lap_min(4100.0, 368.0) > 30.0 and Referee.lap_min(2800.0) > 20.0, "圈速下限公式：4.1 km APEX GT %.1f 秒，2.8 km 按 400 km/h %.1f 秒"
 		% [Referee.lap_min(4100.0, 368.0), Referee.lap_min(2800.0)])
 	await _check_finish("圈速不可能")
+
+# 摆到门 g 前 back 米（线门沿 d 往回；点区在 r 外），车头朝门、车速 v，贴地
+static func _put_before(_tr: Track, rg: RaceGates, g: int, back: float, v: float) -> void:
+	var car: Car = m.car
+	var cp := rg.cp
+	var d := Vector3(cp.gd[g].x, 0.0, cp.gd[g].y)
+	var p := cp.gp[g] - d * ((cp.gr[g] if cp.is_zone(g) else 0.0) + back)
+	var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, 8, 0), p - Vector3(0, 30, 0), 1)
+	var h: Dictionary = car.get_world_3d().direct_space_state.intersect_ray(q)
+	if not h.is_empty():
+		p = h["position"]
+	car.teleport(p + Vector3(0, 0.1, 0), atan2(d.z, d.x), d * v)
+
+# 开过门 g：摆到门前 6 米、12 m/s 开过去，等到过门（最多 2 秒）
+static func _cross(_tr: Track, rg: RaceGates, g: int) -> void:
+	var car: Car = m.car
+	var e0 := rg.events
+	_put_before(_tr, rg, g, 6.0, 12.0)
+	for i in 240:
+		car.in_throttle = 0.3
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+		car.in_hand = false
+		await m.get_tree().physics_frame
+		if rg.events > e0:
+			break
+	car.in_throttle = 0.0
 
 static func _place(tr: Track, s: float) -> void:
 	var car: Car = m.car

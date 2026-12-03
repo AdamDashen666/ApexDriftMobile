@@ -73,10 +73,26 @@ var skid := 0.0
 var boost := 0.0
 
 var track: Track
+# 虚拟护墙（_walls 按横偏夹车）：规格14 §1.1 起竞速图 wall_lat = 0、游乐场 bounds 为空，游戏里不再夹车。
+# 只有测试会设 wall_lat > 0 = 测试自己立一道虚拟护墙（贴墙过弯、拿墙当刹车、撞墙惩罚）；撞墙结算（_wall_response / _wall_end）护栏、陡坡、障碍照样走
 var wall_lat := 0.0          # 0 表示没有护墙
 var free_roam := false
 var bounds := Rect2()        # 自由场地能开到的范围（Godot x / z），空 = 不限
 var hint := -1
+# ---- 越野（规格14 §1.8）、落水（§1.7）
+const OFF_GRIP := 0.72       # 越野车轮的抓地倍率默认值（每辆车可在 cars.json 给 off_grip）
+const OFF_DRAG := 1.6        # 越野阻力倍率默认值（cars.json 的 off_drag）
+# “这辆车自己当前车速下的风阻”：移动版给油时的加速曲线（accel_at）里没有单独的风阻项，按 极速时 2.9 × 加速倍率 m/s²、随车速平方算。
+# 默认 0.72 / 1.6 时平地草上的极速是路面的 72% 左右（各车 71.5%–73.5%，规格14 §1.8 要 70%–75%）
+const AERO_TOP := 2.9
+var road_wheels := 0         # 这一步压在路面上的车轮数（碰撞形状 / 碰撞体带 road 元数据：Road_、游乐场平台、Solid_）
+var off_wheels := 0          # 这一步压在越野地面上的车轮数（地形、障碍……）
+var offroad_t := 0.0         # 着地的车轮全在越野上（没有一个在路面上）持续多久（Score：超过 1 秒这串漂移结算）
+var in_water := false        # main 每个物理帧设：车中心在水面以下（不在干区）→ 加水的阻力 3 + 0.02·v² m/s²
+var _surf_grip := 1.0        # 这一步的抓地倍率：着地车轮的平均（路面 1、越野 off_grip）
+var _wheel_road := PackedByteArray([1, 1, 1, 1])
+var _wheel_cid := PackedInt64Array([0, 0, 0, 0])    # 每个车轮上次射线碰到的碰撞体 / 形状（判路面的缓存）
+var _wheel_sh := PackedInt32Array([-1, -1, -1, -1])
 var wall_hit_cd := 0.0
 var last_hit := 0.0
 
@@ -496,6 +512,7 @@ func reset_state() -> void:
 	assist_t = 0.0
 	air_t = 0.0
 	flip_t = 0.0
+	offroad_t = 0.0
 	reverse = false
 	gear = 1
 	stun_t = 0.0
@@ -913,6 +930,10 @@ func _physics_process(dt: float) -> void:
 		beta = -auto.psi
 		slip_deg = absf(wrapf(auto.psi, -180.0, 180.0))
 		grounded = 4
+		road_wheels = 4
+		off_wheels = 0
+		offroad_t = 0.0
+		_surf_grip = 1.0
 		ground_up = auto.xf.basis.y
 		steer_vis = clampf(-deg_to_rad(wrapf(auto.psi, -180.0, 180.0)) * 0.8, -0.55, 0.55) if slip_deg < 95.0 else 0.0
 		skid = clampf((slip_deg - 8.0) / 30.0, 0.0, 1.0) * clampf(speed / 12.0, 0.0, 1.0)
@@ -949,6 +970,8 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var space := st.get_space_state()
 	# ---- 悬挂（随机效果改了这辆车的重力倍率时，预压跟着变，车身高度不变）
 	grounded = 0
+	var rw := 0
+	var ow := 0
 	var nsum := Vector3.ZERO
 	var fbase := MASS * 9.8 * 0.25 * gravity_scale
 	for i in 4:
@@ -982,9 +1005,21 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 			grounded += 1
 			nsum += n
 			st.apply_force(n * f, rel)
+			if _road_at(i, h):
+				rw += 1
+			else:
+				ow += 1
 		else:
 			wheel_on[i] = 0
 	ground_up = nsum.normalized() if grounded > 0 else up
+	# 越野（规格14 §1.8）：每个车轮各自判断；越野的车轮抓地 × off_grip（纵向、横向一样），按着地的车轮平均
+	road_wheels = rw
+	off_wheels = ow
+	_surf_grip = (float(rw) + float(info.get("off_grip", OFF_GRIP)) * float(ow)) / float(rw + ow) if rw + ow > 0 else 1.0
+	if rw > 0:
+		offroad_t = 0.0
+	elif ow > 0:
+		offroad_t += dt
 	# ---- 操控
 	v = st.linear_velocity
 	w = st.angular_velocity
@@ -1052,6 +1087,14 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		w += err * minf(5.0 * dt, 1.0)
 		st.angular_velocity = w
 		path_rate = lerpf(path_rate, 0.0, 1.0 - exp(-4.0 * dt))
+	if off_wheels > 0:
+		_offroad_drag(st, dt)
+	if in_water:
+		# 落水（规格14 §1.7）：车中心在水面以下时减速度 3 + 0.02·v² m/s²（v = 车速）
+		var wv := st.linear_velocity
+		var ws := wv.length()
+		if ws > 0.01:
+			st.linear_velocity = wv * (maxf(0.0, ws - (3.0 + 0.02 * ws * ws) * dt) / ws)
 	_wall_begin(st)
 	_walls(st)
 	_fence(st)
@@ -1080,13 +1123,13 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	_v_prev = st.linear_velocity
 
 func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, fwd: Vector3, right: Vector3, vf: float, _vr: float, forward: bool, yaw: float) -> void:
-	var grip: float = info.get("grip", 1.0)
+	var grip: float = float(info.get("grip", 1.0)) * _surf_grip     # 越野的车轮抓地 × off_grip（规格14 §1.8）
 	var cdrift: float = info.get("drift", 1.0)
 	# 随机效果 / 道具的倍率乘在局部变量上（info 就是 GameData.cars 里的字典，不能改）
 	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
 	var ctop: float = float(info.get("top", 360.0)) * cx_top * it_top
 	var gl := minf(cx_grip_lat, 1.0)     # 冰面：行进方向只跟上车头转动的这一部分、车身扶正也按这个比例变慢
-	var gk := cx_grip_long               # 驱动 / 刹车抓地
+	var gk := cx_grip_long * _surf_grip  # 驱动 / 刹车抓地（越野纵向也 × off_grip）
 	var th := thr_eff
 	var br := in_brake
 	# 重力沿坡面的分量：横向一律抵消，纵向保留
@@ -1284,7 +1327,8 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 # 车头相对行进方向按惯性转，不拉回；没甩过 90° 松手自然转回朝前，甩过约 93° 就车尾朝前一直倒着滑
 func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, dirv: Vector3, _side: Vector3, yaw: float, forward: bool) -> bool:
 	var cdrift: float = info.get("drift", 1.0)
-	var grip: float = info.get("grip", 1.0)
+	var grip: float = float(info.get("grip", 1.0)) * _surf_grip     # 越野的车轮抓地 × off_grip（规格14 §1.8）
+	var gkl := cx_grip_long * _surf_grip
 	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
 	var psi := -beta if speed > 2.0 else 0.0     # 车头相对行进方向，右正
 	var yd := rad_to_deg(yaw)
@@ -1327,7 +1371,7 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	path_rate = lerpf(path_rate, rad_to_deg(lat / maxf(speed, 5.0)), 1.0 - exp(-7.0 * dt))
 	# 随机效果：车速轴按极速倍率伸缩，给油推力乘漂移推力 / 驱动抓地倍率，刹车乘驱动抓地倍率
 	var sk := speed / maxf(cx_top * it_top, 0.1)
-	var tn := thr_eff * cacc * cx_dpush * cx_grip_long * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - 1.6 * absf(sinp) - 0.4 - (1.6 if in_hand else 0.0) - in_brake * 9.0 * cx_grip_long - (1.0 - thr_eff) * 1.5
+	var tn := thr_eff * cacc * cx_dpush * gkl * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - 1.6 * absf(sinp) - 0.4 - (1.6 if in_hand else 0.0) - in_brake * 9.0 * gkl - (1.0 - thr_eff) * 1.5
 	accel_f = lerpf(accel_f, clampf(tn, -12.0, 15.0), 1.0 - exp(-8.0 * dt))
 	var nd := dirv.rotated(gup, -deg_to_rad(path_rate) * dt)
 	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(float(info.get("top", 360.0)) * cx_top * it_top)) * dt) + vn
@@ -1384,6 +1428,8 @@ func _hold_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	st.angular_velocity = Vector3.UP * (cx_hold_spin if rise else 0.0) + err * 3.0
 	st.apply_central_force(Vector3.UP * MASS * 9.8 * gravity_scale)
 	grounded = 0
+	road_wheels = 0
+	off_wheels = 0
 	speed = 0.0
 	kmh = 0.0
 	beta = 0.0
@@ -1400,6 +1446,49 @@ func _hold_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	wheel_spin_r = 0.0
 	_engine(dt)
 	_v_prev = st.linear_velocity
+
+# 越野阻力（规格14 §1.8）：每个压在越野地面上的车轮加四分之一份 = off_drag × 这辆车当前车速下的风阻 + 1.0 m/s²（只在车在动时），从地面切向速度里扣
+func _offroad_drag(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	var lv := st.linear_velocity
+	var g := ground_up
+	var vn := g * lv.dot(g)
+	var vt := lv - vn
+	var sp := vt.length()
+	if sp < 0.3:
+		return
+	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
+	var vtop: float = maxf(float(info.get("top", 360.0)) * cx_top * it_top / 3.6, 10.0)
+	var aero := AERO_TOP * cacc * (sp / vtop) * (sp / vtop)
+	var dec := 0.25 * float(off_wheels) * (float(info.get("off_drag", OFF_DRAG)) * aero + 1.0)
+	st.linear_velocity = vt * (maxf(0.0, sp - dec * dt) / sp) + vn
+
+# 悬挂射线碰到的是不是路面（规格14 §1.8）：碰撞形状（CollisionShape3D）或整个碰撞体带 road 元数据 = 路面
+# （world.gd 给 Road_ 路面、游乐场平台、Solid_ 坡道 / 土路的形状打上；新加的桥面、隧道底、城市街道等也要打上），其余（地形、障碍、测试地面……）都是越野
+static func is_road_hit(h: Dictionary) -> bool:
+	var co: Object = h.get("collider")
+	if co == null:
+		return false
+	if co.has_meta("road"):
+		return bool(co.get_meta("road"))
+	if co is CollisionObject3D:
+		var cob := co as CollisionObject3D
+		var ow: Object = cob.shape_owner_get_owner(cob.shape_find_owner(int(h.get("shape", 0))))
+		if ow != null and ow.has_meta("road"):
+			return bool(ow.get_meta("road"))
+	return false
+
+# 每个车轮缓存上一次碰到的碰撞体 / 形状（大多数步还是同一个形状，不用每步都查元数据）
+func _road_at(i: int, h: Dictionary) -> bool:
+	var co: Object = h.get("collider")
+	var cid: int = co.get_instance_id() if co != null else 0
+	var sh := int(h.get("shape", 0))
+	if cid == _wheel_cid[i] and sh == _wheel_sh[i]:
+		return _wheel_road[i] == 1
+	_wheel_cid[i] = cid
+	_wheel_sh[i] = sh
+	var r := is_road_hit(h)
+	_wheel_road[i] = 1 if r else 0
+	return r
 
 # 赛道收窄（随机效果 narrow，规格13 §2.2）：车中心从栏内往外越过栏线 = 撞墙：往外的横向速度反向 × 0.3、车推回栏内 0.1 米，
 # hit = 往外的横向速度，按 v2.12 的撞墙公式扣速 / 失速 / 起飞（_wall_penalty，0.15 秒冷却同真墙）。
@@ -1838,7 +1927,10 @@ func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> v
 		if wall_hit_cd <= 0.0:
 			wall_hit_cd = 0.12
 			impact.emit(hit, pos, false)
-	# 车头顺着墙拧
+	_wall_turn(st, n, hit)
+
+# 车头顺着墙拧（n = 离墙方向，朝车这边）：虚拟护墙和碰撞体的墙（_contacts）一样
+func _wall_turn(st: PhysicsDirectBodyState3D, n: Vector3, hit: float) -> void:
 	var f := st.transform.basis.x
 	var t := (f - n * f.dot(n))
 	if t.length() > 0.2 and absf(f.dot(n)) > 0.05 and f.dot(n) < 0.0:
@@ -1855,6 +1947,13 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 		if _wall_kind(st, i) == 2:
 			side = true
 			break
+	# 这一步碰撞体墙的 hit（规格14 §1.1 / §2.3：护栏碰撞带、陡坡、障碍都走这套撞墙结算，和虚拟护墙 / 游乐场边界一个口径）：
+	# 引擎报的接触冲量 / 质量之和（Jolt 的接触冲量是估算值，擦着撞上时只有实际法向速度的一小半，撞了也不扣速）
+	# 和撞墙前朝墙的速度（_v_prev 在离墙方向上的分量 = _wall_response 的 hit；同一步几个接触点算同一个车速，取最大不累加）取大的
+	var w_any := false
+	var w_imp := 0.0
+	var w_into := 0.0
+	var w_dir := Vector3.ZERO
 	for i in st.get_contact_count():
 		var o := st.get_contact_collider_object(i)
 		var iv := st.get_contact_impulse(i)
@@ -1865,14 +1964,17 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 				impact.emit(imp, st.get_contact_collider_position(i), true)
 		elif o is StaticBody3D:
 			var n := st.get_contact_local_normal(i)
-			# 墙（v2.12 §1）：见 _wall_kind。法向冲量记进这一步的墙接触
-			if side and _wall_kind(st, i) > 0:
+			var kind := _wall_kind(st, i)
+			var into := 0.0
+			if kind > 0:
+				into = maxf(-_v_prev.dot(_wall_nh(st, i, n)), 0.0)
+			# 墙（v2.12 §1）：见 _wall_kind
+			if side and kind > 0:
 				var hn := absf(iv.dot(n)) / MASS
 				if cx_pinball > 0.0:
 					# 弹球护墙：反弹后的法向速度 = restitution × 撞墙前一帧朝墙的速度（_v_prev；不按这一步的接触冲量算，冲量随帧率变）。
 					# 换掉法向分量（同一步几个接触点重复算也是同一个结果），切向不变；不算撞墙、没有墙摩擦
 					var nh := _wall_nh(st, i, n)
-					var into := -_v_prev.dot(nh)
 					if into > 0.0:
 						var vb := st.linear_velocity
 						st.linear_velocity = vb - nh * vb.dot(nh) + nh * (cx_pinball * into)
@@ -1881,17 +1983,32 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 							cx_bounces += 1
 							cx_bounce_at = st.get_contact_collider_position(i)
 				else:
-					wall_touch_t = 0.12
-					_w_dvn += hn
-					_w_away += _wall_nh(st, i, n) * hn
-			if absf(n.y) < 0.6 and imp > 0.8:
+					w_any = true
+					w_imp += hn
+					w_into = maxf(w_into, into)
+					w_dir += _wall_nh(st, i, n) * maxf(hn, into)
+			# 撞击提示 / 断漂移：算作撞墙的接触按冲量和朝墙速度取大的（同上，Jolt 的冲量偏小）；弹球护墙、车底碰到的棱照旧按冲量
+			var strength := imp
+			if side and kind > 0 and cx_pinball <= 0.0:
+				strength = maxf(imp, into)
+			if absf(n.y) < 0.6 and strength > 0.8:
 				assist_t = 0.4
-				if imp > 4.0:
+				if strength > 4.0:
 					drift_on = false
 					sim_free = false
 				if wall_hit_cd <= 0.0:
 					wall_hit_cd = 0.15
-					impact.emit(imp, st.get_contact_collider_position(i), false)
+					impact.emit(strength, st.get_contact_collider_position(i), false)
+	if w_any:
+		var hit := maxf(w_imp, w_into)
+		var away := Vector3(w_dir.x, 0.0, w_dir.z)
+		away = away.normalized() if away.length() > 0.0001 else Vector3.ZERO
+		wall_touch_t = 0.12
+		_w_dvn += hit
+		_w_away += away * hit
+		# 和虚拟护墙一样车头顺着墙拧（不然车头一直朝墙里，每步的朝墙速度都算墙摩擦，比虚拟护墙罚得重）
+		if away != Vector3.ZERO:
+			_wall_turn(st, away, hit)
 
 # 一个接触是不是撞墙：0 不是；1 墙面但只碰到车底那一层；2 车身侧面碰到的墙。条件（v2.12 §1）：
 # - 和车所在面的法线夹角大（ground_up：着地时是路面法线，离地时就是车身朝上方向，所以空中撞墙也算；
@@ -1906,8 +2023,10 @@ func _wall_kind(st: PhysicsDirectBodyState3D, i: int) -> int:
 	if absf(n.dot(ground_up)) >= 0.6 or absf(n.y) >= 0.6:
 		return 0
 	var nh := _wall_nh(st, i, n)
-	# 接触前的离墙速度 = 现在的 − 这个接触给车的冲量 / 质量。接触冲量总是把车往离墙方向推，取绝对值（不依赖引擎冲量正负号的约定）
-	if st.linear_velocity.dot(nh) - absf(st.get_contact_impulse(i).dot(nh)) / MASS >= 0.0:
+	# 接触前的离墙速度 = 现在的 − 这个接触给车的冲量 / 质量。接触冲量总是把车往离墙方向推，取绝对值（不依赖引擎冲量正负号的约定）。
+	# Jolt 的接触冲量是估算值（擦着撞上时偏小），再看撞墙前一步结束时的车速（_v_prev，引擎解碰撞之前）：两个有一个朝着墙就算往墙里开
+	var pre := minf(st.linear_velocity.dot(nh) - absf(st.get_contact_impulse(i).dot(nh)) / MASS, _v_prev.dot(nh))
+	if pre >= 0.0:
 		return 0
 	var xf := st.transform
 	var h := (st.get_contact_local_position(i) - xf.origin).dot(xf.basis.y.normalized())

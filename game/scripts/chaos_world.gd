@@ -351,9 +351,37 @@ func _track() -> Track:
 		return null
 	return w.track
 
+# 路面半宽（规格14 §1.1：原来的“护墙半宽”，三端统一 8.95，只给摆放用）
 func _hw() -> float:
-	var c := _car()
-	return c.wall_lat if c != null and c.wall_lat > 0.0 else 8.95
+	return Track.ROAD_HW
+
+# 自己在竞速模式（有门）里：进度是路线米（规格14 §1.5），按 Checkpoints 换算样条位置；否则 null
+func _race() -> RaceGates:
+	var m: Node = ch.main
+	var sc: Score = m.get("score") if m != null else null
+	return sc.race if sc != null and sc.race.on else null
+
+# 进度（米）→ 本端样条位置（规格14 §1.11）：竞速（有门）按门换算；否则照旧按样条长取模
+func _prog_s(prog: float) -> float:
+	var tr := _track()
+	if tr == null:
+		return prog
+	if _race() != null and tr.cp != null:
+		return tr.cp.prog_to_s(prog)
+	return fposmod(prog, tr.length)
+
+# 自己沿赛道的位置（“只画沿赛道 ±400 m 内的”用）：车在路附近（离中线 20 m 内）用离车最近的样条点；竞速里开到路外（抄近路，
+# 最近样条点会在路段间跳）按自己的进度换算的样条位置（规格14 §1.11）。门少、段长时进度换算的位置和车实际在哪差得远，在路上时用最近点更准（只影响画什么）
+func _my_s(tr: Track) -> float:
+	tr.query(_car().global_position, _car().hint)
+	if absf(tr.q_lat) <= RaceGates.NEAR_ROAD_M or _race() == null or tr.cp == null:
+		return tr.q_s
+	return tr.cp.prog_to_s(_prog(_me()))
+
+# 赛道机关的摆放点落进 no_place 区间就顺延到区间末端 + 5 m（规格14 §1.11；本端样条米）
+func _placed(ss: float) -> float:
+	var tr := _track()
+	return tr.cp.place_s(ss) if tr != null and tr.cp != null else ss
 
 func _now() -> float:
 	return Net.now()
@@ -566,9 +594,13 @@ func begin(eid: String, e: Dictionary) -> void:
 		"boost_pads":
 			if tr != null:
 				pads = boost_layout(seed_, tr.length, p)
+				for i in pads.size():
+					pads[i] = _placed(pads[i])
 		"jump_pads":
 			if tr != null:
 				pads = jump_layout(seed_, tr, p)
+				for i in pads.size():
+					pads[i] = _placed(pads[i])
 		"oil_field":
 			oil_s.clear()
 			oil_lat.clear()
@@ -577,13 +609,14 @@ func begin(eid: String, e: Dictionary) -> void:
 				for row in oil_layout(seed_, tr.length, _hw(), p):
 					var rw: Array = row
 					for j in range(1, rw.size()):
-						oil_s.append(float(rw[0]))
+						oil_s.append(_placed(float(rw[0])))
 						oil_lat.append(float(rw[j]))
 		"traffic":
 			tf.clear()
 			if tr != null:
 				for c in traffic_layout(seed_, tr.length, _hw(), p):
 					var d: Dictionary = c
+					d["s"] = _placed(float(d["s"]))
 					d["vis"] = {}
 					d["knock"] = false
 					d["kt"] = 0.0
@@ -605,10 +638,11 @@ func begin(eid: String, e: Dictionary) -> void:
 				car.cx_pinball = _f("restitution", 0.9)
 				stat["bounce0"] = car.cx_bounces
 		"tornado":
-			_tw_s = float(e.get("s", _prog(_me()) + _f("ahead", 320.0)))
+			# EFFECT 的 s = 第一名进度 + ahead（规格14 §1.11：路线米，换算到本端样条上），之后沿样条跑
+			_tw_s = _placed(_prog_s(float(e.get("s", _prog(_me()) + _f("ahead", 320.0)))))
 			_tw_phi = tornado_phi(seed_)
 		"black_hole":
-			_tw_s = float(e.get("s", _prog(_me()) + _f("ahead", 260.0)))
+			_tw_s = _placed(_prog_s(float(e.get("s", _prog(_me()) + _f("ahead", 260.0)))))
 			_hole = Vector3.INF
 			if tr != null:
 				var hp := tr.point(fposmod(_tw_s, tr.length), 0.0)
@@ -1338,8 +1372,7 @@ func _cannon_fire() -> void:
 	var dir := car.global_transform.basis.x
 	var tr := _track()
 	if tr != null:
-		tr.query(car.global_position, car.hint)
-		dir = Vector3(tr.q_dir.x, 0.0, tr.q_dir.y)
+		dir = _aim_dir(tr)
 	dir.y = 0.0
 	dir = dir.normalized() if dir.length() > 0.01 else Vector3.RIGHT
 	var cap := float(car.info.get("top", 360.0)) * _f("cap_top", 1.3) / 3.6
@@ -1366,13 +1399,31 @@ func _cannon_tick(now: float, dt: float) -> void:
 	if tr == null:
 		return
 	var cpv := ChaosTable.find("cannon")["p"] as Dictionary
-	tr.query(car.global_position, car.hint)
+	var t3 := _aim_dir(tr)
 	# 每帧只改水平速度（竖直照物理算，不然每一步的重力都被抵掉，见 Car.chaos_set_hvel）
-	car.chaos_set_hvel(_guided(car.linear_velocity, tr, float(cpv.get("guide_deg_s", 60.0)), -0.3 * tr.q_lat, -1.0, dt))
+	car.chaos_set_hvel(_guided(car.linear_velocity, t3, float(cpv.get("guide_deg_s", 60.0)), _aim_lat(tr, 0.0), -1.0, dt))
 
-# 水平速度方向转向赛道切线（每步最多 deg_s·dt），横向分量换成 lat_v（m/s）；want > 0 时水平车速向它靠（3 m/s²）
-func _guided(v: Vector3, tr: Track, deg_s: float, lat_v: float, want: float, dt: float) -> Vector3:
-	var t3 := Vector3(tr.q_dir.x, 0.0, tr.q_dir.y).normalized()
+# 人间大炮 / 跳伞空中修正的方向（规格14 §1.11）：竞速（有门）时朝“车 → 下一个门中心”；否则沿离车最近的样条点的切线（往中线收，见 _aim_lat）
+var _aim_gate := false
+func _aim_dir(tr: Track) -> Vector3:
+	var car := _car()
+	var rg := _race()
+	_aim_gate = false
+	if rg != null:
+		var c := rg.next_pos()
+		var d := Vector3(c.x - car.global_position.x, 0.0, c.z - car.global_position.z)
+		if d.length() > 1.0:
+			_aim_gate = true
+			return d.normalized()
+	tr.query(car.global_position, car.hint)
+	return Vector3(tr.q_dir.x, 0.0, tr.q_dir.y).normalized()
+
+# 横向速度：朝门修正时只留方向键的 steer（m/s）；沿赛道修正时再往中线收（每秒收 30%，q_lat 是 _aim_dir 刚查的）
+func _aim_lat(tr: Track, steer: float) -> float:
+	return steer if _aim_gate else steer - 0.3 * tr.q_lat
+
+# 水平速度方向转向 t3（水平单位向量，每步最多 deg_s·dt），横向分量换成 lat_v（m/s）；want > 0 时水平车速向它靠（3 m/s²）
+func _guided(v: Vector3, t3: Vector3, deg_s: float, lat_v: float, want: float, dt: float) -> Vector3:
 	var r3 := Vector3(-t3.z, 0.0, t3.x)
 	var h := Vector3(v.x, 0.0, v.z)
 	var sp := h.length()
@@ -1392,8 +1443,7 @@ func _chute_jump() -> void:
 	var dir := car.global_transform.basis.x
 	var tr := _track()
 	if tr != null:
-		tr.query(car.global_position, car.hint)
-		dir = Vector3(tr.q_dir.x, 0.0, tr.q_dir.y)
+		dir = _aim_dir(tr)
 	dir.y = 0.0
 	dir = dir.normalized() if dir.length() > 0.01 else Vector3.RIGHT
 	var v := car.linear_velocity
@@ -1422,8 +1472,8 @@ func _chute_tick(now: float, dt: float) -> void:
 			_st("chute")
 		elif car.grounded < 2 and tr != null and not car.locked:
 			# 每帧只改水平速度（竖直照物理算，不然每一步的重力都被抵掉、伞永远开不了，见 Car.chaos_set_hvel）
-			tr.query(car.global_position, car.hint)
-			car.chaos_set_hvel(_guided(car.linear_velocity, tr, _f("guide_deg_s", 45.0), -0.3 * tr.q_lat, -1.0, dt))
+			var t3 := _aim_dir(tr)
+			car.chaos_set_hvel(_guided(car.linear_velocity, t3, _f("guide_deg_s", 45.0), _aim_lat(tr, 0.0), -1.0, dt))
 		return
 	if _chute != 1:
 		return
@@ -1438,8 +1488,8 @@ func _chute_tick(now: float, dt: float) -> void:
 	var v := car.linear_velocity
 	var steer := clampf(car.in_steer, -1.0, 1.0) * _f("steer_v", 6.0)
 	if tr != null:
-		tr.query(car.global_position, car.hint)
-		car.chaos_set_hvel(_guided(v, tr, _f("guide_deg_s", 45.0), steer - 0.3 * tr.q_lat, _f("glide_v", 18.0), dt))
+		var t3b := _aim_dir(tr)
+		car.chaos_set_hvel(_guided(v, t3b, _f("guide_deg_s", 45.0), _aim_lat(tr, steer), _f("glide_v", 18.0), dt))
 	else:
 		var h := Vector3(v.x, 0.0, v.z)
 		var sp := move_toward(h.length(), _f("glide_v", 18.0), 3.0 * dt)
@@ -1514,8 +1564,7 @@ func frame(dt: float) -> void:
 	var cpos := cam.global_position if cam != null else car.global_position
 	var my_s := 0.0
 	if tr != null:
-		tr.query(car.global_position, car.hint)
-		my_s = tr.q_s
+		my_s = _my_s(tr)
 	match id:
 		"boost_pads", "jump_pads":
 			if tr != null:
@@ -1766,9 +1815,9 @@ func _police_frame(tr: Track, now: float, _cpos: Vector3) -> void:
 	if _pol.is_empty():
 		return
 	var root: Node3D = _pol["root"]
-	var s := fposmod(_pol_p, tr.length)
-	tr.query(_car().global_position, _car().hint)
-	if _pol_gone or absf(_ds(s, tr.q_s, tr.length)) > FAR:
+	# 警车在进度上追（路线米，规格14 §1.11），画在换算出的样条位置上；只画自己沿赛道 ±400 m 内的
+	var s := _prog_s(_pol_p)
+	if _pol_gone or absf(_ds(s, _my_s(tr), tr.length)) > FAR:
 		root.visible = false
 		for l in _pol_light:
 			(l as OmniLight3D).visible = false
@@ -1965,12 +2014,17 @@ func _decoys_frame(tr: Track) -> void:
 		var pups := _pups()
 		if pups.has(tgt):
 			spd = (pups[tgt] as Puppet).vel.length()
+	# 分身收在路面上（路面半宽 − 1.2）：只在本尊自己在路上时收（规格14 起能开出路面，本尊在越野地上时分身跟着在地上）
+	var on_road := false
+	if tr != null:
+		tr.query(x.origin, -1)
+		on_road = absf(tr.q_lat) <= _hw()
 	for i in _decoy.size():
 		var d: Dictionary = _decoy[i]
 		var o: Array = offs[i] if i < offs.size() else [0.0, 0.0]
 		var lat := float(o[1]) + wob * sin(TAU * age / maxf(_decoy_per[i], 0.5) + _decoy_ph[i])
 		var pt := x.origin + b.x * float(o[0]) + b.z * lat
-		if tr != null:
+		if tr != null and on_road:
 			tr.query(pt, -1)
 			var lim := _hw() - 1.2
 			if absf(tr.q_lat) > lim:

@@ -4,7 +4,12 @@ extends RefCounted
 
 signal callout(text: String, kind: int)      # kind 0 普通 1 大 2 失败
 signal cue(name: String)
-signal lap_done(sec: float)                 # 完成一圈（本机裁判查“圈速不可能”，规格13 §3.1）
+signal lap_done(sec: float)                 # 完成一圈（任何模式；非竞速模式还是按样条过半圈 + 过起终点线）
+# 竞速模式（按顺序过检查点，规格14 §1.4）完成一圈：sec 这一圈用时，lap_no 刚跑完的是第几圈。
+# 本机裁判按它查圈速下限（L_min，规格14 §1.12）；竞速最快圈纪录的新键（§1.12，归界面那一路）也接这个信号
+signal race_lap(sec: float, lap_no: int)
+
+var race := RaceGates.new()                 # 竞速模式的检查点状态（规格14 §1.3–§1.6，race_gates.gd）
 
 # 动态关键值带加密影子（规格13 §3.4，Guard.shadow_set / shadow_check）：圈数、这一圈用时、整局用时（3 分钟挑战的剩余时间由它算）、
 # 最快圈、本次连击的分、总分、连击倍率。脚本里不管哪里改它们都经过 setter，同时写影子（和 items.held 一样，联机 / 道具 / 测试代码改了也不会误报）；
@@ -81,21 +86,60 @@ func reset() -> void:
 	lap_t = 0.0
 	best_lap = 0.0
 	half_passed = false
+	last_s = 0.0
 	wrong = false
 	lap = 1
 	finished = false
+	race.on = false
 	# 每局换一把影子密钥
 	Guard.shadow_rekey()
 	shadow_put()
 
-# 比赛进度（米）=（圈 − 1）× 赛道长 + 沿赛道距离；发车位在起点线后面时为负（联机排名用，同 UE 的 GetRaceProgressM）
+# 比赛进度（米）。竞速模式（有门，规格14 §1.5）：路线米，见 RaceGates.progress；冲线后固定为 圈数 × L_route。
+# 非竞速模式照旧：（圈 − 1）× 赛道长 + 沿赛道距离，还没过半圈时起点线后面为负
 func progress_m(track: Track) -> float:
+	if race.on:
+		if finished:
+			return float(maxi(laps_total, 1)) * race.cp.route_m
+		return race.progress(lap)
 	if track == null or track.length <= 0.0:
 		return 0.0
 	var d := last_s
 	if not half_passed and d > track.length * 0.75:
 		d -= track.length
 	return (lap - 1) * track.length + d
+
+# 赛道长（冲线进度 = 圈数 × 它）：竞速模式 L_route（规格14 §1.5），否则样条长
+func route_len(track: Track) -> float:
+	if race.on:
+		return race.cp.route_m
+	return track.length if track != null else 0.0
+
+# 竞速模式的检查点（规格14 §1.4）：竞速（laps_total > 0）、不是游乐场、这张图有门时开始（还没出发，下一个门是门 0）。
+# Score.update 每帧调；联机倒计时里 main 上报进度前也调（倒计时里报的进度就是新含义）
+func race_check(track: Track, car: Car, free: bool) -> void:
+	var want := laps_total > 0 and not free and track != null and track.cp != null and track.cp.k >= 2
+	if want and not race.on:
+		race.begin(track.cp, car.global_position, car.teleports)
+	elif want and not race.started and car.teleports != race._tp:
+		# 还没出发时车被摆过（倒计时里摆到发车格等）：按新位置重新开始，倒计时里报的进度（−到门 0 的距离）跟着对
+		race.begin(track.cp, car.global_position, car.teleports)
+	elif not want and race.on:
+		race.on = false
+
+func _lap_complete(gated: bool) -> void:
+	lap_done.emit(lap_t)
+	if gated:
+		race_lap.emit(lap_t, lap)
+	if best_lap <= 0.0 or lap_t < best_lap:
+		best_lap = lap_t
+		callout.emit("最快圈 %s" % fmt_time(lap_t), 1)
+	lap_t = 0.0
+	if laps_total > 0 and not finished:
+		if lap >= laps_total:
+			finished = true
+		else:
+			lap += 1
 
 func update(dt: float, car: Car, track: Track, free: bool) -> void:
 	verify()
@@ -108,32 +152,38 @@ func update(dt: float, car: Car, track: Track, free: bool) -> void:
 		track.query(car.global_position, car.hint)
 		car.hint = track.q_i
 		var off := free and absf(track.q_lat) > 11.5
-		wrong = not free and car.kmh > 25.0 and (vel.x * track.q_dir.x + vel.z * track.q_dir.y) < -0.35 * car.speed
-		var pr := track.q_s / track.length
-		if off:
-			half_passed = false
-		elif pr > 0.4 and pr < 0.7:
-			half_passed = true
-		if half_passed and not off and last_s > track.length * 0.75 and track.q_s < track.length * 0.25:
-			half_passed = false
-			if lap_t > 15.0:
-				lap_done.emit(lap_t)
-				if best_lap <= 0.0 or lap_t < best_lap:
-					best_lap = lap_t
-					callout.emit("最快圈 %s" % fmt_time(lap_t), 1)
-				lap_t = 0.0
-				if laps_total > 0 and not finished:
-					if lap >= laps_total:
-						finished = true
-					else:
-						lap += 1
+		# 在路附近（规格14 §1.9 / §1.10）：离中线 12 m 以内；车轮压在路面上时放宽到 20 m（黑潮的样条在发夹里偏离路面中线最多 8 m）
+		var near := absf(track.q_lat) <= RaceGates.NEAR_M or (car.road_wheels >= 2 and absf(track.q_lat) <= RaceGates.NEAR_ROAD_M)
+		# 逆行：沿切线的速度分量 < −0.35 × 车速（车速阈值两端统一成 UE 的 18 km/h）
+		var tan_wrong := not free and car.kmh > RaceGates.WRONG_KMH and (vel.x * track.q_dir.x + vel.z * track.q_dir.y) < -0.35 * car.speed
+		race_check(track, car, free)
+		if race.on:
+			# 竞速：按顺序过检查点计圈（规格14 §1.3 / §1.4），这一圈至少 15 秒
+			var ev := race.step(car.global_position, car.teleports, lap_t > 15.0)
+			if ev == RaceGates.LAP and not finished:
+				_lap_complete(true)
+			wrong = race.wrong_way(dt, near, tan_wrong, car.global_position, vel, car.kmh)
+			race.check_miss(track.q_s, near)
+		else:
+			wrong = tan_wrong
+			var pr := track.q_s / track.length
+			if off:
+				half_passed = false
+			elif pr > 0.4 and pr < 0.7:
+				half_passed = true
+			if half_passed and not off and last_s > track.length * 0.75 and track.q_s < track.length * 0.25:
+				half_passed = false
+				if lap_t > 15.0:
+					_lap_complete(false)
 		last_s = track.q_s
-		if not off:
+		# 漂移区 / 贴弯区：竞速图还要求在路附近（规格14 §1.10：越野拿不到区段加成）
+		if not off and (free or near):
 			var z := track.zone_at(track.q_s)
 			if not z.is_empty():
 				zone = z["name"]
 	angle = car.slip_deg
-	var ok := car.grounded >= 2 and not wrong and car.kmh >= 24.0 and angle >= 12.5
+	# 漂移计分只在至少两个车轮压在路面上时累计（规格14 §1.8）
+	var ok := car.grounded >= 2 and car.road_wheels >= 2 and not wrong and car.kmh >= 24.0 and angle >= 12.5
 	if ok:
 		if not drifting:
 			drifting = true
@@ -159,6 +209,9 @@ func update(dt: float, car: Car, track: Track, free: bool) -> void:
 		grace += dt
 		if grace >= GRACE:
 			bank()
+	# 四个车轮都在越野超过 1 秒：这串漂移照常结算（入账，不算断连击，规格14 §1.8）
+	if drifting and car.offroad_t > 1.0:
+		bank()
 
 func spin() -> void:
 	verify()
