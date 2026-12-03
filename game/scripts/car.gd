@@ -182,7 +182,11 @@ var cx_body_lift := 0.0      # 只抬车身外观（米；大脚怪），碰撞�
 var cx_look_v := Vector3.ONE # 外观按轴缩放（纸片车：z = 横向 width），碰撞不变
 var cx_wheel_k := 1.0        # 大脚怪：轮子外观放大倍数（轮心跟着抬高，轮底贴地）
 var cx_wheel_flat := false   # 反重力悬浮：轮子横过来（像气垫）
-var _cx_setv := Vector3.INF  # 下一个物理步把速度设成这个（INF = 不设）：加速带、跳台、人间大炮、跳伞、龙卷风卷起……
+var _cx_setv := Vector3.INF  # 下一个物理步把速度设成这个（INF = 不设）：加速带、跳台、人间大炮、跳伞、龙卷风卷起……（一次性的）
+# 每帧都要改的（人间大炮 / 跳伞的制导）只改水平速度：随机效果在 _physics_process 里读到的速度还没算这一步的重力，
+# 下一步整个设回去会把每一步的重力都抵掉（车一直往上飞、伞永远开不了）
+var _cx_seth := Vector3.INF  # 下一个物理步把水平速度设成这个的 x、z（竖直照物理算；INF = 不设）
+var cx_sink := 0.0           # 跳伞：下沉最快这么多 m/s（0 = 不限），在物理步里限
 var _v_prev := Vector3.ZERO  # 上一个物理步交给物理引擎的速度（接触求解之前；弹球护墙按它算反弹）
 
 # ---- 道具效果（v2.13，规格13 §1）。和随机效果一样只用单独的倍率变量，不改 info / Engine.time_scale；
@@ -789,6 +793,8 @@ func chaos_clear(full: bool) -> void:
 	cx_look_v = Vector3.ONE
 	cx_wheel_k = 1.0
 	cx_wheel_flat = false
+	cx_sink = 0.0
+	_cx_seth = Vector3.INF
 	if full:
 		_cx_dv = Vector3.ZERO
 		_cx_roll = 0.0
@@ -828,10 +834,15 @@ func chaos_freeze(on: bool) -> void:
 		drift_on = false
 		sim_free = false
 
-# 下一个物理步把速度整个设成 v（调用方按这一步开始时的速度算好：加速带、跳台、人间大炮、跳伞的制导……）
+# 下一个物理步把速度整个设成 v（一次性的：加速带、跳台、人间大炮发射、跳伞起跳、龙卷风卷起……；每帧的制导用 chaos_set_hvel）
 func chaos_set_vel(v: Vector3) -> void:
 	if v.is_finite():
 		_cx_setv = v
+
+# 下一个物理步只把水平速度设成 h 的 x、z（竖直速度、重力照物理算）：每帧的制导用这个
+func chaos_set_hvel(h: Vector3) -> void:
+	if h.is_finite():
+		_cx_seth = h
 
 # 外观压扁（大脚怪碾压：高度 × k，sec 秒；和铁砧同一个外观通道，碰撞不变）
 func squash(k: float, sec: float) -> void:
@@ -1496,10 +1507,16 @@ func _cx_kicks(st: PhysicsDirectBodyState3D, dt: float) -> void:
 		_cx_dv = Vector3.ZERO
 		_cx_roll = 0.0
 		_cx_setv = Vector3.INF
+		_cx_seth = Vector3.INF
 		return
 	if _cx_setv.is_finite():
 		st.linear_velocity = _cx_setv
 		_cx_setv = Vector3.INF
+	if _cx_seth.is_finite():
+		st.linear_velocity = Vector3(_cx_seth.x, st.linear_velocity.y, _cx_seth.z)
+		_cx_seth = Vector3.INF
+	if cx_sink > 0.0 and st.linear_velocity.y < -cx_sink:
+		st.linear_velocity = Vector3(st.linear_velocity.x, -cx_sink, st.linear_velocity.z)
 	if cx_hdecay > 0.0:
 		var hd := st.linear_velocity
 		var kd := exp(-cx_hdecay * dt)

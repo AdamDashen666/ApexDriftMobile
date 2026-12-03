@@ -2496,11 +2496,14 @@ static func _neutral(m, c: Chaos, strict := true) -> String:
 	var linger := not strict and c._flame_until > 0
 	if c.cur_id != "" or c._view_id != "" or c._look_id != "" or (c._fx_slot != NONE and not linger):
 		bad.append("还有效果 %s/%s/%s" % [c.cur_id, c._view_id, c._look_id])
-	if car.cx_fence != 0.0 or car.cx_pinball != 0.0 or car.cx_side != 0.0 or car.cx_hold != 0 or car.cx_no_input or car.cx_hdecay != 0.0 or car.cx_spin_add != 0.0 or car.cx_immune or car.cx_ground_immune:
+	if car.cx_fence != 0.0 or car.cx_pinball != 0.0 or car.cx_side != 0.0 or car.cx_hold != 0 or car.cx_no_input or car.cx_hdecay != 0.0 or car.cx_spin_add != 0.0 or car.cx_immune or car.cx_ground_immune \
+			or car.cx_sink != 0.0:
 		bad.append("v2.13 的开关没关（栅栏 %.1f 弹球 %.1f 横着走 %.0f UFO %d 免疫 %s/%s）" % [car.cx_fence, car.cx_pinball, car.cx_side, car.cx_hold, car.cx_immune, car.cx_ground_immune])
 	if car.cx_lift != 0.0 or car.cx_body_lift != 0.0 or car.cx_look_v != Vector3.ONE or car.cx_wheel_k != 1.0 or car.cx_wheel_flat:
 		bad.append("v2.13 的外观没还原")
-	if car.vis.global_position.distance_to(car.visual_xf().origin) > 0.02:
+	# 外观相对车身沿车顶方向的偏移（车在动时 visual_xf() 的插值比例和上一次画面帧不同，水平会差一点，只看竖直）
+	var vx := car.visual_xf()
+	if absf((car.vis.global_position - vx.origin).dot(vx.basis.y.normalized())) > 0.3:
 		bad.append("车的外观还抬着")
 	if c._glitch.visible:
 		bad.append("信号干扰还开着")

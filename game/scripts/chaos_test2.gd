@@ -163,7 +163,7 @@ static func _python(L: float, hw: float) -> Dictionary:
 	var peer := ProjectSettings.globalize_path("res://").path_join("../tools/net/apex_lan_peer.py").simplify_path()
 	var out: Array = []
 	var py := "python" if OS.get_name() == "Windows" else "python3"
-	var code := OS.execute(py, [peer, "layout", "--seed", str(SEED), "--track-len", "%.6f" % L, "--hw", "%.4f" % hw, "--json"], out, true)
+	var code := OS.execute(py, [peer, "layout", "--seed", str(SEED), "--track-len", "%.6f" % L, "--hw", "%.6f" % hw, "--json"], out, true)
 	if code != 0 or out.is_empty():
 		return {"err": "Python 退出码 %d：%s" % [code, str(out).substr(0, 300)]}
 	for line in String(out[0]).split("\n"):
@@ -382,19 +382,25 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			if not (_stat(c, "oil") == o0 + 1 and spin > 0.5 and vmin < v0 * 0.75):
 				return "没压上油"
 		"traffic":
+			# 路人车约每 220 米一辆：找一个有一辆落在测试路段里的 seed
 			var ts := -1.0
 			var tl := 0.0
-			for cd in ChaosWorld.traffic_layout(SEED, tr.length, car.wall_lat, _p(id)):
-				var c0: Dictionary = cd
-				if _in_straight(fposmod(float(c0["s"]), tr.length), 60.0, 160.0, tr):
-					ts = fposmod(float(c0["s"]), tr.length)
-					tl = float(c0["lat"])
+			var sd3 := SEED
+			for k in 400:
+				for cd in ChaosWorld.traffic_layout(SEED + k, tr.length, car.wall_lat, _p(id)):
+					var c0: Dictionary = cd
+					if _in_straight(fposmod(float(c0["s"]), tr.length), 40.0, 120.0, tr):
+						ts = fposmod(float(c0["s"]), tr.length)
+						tl = float(c0["lat"])
+						break
+				if ts >= 0.0:
+					sd3 = SEED + k
 					break
 			if ts < 0.0:
 				return "测试路段上没有路人车"
 			# 放在它后面 25 米、同一条车道，120 km/h：接近速度约 13 m/s（路人车 20 m/s 往前开），约 2 秒追尾
 			await Chaos._place(m, c, 120.0, _ds(ts, tr) - 25.0, tl)
-			Chaos._apply(c, id, [0], {"seed": SEED})
+			Chaos._apply(c, id, [0], {"seed": sd3})
 			var t0 := _stat(c, "traffic")
 			var vb2 := 0.0
 			var va2 := 0.0
@@ -637,7 +643,8 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			Chaos._fake_near(m)
 			Chaos._apply(c, id, [0])
 			await Chaos._frames(m, 3)
-			var self_ok := absf(car.cx_top - float(_p(id)["top"])) < 0.001 and car.body_mesh.position.y > 1.0 and car.cx_wheel_k > 2.0 and Chaos._car_box_ok(car)
+			var top_k := car.cx_top
+			var self_ok := absf(top_k - float(_p(id)["top"])) < 0.001 and car.body_mesh.position.y > 1.0 and car.cx_wheel_k > 2.0 and Chaos._car_box_ok(car)
 			Chaos._apply(c, id, [1])
 			await Chaos._frames(m, 2)
 			var fake_ok := Chaos._fake.body_mesh.position.y > 1.0 and (Chaos._fake.pivots[0] as Node3D).scale.x > 2.0 and Chaos._fake.cx_dark
@@ -652,7 +659,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 				sq = maxf(sq, car.squash_t)
 			Chaos._fake_near(m)
 			_msg("自己是大脚车：极速 ×%.2f、车身抬高 %.1f m、轮子 ×%.1f、碰撞盒不变 %s；别人的傀儡变大脚车 %s；被它碾过 %d 次、向上 %.1f m/s、外观压扁 %.1f 秒" % [
-				car.cx_top if self_ok else 0.0, float(_p(id)["lift"]), float(_p(id)["wheel"]), self_ok, fake_ok, _stat(c, "crush") - k0, vy3, sq])
+				top_k, float(_p(id)["lift"]), float(_p(id)["wheel"]), self_ok, fake_ok, _stat(c, "crush") - k0, vy3, sq])
 			if not (self_ok and fake_ok and _stat(c, "crush") > k0 and vy3 > 4.0 and sq > 0.5):
 				return "大脚怪不对"
 		"item_rain":
@@ -729,7 +736,8 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var b3: Dictionary = await Chaos._run(m, 1.2, 1.0, 0.0, 1.0)
 			var ya := absf(rad_to_deg(float(a3["yaw"])))
 			var yb := absf(rad_to_deg(float(b3["yaw"])))
-			var lifted := car.vis.global_position.distance_to(car.visual_xf().origin) > 1.2
+			var vx := car.visual_xf()
+			var lifted := (car.vis.global_position - vx.origin).dot(vx.basis.y.normalized()) > 1.2
 			var flift := Chaos._fake.vis.position.y > 1.2
 			var imm := not car.item_hit("oil", 1.0) and car.last_guard == Car.GUARD_IMMUNE
 			var hvis := (cw._hov[0] as Node3D).visible

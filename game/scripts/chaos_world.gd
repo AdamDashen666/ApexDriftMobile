@@ -1367,7 +1367,8 @@ func _cannon_tick(now: float, dt: float) -> void:
 		return
 	var cpv := ChaosTable.find("cannon")["p"] as Dictionary
 	tr.query(car.global_position, car.hint)
-	car.chaos_set_vel(_guided(car.linear_velocity, tr, float(cpv.get("guide_deg_s", 60.0)), -0.3 * tr.q_lat, -1.0, dt))
+	# 每帧只改水平速度（竖直照物理算，不然每一步的重力都被抵掉，见 Car.chaos_set_hvel）
+	car.chaos_set_hvel(_guided(car.linear_velocity, tr, float(cpv.get("guide_deg_s", 60.0)), -0.3 * tr.q_lat, -1.0, dt))
 
 # 水平速度方向转向赛道切线（每步最多 deg_s·dt），横向分量换成 lat_v（m/s）；want > 0 时水平车速向它靠（3 m/s²）
 func _guided(v: Vector3, tr: Track, deg_s: float, lat_v: float, want: float, dt: float) -> Vector3:
@@ -1417,10 +1418,12 @@ func _chute_tick(now: float, dt: float) -> void:
 			_chute = 1
 			_chute_t = now
 			car.gravity_scale = _f("gravity", 0.12)
+			car.cx_sink = _f("max_sink", 3.0)
 			_st("chute")
 		elif car.grounded < 2 and tr != null and not car.locked:
+			# 每帧只改水平速度（竖直照物理算，不然每一步的重力都被抵掉、伞永远开不了，见 Car.chaos_set_hvel）
 			tr.query(car.global_position, car.hint)
-			car.chaos_set_vel(_guided(car.linear_velocity, tr, _f("guide_deg_s", 45.0), -0.3 * tr.q_lat, -1.0, dt))
+			car.chaos_set_hvel(_guided(car.linear_velocity, tr, _f("guide_deg_s", 45.0), -0.3 * tr.q_lat, -1.0, dt))
 		return
 	if _chute != 1:
 		return
@@ -1429,20 +1432,20 @@ func _chute_tick(now: float, dt: float) -> void:
 		_chute_t = now
 		_chute_pos = car.visual_xf().origin
 		car.gravity_scale = 1.0
+		car.cx_sink = 0.0
 		return
+	# 下沉最快 max_sink 在 Car 的物理步里限（cx_sink）；这里每帧只改水平速度
 	var v := car.linear_velocity
-	v.y = maxf(v.y, -_f("max_sink", 3.0))
 	var steer := clampf(car.in_steer, -1.0, 1.0) * _f("steer_v", 6.0)
 	if tr != null:
 		tr.query(car.global_position, car.hint)
-		car.chaos_set_vel(_guided(v, tr, _f("guide_deg_s", 45.0), steer - 0.3 * tr.q_lat, _f("glide_v", 18.0), dt))
+		car.chaos_set_hvel(_guided(v, tr, _f("guide_deg_s", 45.0), steer - 0.3 * tr.q_lat, _f("glide_v", 18.0), dt))
 	else:
 		var h := Vector3(v.x, 0.0, v.z)
 		var sp := move_toward(h.length(), _f("glide_v", 18.0), 3.0 * dt)
 		var f := h.normalized() if h.length() > 0.5 else car.global_transform.basis.x
 		var rr := car.global_transform.basis.z
-		var nh := f * sp + Vector3(rr.x, 0.0, rr.z) * steer
-		car.chaos_set_vel(Vector3(nh.x, v.y, nh.z))
+		car.chaos_set_hvel(f * sp + Vector3(rr.x, 0.0, rr.z) * steer)
 
 # ------------------------------------------------------------------ 道具雨：自己车周围掉下一阵道具箱，只画 2 秒（发道具是房主的事）
 func _rain_start() -> void:
