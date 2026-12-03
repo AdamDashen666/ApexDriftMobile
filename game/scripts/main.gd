@@ -4332,6 +4332,8 @@ func _shots_offroad(dir: String, mi: int) -> void:
 		return
 	var wl := car.wall_lat
 	var bd := car.bounds
+	var st0 := st
+	st = St.MENU      # 不跑比赛里的掉落 / 翻车复位（山谷里离最近赛道点低 40 m 以上会被放回赛道）
 	car.wall_lat = 0.0
 	car.bounds = Rect2()
 	var wz = world.meta.get("water")
@@ -4364,6 +4366,7 @@ func _shots_offroad(dir: String, mi: int) -> void:
 		k += 1
 	car.wall_lat = wl
 	car.bounds = bd
+	st = st0
 
 func _shots(dir: String) -> void:
 	external = true

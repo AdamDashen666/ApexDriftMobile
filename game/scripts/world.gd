@@ -820,18 +820,31 @@ func _obs_vis() -> void:
 			cols.append(Color(0.24, 0.20, 0.16) if r < 1.2 else Color(0.42, 0.41, 0.39))
 		_multi(cm, xfs, 220.0, 400.0, true, cols)
 	if box.size() > 0:
+		# 房屋 / 看台 / 塔这类用长方体；悬崖、礁石、大石头用凹凸的石头网格（整个包住碰撞盒，不会撞到看不见的角）
 		var bm := BoxMesh.new()
 		bm.size = Vector3.ONE
 		bm.material = Mats.make("vcol", Mats.VCOL, {"rough": 0.85, "spec": 0.25, "raw": 1.0})
 		var bkind: Array = ov.get("box_kind", [])
 		var xfs2: Array = []
 		var cols2: Array = []
+		var xfr: Array = []
+		var colr: Array = []
 		for q in box.size():
 			var b: Array = box[q]
+			var kind := String(bkind[q]) if q < bkind.size() else ""
 			var hz := float(b[5])
-			xfs2.append(Transform3D(Basis(Vector3.UP, -deg_to_rad(float(b[6]))).scaled(Vector3(2.0 * float(b[3]), 2.0 * hz, 2.0 * float(b[4]))), Vector3(float(b[0]), float(b[2]) + hz, float(b[1]))))
-			cols2.append(_obs_color(String(bkind[q]) if q < bkind.size() else ""))
-		_multi(bm, xfs2, 220.0, 900.0, true, cols2)
+			var rot := Basis(Vector3.UP, -deg_to_rad(float(b[6])))
+			if kind.contains("cliff") or kind.contains("rock") or kind.contains("boulder"):
+				xfr.append(Transform3D(rot * Basis.from_scale(Vector3(2.0 * float(b[3]), 2.0 * hz, 2.0 * float(b[4]))), Vector3(float(b[0]), float(b[2]), float(b[1]))))
+				var t := fposmod(float(b[0]) * 0.37 + float(b[1]) * 0.53, 1.0)
+				colr.append(Color(0.36, 0.34, 0.31).lerp(Color(0.50, 0.47, 0.42), t))
+			else:
+				xfs2.append(Transform3D(rot * Basis.from_scale(Vector3(2.0 * float(b[3]), 2.0 * hz, 2.0 * float(b[4]))), Vector3(float(b[0]), float(b[2]) + hz, float(b[1]))))
+				cols2.append(_obs_color(kind))
+		if xfs2.size() > 0:
+			_multi(bm, xfs2, 220.0, 900.0, true, cols2)
+		if xfr.size() > 0:
+			_multi(_rock_mesh(), xfr, 220.0, 1200.0, false, colr)
 	# 集装箱（黑潮）：按障碍表的位置、朝向、尺寸画（UE 的 40 尺箱子 12.2 m 长），颜色按位置挑
 	var cont: Array = ov.get("cont", [])
 	if cont.size() > 0:
@@ -847,6 +860,51 @@ func _obs_vis() -> void:
 			xfs3.append(Transform3D(bs, Vector3(float(c[0]), float(c[2]), float(c[1]))))
 			cols3.append(pal[int(absf(float(c[0]) * 0.73 + float(c[1]) * 1.37)) % pal.size()])
 		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols3)
+
+# 单位石头：底面 y = 0、x / z 在 ±0.5、顶 y = 1 的盒子每面分 3×3，顶点只往外推（随机 0–28%），平面着色。
+# 按障碍长方体缩放后整个包住它（碰撞盒的角不会露在石头外面）
+static func _rock_mesh() -> Mesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var faces := [[Vector3(0, 1, 0), Vector3(1, 0, 0), Vector3(0, 0, 1)], [Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0)], [Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)],
+		[Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0)], [Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(0, 1, 0)]]
+	var push := {}
+	for f in faces:
+		var n: Vector3 = f[0]
+		var u: Vector3 = f[1]
+		var v: Vector3 = f[2]
+		var g := []
+		for j in 3:
+			var row := []
+			for i in 3:
+				var p: Vector3 = n * 0.5 + u * (i - 1) * 0.5 + v * (j - 1) * 0.5
+				var key := Vector3i(roundi(p.x * 4.0), roundi(p.y * 4.0), roundi(p.z * 4.0))
+				if not push.has(key):
+					push[key] = 1.0 + rng.randf_range(0.0, 0.28)
+				var q := Vector3(p.x, p.y + 0.5, p.z)
+				var out := Vector3(p.x, p.y, p.z) * (float(push[key]) - 1.0)
+				q += Vector3(out.x, maxf(out.y, 0.0), out.z) if p.y > -0.49 else Vector3(out.x, 0.0, out.z)
+				row.append(q)
+			g.append(row)
+		for j in 2:
+			for i in 2:
+				var a: Vector3 = g[j][i]
+				var b: Vector3 = g[j][i + 1]
+				var c: Vector3 = g[j + 1][i + 1]
+				var d: Vector3 = g[j + 1][i]
+				for tri in [[a, b, c], [a, c, d]]:
+					var nn: Vector3 = (tri[1] - tri[0]).cross(tri[2] - tri[0])
+					var o: Array = tri if nn.dot(n) < 0.0 else [tri[0], tri[2], tri[1]]
+					var fn: Vector3 = (o[1] - o[0]).cross(o[2] - o[0]).normalized() * -1.0
+					for vv in o:
+						st.set_normal(fn)
+						st.set_color(Color(1, 1, 1))
+						st.add_vertex(vv)
+	var m := st.commit()
+	m.surface_set_material(0, Mats.make("vcol", Mats.VCOL, {"rough": 0.95, "spec": 0.15, "raw": 1.0}))
+	return m
 
 static func _obs_color(kind: String) -> Color:
 	if kind.contains("Warehouse"):
