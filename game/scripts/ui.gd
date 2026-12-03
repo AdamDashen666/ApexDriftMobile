@@ -407,7 +407,7 @@ func _draw_hud() -> void:
 	# 联机道具格（右上，小地图左边）
 	var it: Items = main.items
 	if it != null and it.on:
-		_draw_item_slot(Rect2(rx - 330, 14, 150, 70), it, car)
+		_draw_item_slot(Rect2(rx - 376, 14, 196, 70), it, car)
 	# 漂移加速 / 撞墙失速（车速表上方）
 	_draw_boost(Vector2(w * 0.5, h - 168 - safe_b), car)
 	# 小地图
@@ -505,12 +505,12 @@ func _icon(k: String, c: Vector2, col: Color) -> void:
 			draw_rect(Rect2(c.x - 11, c.y - 7, 15, 14), col)
 			draw_colored_polygon(PackedVector2Array([c + Vector2(5, 0), c + Vector2(12, -7), c + Vector2(12, 7)]), col)
 
-func _circle_btn(c: Vector2, r: float, label: String, on: bool, col: Color, al: float) -> void:
+func _circle_btn(c: Vector2, r: float, label: String, on: bool, col: Color, al: float, fs := 24) -> void:
 	draw_circle(c, r, Color(INK, (0.42 if not on else 0.15) * al))
 	if on:
 		draw_circle(c, r, Color(col, 0.72 * al))
 	draw_arc(c, r, 0, TAU, 48, Color(PAPER if not on else col, 0.75 * al), 2.2, true)
-	_txt(f_zh, label, c + Vector2(0, 9), 24, Color(INK if on else PAPER, (1.0 if on else 0.92) * al), HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, label, c + Vector2(0, fs * 0.375), fs, Color(INK if on else PAPER, (1.0 if on else 0.92) * al), HORIZONTAL_ALIGNMENT_CENTER)
 
 func _draw_touch(al := 1.0) -> void:
 	var rc := _rects()
@@ -530,7 +530,8 @@ func _draw_touch(al := 1.0) -> void:
 			_b("item", Rect2(ic - Vector2(ir, ir), Vector2(ir, ir) * 2.0))
 		else:
 			var has := it.held != ""
-			_circle_btn(ic, ir, String(Items.NAMES[it.held]) if has else "道具", has, Items.COLORS.get(it.held, accent) if has else accent, al if has else al * 0.55)
+			var lb := String(Items.NAMES.get(it.held, "道具")) if has else "道具"
+			_circle_btn(ic, ir, lb, has, Items.COLORS.get(it.held, accent) if has else accent, al if has else al * 0.55, 24 if lb.length() <= 3 else 17)
 			if has:
 				_b("item", Rect2(ic - Vector2(ir, ir), Vector2(ir, ir) * 2.0))
 	if main.car.auto != null:
@@ -561,7 +562,7 @@ func _draw_touch(al := 1.0) -> void:
 		draw_rect(Rect2(c3.x, c3.y - 4, steer_disp * 90.0, 8) if steer_disp > 0.0 else Rect2(c3.x + steer_disp * 90.0, c3.y - 4, -steer_disp * 90.0, 8), Color(accent, al))
 		_txt(f_zh, "左右倾斜手机转向", c3 + Vector2(0, -16), 17, Color(PAPER, 0.7 * al), HORIZONTAL_ALIGNMENT_CENTER)
 
-# 联机道具格：拿着什么、怎么用、身上的护盾 / 氮气
+# 联机道具格：拿着什么（名字 + 说明，规格13 §1.1）、怎么用；下面一行行列出身上的道具效果（好的蓝绿、坏的红）
 func _draw_item_slot(r: Rect2, it: Items, car: Car) -> void:
 	var has := it.held != ""
 	var col: Color = Items.COLORS.get(it.held, PAPER) if has else Color(PAPER, 0.4)
@@ -570,23 +571,53 @@ func _draw_item_slot(r: Rect2, it: Items, car: Car) -> void:
 	_skew_line(r, Color(col, 0.9 if has else 0.35), 2.0)
 	_txt(f_body, "道具 · E / LB" if Desk.active else "道具", r.position + Vector2(16, 20), 13, Color(PAPER, 0.7))
 	if has:
-		_txt(f_zh, String(Items.NAMES[it.held]), r.position + Vector2(16, 49), int(26 * pop), col)
-		_txt(f_body, String(Items.HINTS[it.held]), r.position + Vector2(16, 64), 11, Color(PAPER, 0.75))
+		_txt(f_zh, String(Items.NAMES.get(it.held, it.held)), r.position + Vector2(16, 49), int(26 * pop), col)
+		_txt(f_body, String(Items.HINTS.get(it.held, "")), r.position + Vector2(16, 64), 11, Color(PAPER, 0.75))
 	else:
 		_txt(f_zh, "—  开过道具箱拿", r.position + Vector2(16, 49), 17, Color(PAPER, 0.45))
+	# 身上的道具效果（好的蓝绿、坏的红），一行一个
+	var x := r.position.x + 16.0
 	var y := r.end.y + 22.0
 	if car.shield_t > 0.0:
-		_txt(f_zh, "护盾 %.1f 秒" % car.shield_t, Vector2(r.position.x + 16, y), 17, Items.COLORS["shield"])
-		y += 21.0
+		y = _fx_line("护盾 %.1f 秒" % car.shield_t, Items.COLORS["shield"], x, y)
 	if car.nitro_t > 0.0:
-		_txt(f_zh, "氮气中", Vector2(r.position.x + 16, y), 17, Items.COLORS["nitro"])
+		y = _fx_line("氮气中", Items.COLORS["nitro"], x, y)
+	if car.mega_t > 0.0:
+		y = _fx_line("超级氮气 %.1f" % car.mega_t, Items.COLORS["mega_nitro"], x, y)
+	if car.tow_t > 0.0:
+		y = _fx_line("牵引中", Items.COLORS["tow"], x, y)
+	if car.star_t > 0.0:
+		y = _fx_line("无敌星 %.1f" % car.star_t, Color.from_hsv(fmod(t * 0.8, 1.0), 0.5, 1.0), x, y)
+	if car.ghost_t > 0.0:
+		y = _fx_line("幽灵 %.1f" % car.ghost_t, Items.COLORS["ghost"], x, y)
+	if car.emp_t > 0.0:
+		y = _fx_line("断电 %.1f" % car.emp_t, Items.COLORS["emp"], x, y)
+	if car.ice_t > 0.0:
+		y = _fx_line("冻住 %.1f" % car.ice_t, Items.COLORS["ice_shot"], x, y)
+	if car.spike_t > 0.0:
+		y = _fx_line("爆胎 %.1f" % car.spike_t, Color(1, 0.42, 0.35), x, y)
+	if car.glue_in or car.glue_t > 0.0:
+		y = _fx_line("被黏住", Items.COLORS["glue"], x, y)
+	if car.thunder_t > 0.0:
+		y = _fx_line("缩小 %.1f" % car.thunder_t, Color(1, 0.42, 0.35), x, y)
+
+func _fx_line(text: String, col: Color, x: float, y: float) -> float:
+	_txt(f_zh, text, Vector2(x, y), 17, col)
+	return y + 21.0
 
 # 车速表上方：漂移攒的加速（三档刻度）、加速中、撞墙失速
 func _draw_boost(c: Vector2, car: Car) -> void:
+	# 道具：断电（电磁脉冲）/ 冻住（冰冻弹）时 HUD 闪
+	if car.emp_t > 0.0:
+		_txt(f_zh, "断电", c + Vector2(0, -4), 24, Color(0.4, 0.7, 1.0, 0.45 + 0.55 * step(0.5, fmod(t * 6.0, 1.0))), HORIZONTAL_ALIGNMENT_CENTER)
+		return
+	if car.ice_t > 0.0:
+		_txt(f_zh, "冻住了", c + Vector2(0, -4), 24, Color(0.6, 0.9, 1.0, 0.7 + 0.3 * sin(t * 10.0)), HORIZONTAL_ALIGNMENT_CENTER)
+		return
 	if car.stun_t > 0.0 and car.stun_mul > 0.05:
 		_txt(f_zh, "撞墙失速", c + Vector2(0, -4), 22, Color(1, 0.35, 0.3, 0.6 + 0.4 * sin(t * 14.0)), HORIZONTAL_ALIGNMENT_CENTER)
 		return
-	if car.boost_t > 0.0 or car.nitro_t > 0.0:
+	if car.boost_t > 0.0 or car.nitro_t > 0.0 or car.mega_t > 0.0 or car.tow_t > 0.0:
 		_txt(f_zh, "加速中", c + Vector2(0, -4), 24, Color(0.45, 0.85, 1.0, 0.7 + 0.3 * sin(t * 20.0)), HORIZONTAL_ALIGNMENT_CENTER)
 		return
 	var ch := car.drift_charge

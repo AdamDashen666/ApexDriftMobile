@@ -18,6 +18,7 @@ var _shake := 0.0
 var _y := 0.0
 var _base_fov := 62.0
 var _ls := 1.0               # 追车镜头距离 / 高度的倍数：随机效果“巨无霸”把车模放大时跟着拉远（max(look_scale, 1)，平滑过渡）
+var item_fov_add := 0.0      # 道具“超级氮气”加的水平视野（度，ItemFx 平滑设）；按画面宽高比换成竖直的加到追车 / 引擎盖镜头上
 
 func snap() -> void:
 	_init_done = false
@@ -85,7 +86,7 @@ func _process(dt: float) -> void:
 		var hd: Array = car.info["hood"]
 		var hood := Vector3(float(hd[0]) - 0.9, float(hd[1]) + 0.12, 0.0) * car.look_scale
 		global_transform = Transform3D(xf.basis * Basis(Vector3.UP, -PI * 0.5), xf * hood)
-		fov = lerpf(66.0, 82.0, spd)
+		fov = _with_add(lerpf(66.0, 82.0, spd))
 		return
 	if director and car.auto != null:
 		_director(dt, base, vel, sp)
@@ -99,7 +100,14 @@ func _process(dt: float) -> void:
 	global_position = want
 	look_at(look, Vector3.UP)
 	_fov = lerpf(_fov, _base_fov + 20.0 * spd, 1.0 - exp(-4.0 * dt))
-	fov = _fov
+	fov = _with_add(_fov)
+
+# 竖直 fov 加上道具的水平视野增量（UE 的视野角是水平的，见 important.md）
+func _with_add(v: float) -> float:
+	if item_fov_add <= 0.0:
+		return v
+	var asp := Chaos.view_aspect(self)
+	return Chaos.v_fov(Chaos.h_fov(v, asp) + item_fov_add, asp)
 
 func _director(dt: float, base: Vector3, vel: Vector3, sp: float) -> void:
 	_dir_t -= dt

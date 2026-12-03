@@ -21,7 +21,7 @@ const REC_MAX_VEL := 1000.0
 const ITEM_RESEND := [0.0, 0.15, 0.35, 0.6, 1.0]   # 道具事件 1 秒内发 5 次（收的人按 id 去重）
 const REGIVE_S := 6.0             # 账本里还拿着道具又来捡同一个箱子：这么多秒内重发原来的 give，之后（或换了箱子）清账重抽
 const MAX_ROOMS := 32            # 局域网房间列表最多记多少个
-const CONTENT := "2.12"
+const CONTENT := "2.13"
 const DISCOVER := 1
 const ROOM := 2
 const JOIN := 3
@@ -76,6 +76,8 @@ var cac := AntiCheat.new()     # 客户端：检查收到的每辆车，只在�
 var track_len := 0.0           # 赛道长（main 设；自由驾驶 / 没加载完 = 0 → 不查进度和成绩）
 var mac_bad := 0               # MAC 不对丢掉的包（测试看）
 var item_bad := 0              # 核对不过丢掉的道具事件（测试看）
+var viol_count := 0            # 房主：记过的违规条数（测试看：违规分每秒减 1，只看分数看不出中间有没有记过）
+var cviol_count := 0           # 客户端：本机检查别人的车记过的违规条数（测试看）
 var last_kick := {}            # 房主最近一次踢人 {slot, name, reason}
 var notices: Array = []        # 要在界面上提示的文字（反作弊踢人等），main 取走
 var notice_rev := 0            # 房主：notice 的版本号
@@ -425,6 +427,7 @@ func _handle(type: int, pl: PackedByteArray, ip: String, p: int, who: int) -> vo
 				if int(j2.get("race", -1)) == race_id and _item_first(j2):
 					if String(j2.get("kind", "")) != "give" or int(j2.get("to", -1)) == slot:
 						item_in.append(j2)
+						_item_relax_rx(j2, t)
 		EFFECT:
 			if from_host and slot >= 0:
 				_effect_rx(_json(pl), t)
@@ -1464,19 +1467,23 @@ func _check_car(s: int, r: Dictionary, t: float) -> void:
 		if s != 0 and not peers.has(s):
 			return
 
-# 房主：车辆记录带氮气 / 护盾效果位，而账本里他正拿着这个道具 → 他的 use 全丢了（突发丢包），补记一次 use，不算违规。
-# 之后才到的那个 use 不再算“手里没有这个道具”（见 _item_check）。
+# 房主：车辆记录带某个道具的效果位（氮气 / 护盾 / 超级氮气·牵引 / 无敌星 / 幽灵），而账本里他正拿着这个道具 → 他的 use 全丢了
+# （突发丢包），补记一次 use（放宽窗口一起开），不算违规。之后才到的那个 use 不再算“手里没有这个道具”（见 _item_check）。
 # 随机效果放宽覆盖的效果位（氮气雨、带火焰的火箭、全员护盾期间）来自效果本身，不能拿来补记：先去掉
 func _fx_backfill(s: int, r: Dictionary, t: float) -> void:
 	var have := String(held_by.get(s, ""))
+	if have == "":
+		return
+	var bit := AntiCheat.item_bit(have)
 	var fx := int(r.get("fx", 0)) & ~int(_relax_for(s, t).get("fx", 0))
-	if not ((have == "nitro" and (fx & 1) != 0) or (have == "shield" and (fx & 2) != 0)):
+	if bit == 0 or (fx & bit) == 0:
 		return
 	held_by[s] = ""
 	if not uses.has(s):
 		uses[s] = {}
 	uses[s][have] = t
 	backfilled[s] = [have, t]
+	_item_relax_user(s, have, t)
 	log_line("补记 use slot=%d %s（效果位先到，use 丢了）" % [s, have])
 
 # 客户端：对收到的每辆车（含房主）跑同样的车辆检查，只记分（名单 / 名牌上标“⚠ 数据异常”），不处理
@@ -1492,10 +1499,13 @@ func _client_check(r: Dictionary, t: float) -> void:
 			others.append(to_ue(last["pos"]))
 	for v in cac.check(s, r, t, _top_ms(s), track_len, _racing(), others, {}, false, true, _relax_for(s, t)):
 		cac.add(s, float(v[1]), String(v[0]), t)
+		cviol_count += 1
+		log_line("client flag slot=%d %s +%d" % [s, String(v[0]), int(v[1])])
 
 func _violation(s: int, pts: float, reason: String) -> void:
 	var t := now()
 	var sc := ac.add(s, pts, reason, t)
+	viol_count += 1
 	log_line("violation slot=%d %s +%d -> %.0f" % [s, reason, int(pts), sc])
 	if s == 0:
 		if sc >= AntiCheat.KICK_AT:
@@ -1560,7 +1570,9 @@ func send_item(kind: String, fields: Dictionary) -> Dictionary:
 	var me := maxi(0, slot)
 	var j := {"race": race_id, "slot": me, "id": me * 16777216 + _item_seq, "kind": kind}
 	j.merge(fields, true)
-	_item_first(j)
+	# 打人的事件房主会填上 to 再回发给使用者一份（规格13 §1.1）：客户端不把自己发的记成“收到过”，回发的才收得下
+	if not (role == Role.CLIENT and kind in Items.TARGET):
+		_item_first(j)
 	var raw := JSON.stringify(j).to_utf8_buffer()
 	if role == Role.HOST:
 		if not _host_item(0, j, raw):
@@ -1604,12 +1616,16 @@ func _item_first(j: Dictionary) -> bool:
 	_item_seen[key] = true
 	return true
 
-# 房主核对一个道具事件：返回 "" = 通过，"skip" = 不处理也不算违规（不在比赛中 / 不认识的类型），其他 = 核对不过的原因
+# 房主核对一个道具事件（v2.12 的规则 + 规格13 §1.3）：返回 "" = 通过，"skip" = 不处理也不算违规（不在比赛中 / 不认识的类型），
+# 其他 = 核对不过的原因。事件的 kind 必须等于他手里的道具（账本）；p 三个数都有限、离他最新车辆记录水平 < 15 米；
+# 要方向的 d 有限、水平长度 ≥ 0.1；沿赛道跑的另要 0 ≤ s < 1e6、|lat| ≤ 30、seed 是整数；use 要手里确实是这个自用道具（warp 另要在比赛中、没冲线）；
+# hit 要这个油渍 / 雷 / 假道具箱 / 路障墙本局确实放过、吃它的人离它水平 < 20 米
 func _item_check(s: int, j: Dictionary) -> String:
 	var kind := String(j.get("kind", ""))
 	if not (items_on() and phase() == "race"):
 		return "skip"
-	if not (kind in ["pick", "use", "oil", "mine", "pulse", "hit", "give"]):
+	var known := kind in ["pick", "use", "hit", "give"] or (ItemTable.find(kind).has("id") and not (kind in Items.SELF))
+	if not known:
 		return "skip"
 	if int(j.get("slot", -1)) != s:
 		return "槽号不对"
@@ -1646,7 +1662,7 @@ func _item_check(s: int, j: Dictionary) -> String:
 			return ""
 		"use":
 			var it := String(j.get("item", ""))
-			if it != "nitro" and it != "shield":
+			if not (it in Items.SELF):
 				return "不能用 use 发这个道具"
 			if have != it:
 				# 效果位先到、已经补记过这次 use（_fx_backfill）：补记后 2 秒内晚到的 use 照收
@@ -1654,22 +1670,11 @@ func _item_check(s: int, j: Dictionary) -> String:
 					backfilled.erase(s)
 					return ""
 				return "手里没有这个道具"
-			return ""
-		"oil", "mine", "pulse":
-			if have != kind:
-				return "手里没有这个道具"
-			var pp := _vec(j.get("p"))
-			if not pp.is_finite():
-				return "位置不对"
-			if rec.is_empty() or pp.distance_to(rec["pos"]) >= 15.0:
-				return "离车太远"
-			if kind == "pulse":
-				var dd := _vec(j.get("d"))
-				if not dd.is_finite() or Vector2(dd.x, dd.y).length() < 0.1:
-					return "方向不对"
+			if it == "warp" and (int(_player(s).get("finish_ms", -1)) >= 0 or (not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0)):
+				return "已经冲线"
 			return ""
 		"hit":
-			# 这个油渍 / 雷本局确实放下过（两个人同时吃掉同一个也照收），吃它的人离它不远
+			# 这个油渍 / 雷 / 假道具箱 / 路障墙本局确实放下过（两个人同时吃掉同一个也照收），吃它的人离它不远
 			var hk := "%d/%d" % [int(j.get("owner", -1)), int(j.get("target", 0))]
 			if not hazards.has(hk):
 				return "没有这个道具"
@@ -1680,9 +1685,36 @@ func _item_check(s: int, j: Dictionary) -> String:
 			if Vector2(rp2.x - hp.x, rp2.y - hp.y).length() >= 20.0:
 				return "离道具太远"
 			return ""
-	return "skip"
+	# 放在地上的 / 打人的 / 范围的 / 沿赛道跑的
+	if have != kind:
+		return "手里没有这个道具"
+	var pp := _vec(j.get("p"))
+	if not pp.is_finite():
+		return "位置不对"
+	if rec.is_empty():
+		return "离车太远"
+	var rp3: Vector3 = rec["pos"]
+	if Vector2(pp.x - rp3.x, pp.y - rp3.y).length() >= 15.0:
+		return "离车太远"
+	if kind in Items.DIR_KINDS:
+		var dd := _vec(j.get("d"))
+		if not dd.is_finite() or Vector2(dd.x, dd.y).length() < 0.1:
+			return "方向不对"
+	if kind in Items.TRACK:
+		var sv: Variant = j.get("s")
+		var lv: Variant = j.get("lat")
+		var dv: Variant = j.get("seed")
+		if not ((sv is float or sv is int) and is_finite(float(sv)) and float(sv) >= 0.0 and float(sv) < 1e6):
+			return "赛道位置不对"
+		if not ((lv is float or lv is int) and is_finite(float(lv)) and absf(float(lv)) <= 30.0):
+			return "横向位置不对"
+		if not (dv is int or (dv is float and is_finite(float(dv)) and float(dv) == floorf(float(dv)))):
+			return "种子不对"
+	return ""
 
-# 房主处理槽 s 的道具事件（已去重、本局；s = 0 是房主自己的）：核对通过就记账 / 发道具 / 本机处理 / 转发，核对不过丢掉并记违规
+# 房主处理槽 s 的道具事件（已去重、本局；s = 0 是房主自己的）：核对通过就记账 / 发道具 / 本机处理 / 转发，核对不过丢掉并记违规。
+# 转发（规格13 §1.1）：use 发给使用者以外的所有人；打人的事件填上 to（按房主的实时名次），发给所有客户端（含使用者）、房主本机也按它处理；
+# 其余（放在地上的 / 范围的 / 沿赛道跑的 / hit）发给发送者以外的所有人。pick 只给房主、give 只给本人
 func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 	var kind := String(j.get("kind", ""))
 	var why := _item_check(s, j)
@@ -1728,20 +1760,111 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 				_queue_item(JSON.stringify(g).to_utf8_buffer(), s, -1)
 			return true
 		"use":
+			var it := String(j.get("item", ""))
 			held_by[s] = ""
 			if not uses.has(s):
 				uses[s] = {}
-			uses[s][String(j.get("item", ""))] = t
+			uses[s][it] = t
+			_item_relax_user(s, it, t)
+			log_line("use ok slot=%d %s" % [s, it])
+			# v2.13：核对通过的 use 也转发给使用者以外的所有人（瞬移的闪光、弹簧、牵引光束要画；客户端按它开放宽窗口）
+			if s != 0:
+				item_in.append(j)
+			_queue_item(raw, -1, s)
 			return true
-	# oil / mine / pulse / hit：本机处理（房主自己的已经在 Items 里处理过），再转发给除发送者以外的所有客户端
+	if kind in Items.TARGET:
+		held_by[s] = ""
+		var to := _item_targets(s, String(ItemTable.find(kind).get("target", "")))
+		var j2 := j.duplicate()
+		j2["to"] = to
+		_item_relax_victims(kind, to, t)
+		log_line("item %s slot=%d to=%s" % [kind, s, str(to)])
+		item_in.append(j2)
+		_queue_item(JSON.stringify(j2).to_utf8_buffer(), -1, -1)
+		return true
+	# 放在地上的 / 范围的 / 沿赛道跑的 / hit：本机处理（房主自己的已经在 Items 里处理过），再转发给除发送者以外的所有客户端
 	if kind != "hit":
 		held_by[s] = ""
-	if kind == "oil" or kind == "mine":
+		_item_relax_user(s, kind, t)
+	if kind in Items.HIT_KINDS:
 		hazards["%d/%d" % [s, int(j.get("id", 0))]] = _vec(j.get("p"))
 	if s != 0:
 		item_in.append(j)
 	_queue_item(raw, -1, s)
 	return true
+
+# 打人的事件的 to（规格13 §1.1）：房主按自己的实时名次（_ranks 每帧更新），只算还在比赛、没冲线的人。
+# ahead1 = 名次刚好比使用者好一位的人；leader = 第一名（使用者自己就是第一名时为空）；ahead_all = 所有名次比使用者好的人；others = 除使用者外所有人
+func _item_targets(s: int, mode: String) -> Array:
+	var racers: Array = []
+	for p in room.get("players", []):
+		var sl := int(p["slot"])
+		if int(p.get("finish_ms", -1)) >= 0:
+			continue
+		var rec := _car_of(sl)
+		if not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0:
+			continue
+		racers.append(sl)
+	racers.sort_custom(func(a, b): return _rank_of(int(a)) < _rank_of(int(b)))
+	var out: Array = []
+	var i := racers.find(s)
+	if i < 0:
+		return out
+	match mode:
+		"ahead1":
+			if i > 0:
+				out.append(int(racers[i - 1]))
+		"leader":
+			if i > 0:
+				out.append(int(racers[0]))
+		"ahead_all":
+			for k in i:
+				out.append(int(racers[k]))
+		"others":
+			for x in racers:
+				if int(x) != s:
+					out.append(int(x))
+	return out
+
+# 反作弊放宽（规格13 §1.4）：核对通过的 use / 事件带 relax 的，给使用者开 [现在 − 0.2 秒, 现在 + window_s]；
+# 带 victim_relax 的（时光弹）给 to 里每个人开 [现在 − 0.2, 现在 + flight + window_s]，“传送”的 2 秒宽限从生效（现在 + flight）起算。
+# 客户端收到房主转发的 use / 事件时也一样开（_item_relax_rx），检查别人的车时用
+func _item_relax(slots: Array, rl: Dictionary, t0: float, t1: float, tp_until: float) -> void:
+	var w := [t0, t1, float(rl.get("speed", 1.0)), bool(rl.get("air", false)), tp_until, 0]
+	var now_t := now()
+	for s in slots:
+		var arr: Array = relax_w.get(int(s), [])
+		arr = arr.filter(func(x): return float(x[1]) >= now_t - 1.0)
+		arr.append(w)
+		relax_w[int(s)] = arr
+
+func _item_relax_user(s: int, it: String, t: float) -> void:
+	var d := ItemTable.find(it)
+	var rl: Dictionary = d.get("relax", {})
+	if rl.is_empty():
+		return
+	var ws := float(rl.get("window_s", 0.0))
+	var tp := t + ChaosTable.TELEPORT_GRACE if bool(rl.get("teleport", false)) else -1.0
+	_item_relax([s], rl, t - 0.2, t + ws, tp)
+
+func _item_relax_victims(kind: String, to: Array, t: float) -> void:
+	var d := ItemTable.find(kind)
+	var rl: Dictionary = d.get("victim_relax", {})
+	if rl.is_empty() or to.is_empty():
+		return
+	var fl := float((d["p"] as Dictionary).get("flight", 0.0))
+	var ws := float(rl.get("window_s", 0.0))
+	var tp := t + fl + ChaosTable.TELEPORT_GRACE if bool(rl.get("teleport", false)) else -1.0
+	_item_relax(to, rl, t - 0.2, t + fl + ws, tp)
+
+# 客户端：收到房主转发的 use / 事件，按同样的规则开放宽窗口（检查别人的车时用）
+func _item_relax_rx(j: Dictionary, t: float) -> void:
+	var kind := String(j.get("kind", ""))
+	if kind == "use":
+		_item_relax_user(int(j.get("slot", -1)), String(j.get("item", "")), t)
+	elif ItemTable.find(kind).has("id"):
+		_item_relax_user(int(j.get("slot", -1)), kind, t)
+		_item_relax_victims(kind, _effect_slots(j), t)
 
 # ------------------------------------------------------------------ 随机效果（联机部分，tools/net/CHAOS_EFFECTS.md）
 # 节奏：竞速从 GO 起、自由驾驶从进入自由驾驶起，每 EVERY 秒生效一次；房主在生效前 ROULETTE 秒抽好、发 EFFECT（连发 3 次、间隔 100ms），

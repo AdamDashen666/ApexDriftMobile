@@ -18,8 +18,8 @@ jobs:
   preview:
     name: Test and preview (Linux)
     runs-on: ubuntu-latest
-    # 联机测试 7 项（局域网 3、联网房间 2、随机效果 2，时钟作弊一轮约 45 秒）加起来十几分钟；另有 --chaostest 和它的截图一遍、
-    # autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
+    # 联机测试 10 项（局域网 3、联网房间 3、随机效果 2、道具 2，时钟作弊一轮约 45 秒）加起来十几分钟；另有 --chaostest 和它的截图一遍、
+    # --itemtest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -61,7 +61,8 @@ jobs:
           if grep -q -E "Parse Error|Compile Error" "$OUT/import.log"; then echo "::error::脚本编译不过"; exit 1; fi
 
       # --autotest：逻辑 / 物理 / 道具 / 联机单元测试；--chaostest：50 个随机效果逐个加到本机车上量（chaos.gd 的 run_test，
-      # 时长和轮盘按真实时间算，所以不加 --fixed-fps；最后一行 CHAOSTEST PASS|FAIL fails=N）。两个都跑完再判
+      # 时长和轮盘按真实时间算，所以不加 --fixed-fps；最后一行 CHAOSTEST PASS|FAIL fails=N）；--itemtest：25 个道具离线逐个量（item_test.gd，
+      # 规格 v2.13 §1.5：道具表和 tools/net/items.json 一致、每个道具的效果数值、护盾 / 无敌挡下、收尾复原；效果按真实时间，同样不加 --fixed-fps）。都跑完再判
       - name: Logic tests
         run: |
           set +e
@@ -79,6 +80,13 @@ jobs:
           [ $code -eq 124 ] && echo "::error::chaostest 超时（600 秒，卡在上面最后一项）"
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/chaos.log"; then echo "::error::随机效果测试脚本报错"; bad=1; fi
           grep -q "CHAOSTEST PASS" "$OUT/chaos.log" || { echo "::error::随机效果测试没通过（退出码 $code）"; bad=1; }
+          timeout 600 ~/godot/godot --headless --path game --max-fps 240 -- --itemtest > "$OUT/items.log" 2>&1
+          code=$?
+          echo "==== 道具（退出码 $code）"
+          grep -E "\[ITEM\]|ITEMTEST|SCRIPT ERROR" "$OUT/items.log" | tail -120
+          [ $code -eq 124 ] && echo "::error::itemtest 超时（600 秒，卡在上面最后一项）"
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/items.log"; then echo "::error::道具测试脚本报错"; bad=1; fi
+          grep -q "ITEMTEST PASS" "$OUT/items.log" || { echo "::error::道具测试没通过（退出码 $code）"; bad=1; }
           exit $bad
 
       # Mac 版的键盘 / 鼠标操作（--desktest 强制打开桌面模式）
@@ -101,6 +109,8 @@ jobs:
       # 回来后掉线离开、续上后补发 LEAVE、马上能建新房间
       # 随机效果（联机部分，间隔缩到 4 秒、轮盘 1 秒、按 freeze,rocket,launch,tp_fwd,swap 出）：chaos_host = Godot 当房主、Python 把效果加到自己车上，房主看到效果、反作弊不误判；
       # chaos_client = Python 当房主，Godot 按 n 去重收到效果、生效时刻对
+      # 道具（v2.13 §1，房主按 --item-seq 依次发 20 个新道具，对方拿到就用掉）：items_host = Godot 当房主、Python 客户端依次用，Godot 停在它前面当受害者；
+      # items_client = Python 当房主、Godot 依次用，Python 的车当受害者。两项都查对方看到效果、被打的人中招、违规分一直是 0
       - name: LAN multiplayer tests
         run: |
           set +e
@@ -112,11 +122,13 @@ jobs:
           echo "==== 中转自测（退出码 $code）"
           tail -30 "$OUT/relay_selftest.log"
           [ $code -eq 0 ] || { echo "::error::中转服务器自测没通过"; bad=1; }
-          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client; do
-            timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" --relay-url=ws://127.0.0.1:4340/ws > "$OUT/lan_$role.log" 2>&1
+          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client items_host items_client; do
+            extra=""
+            [ "$role" = items_host ] && extra="--item-seq=missile,ice_shot,anvil,thunder,ink_bomb,emp,bowling,rewind,twister,spikes,glue,fake_box,barrier,smoke,spring,ghost,star,tow,mega_nitro,warp"
+            timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" --relay-url=ws://127.0.0.1:4340/ws $extra > "$OUT/lan_$role.log" 2>&1
             code=$?
             echo "==== $role（退出码 $code）"
-            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大)|\[CHAOS\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -220
+            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|item [a-z_]+ slot=|use ok|client flag|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大)|\[CHAOS\]|\[道具\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -260
             if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; bad=1; fi
             grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; bad=1; }
           done
@@ -223,7 +235,7 @@ jobs:
           G=~/godot/Godot.app/Contents/MacOS/Godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包；见 UE 工程 Tools/update/README.md）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.12", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.13", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           mkdir -p build/ios "$OUT/update"
@@ -414,7 +426,7 @@ jobs:
           mkdir -p build/android "$OUT/update"
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.12", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.13", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/logs/import.log"; then grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/logs/import.log" | head -40; exit 1; fi
@@ -611,7 +623,7 @@ jobs:
           G=~/godot/godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.12", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.13", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           # CFBundleVersion = 构建序号、显示版本 = 内容版本：导出前写进预设（导出后再改 Info.plist 会让签名失效，Linux 上没法重签）
           python3 scripts/mac_linux.py preset game/export_presets.cfg "$GITHUB_RUN_NUMBER" "$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")"

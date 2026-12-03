@@ -8,7 +8,12 @@ v2 全套：
   - 找房间双向：客户端绑 47830–47837、每 1.5 秒广播 DISCOVER + 每秒约 32 个的单播扫描；房主在 lobby / free 阶段
     每 1.5 秒向 47830–47837 广播 ROOM + 反向扫描；房间 6 秒没再收到就过期。
   - 包尾 MAC（JOIN / JOIN_RESULT 用 K0，其余用会话 key Ks），MAC 不对的包直接丢。
-  - 道具由房主发放：客户端发 pick，房主核对后按名次权重抽道具发 give（只发给他）；use / oil / mine / pulse / hit 都要核对。
+  - 道具由房主发放：客户端发 pick，房主核对后按名次权重抽道具发 give（只发给他）；use / 地上的 / 打人的 / 范围的 / 沿赛道跑的 / hit 都要核对。
+    v2.13（Tools/SPEC_v2.13.md §1）：25 个道具，数值和权重读同目录的 items.json；房主核对通过的 use 也转发给别人，打人的事件房主按名次
+    填 to、连使用者也发一份；第 59 字节 bit3 加速中 / bit4 无敌星 / bit5 幽灵道具；道具的反作弊放宽（relax / victim_relax）。
+    参考端的车是假的：自己用的道具照规则发事件、亮效果位（超级氮气 / 无敌星 / 幽灵 / 牵引），瞬移沿圆圈往前、弹簧往上跳；
+    被打的一侧只做打人的道具（导弹、冰冻弹、时光弹、铁砧、万雷、墨汁弹：到时间记 item_hit、车速 / 竖直速度 / bit2）和电磁脉冲，
+    地上的 / 沿赛道跑的不判（不知道赛道）。测试参数 --item-seq / --item-seed / --drop-at / --track-at / --dist0。
   - 房主判定的反作弊：车速 / 加速 / 瞬移 / 时钟 / 进度 / 道具效果、道具事件、成绩、PLAYER 的 tamper；违规分每秒减 1，
     到 20 踢人（LEAVE kick + reason），ROOM_STATE 里每人带 flag，最近一次踢人写进 notice。客户端对收到的车也跑同样的车辆检查（只记日志）。
   - 联网房间（--relay URL）：经服务器中转（relay/RELAY_PROTOCOL.md），peer 号当地址，房间里照样跑上面这套 v2；
@@ -47,7 +52,7 @@ BASE_PORT = 47820          # 房主：47820–47827
 CLIENT_PORT = 47830        # 客户端：47830–47837（都占用才用随机端口）
 NUM_PORTS = 8
 MAX_PLAYERS = 8
-CONTENT = "2.12"
+CONTENT = "2.13"
 T = dict(DISCOVER=1, ROOM=2, JOIN=3, JOIN_RESULT=4, PLAYER=5, ROOM_STATE=6, LEAVE=7, PING=8, PONG=9, CAR=0x10, CARS=0x11, ITEM=0x12,
          EFFECT=0x13)
 NO_MAC = (T["DISCOVER"], T["ROOM"])
@@ -55,7 +60,44 @@ SWEEP_RATE = 32.0          # 单播扫描 / 反向扫描：每秒最多发多少
 F_GHOST = 1
 F_FINISHED = 64
 KICK_AT = 20.0
-ITEM_KINDS = ("nitro", "oil", "mine", "pulse", "shield")
+# 道具表（v2.13 起 25 个，规格 Tools/SPEC_v2.13.md §1；数值和权重的唯一来源是同目录的 items.json，读不到时退回 v2.12 的 5 个）
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "items.json"), encoding="utf-8") as _f:
+        ITEMS = json.load(_f)
+except (OSError, ValueError):
+    ITEMS = {"items": []}
+ITEM_DEF = {e["id"]: e for e in ITEMS.get("items", [])}
+ITEM_KINDS = tuple(ITEM_DEF) or ("nitro", "oil", "mine", "pulse", "shield")
+ITEM_CLS = {k: e.get("cls", "") for k, e in ITEM_DEF.items()} or dict(nitro="self", shield="self", oil="drop", mine="drop", pulse="area")
+SELF_KINDS = tuple(k for k in ITEM_KINDS if ITEM_CLS.get(k) == "self")
+DROP_KINDS = tuple(k for k in ITEM_KINDS if ITEM_CLS.get(k) == "drop")
+TARGET_KINDS = tuple(k for k in ITEM_KINDS if ITEM_CLS.get(k) == "target")
+TRACK_KINDS = tuple(k for k in ITEM_KINDS if ITEM_CLS.get(k) == "track")
+EVENT_KINDS = tuple(k for k in ITEM_KINDS if k not in SELF_KINDS)        # 用的时候发事件本身的（不是 use）
+DIR_KINDS = ("pulse", "spikes", "barrier", "missile", "ice_shot", "rewind", "anvil", "thunder", "bowling", "twister")   # 要方向 d 的
+HIT_KINDS = ("oil", "mine", "fake_box", "barrier")                       # 被吃掉 / 撞碎发 hit、房主要核对的
+
+
+def ip(k, name, d=0.0):
+    """道具 k 的数值 p[name]"""
+    return float(ITEM_DEF.get(k, {}).get("p", {}).get(name, d))
+
+
+def item_flight(k):
+    """打人的道具从收到到生效的秒数：导弹 / 冰冻弹 / 时光弹 flight、铁砧 fall、万雷 / 墨汁弹 delay"""
+    p = ITEM_DEF.get(k, {}).get("p", {})
+    return float(p.get("flight", p.get("fall", p.get("delay", 0.5))))
+
+
+# 效果位：位掩码 -> (合法 use 之后多久内带着算正常（秒）, [点亮它的道具…])（items.json 的 bit / bit_window_s）
+FX_BITS = {}
+for _k, _e in ITEM_DEF.items():
+    if "bit" in _e:
+        _b = 1 << int(_e["bit"])
+        _w, _ids = FX_BITS.get(_b, (0.0, []))
+        FX_BITS[_b] = (max(_w, float(_e.get("bit_window_s", 0))), _ids + [_k])
+if not FX_BITS:
+    FX_BITS = {1: (4.5, ["nitro"]), 2: (11.5, ["shield"])}
 # 车型极速（km/h），和移动版 cars.json / UE 车表一致；查不到按 400
 CAR_TOP_KMH = {"HeroCar": 368.0, "Goblin": 370.0, "Agunta": 375.0, "Saetta": 300.0, "Falco": 290.0, "Boreas": 305.0, "Kestrel": 320.0}
 VIRTUAL_NIC = ("vethernet", "vmware", "virtualbox", "vboxnet", "hyper-v", "docker", "wsl", "npcap", "loopback", "tap", "tun", "utun",
@@ -446,7 +488,7 @@ class CarCheck:
         s = self.st.get(slot)
         if s is None:
             s = self.st[slot] = dict(prev=None, ut=0.0, win=[], near=-1e9, ck=[], ck_t0=recv_t, ck_next=0.0, ck_bad=0, ck_ratio=1.0,
-                                     ck_rt=-1e9, last_recv=recv_t, fx={1: None, 2: None}, fxc={1: False, 2: False}, dists=[], hit_ut=-1e9)
+                                     ck_rt=-1e9, last_recv=recv_t, fx={}, fxc={}, dists=[], hit_ut=-1e9)
         relax = relax or {}
         rk = relax.get("speed", 1.0)
         r_air, r_tp, r_fx = relax.get("air", False), relax.get("teleport", False), relax.get("fx", 0)
@@ -525,18 +567,20 @@ class CarCheck:
                         s["ck_bad"] += 1
                         if s["ck_bad"] >= CLOCK_RUN:
                             out.append(("游戏速度被修改", 12))
-        # 道具效果（房主）：氮气位在最近一次合法 use nitro 后 4.5 秒以外、护盾位在 use shield 后 11.5 秒以外出现 = 异常。
+        # 道具效果（房主）：效果位在最近一次合法 use（点亮这一位的任一道具）之后 bit_window_s 秒以外出现 = 异常
+        # （氮气 4.5、护盾 11.5、超级氮气 / 牵引 7、无敌星 9.5、幽灵 8，见 FX_BITS）。
         # 异常持续 1 秒才算（use 可能比车辆记录晚到），每一段异常只记一次（+6）。
         # 账本里他正拿着这个道具（use 全丢了）时房主先补记一次 use（Host.fx_backfill），不会走到这里；随机效果放宽的位不查
         if uses is not None:
             fxb = rec["fx"] & ~r_fx
-            for bit, name in ((1, "nitro"), (2, "shield")):
-                if not (fxb & bit) or recv_t - uses.get(name, -1e9) <= FX_OK[bit]:
+            for bit, (win, ids) in FX_BITS.items():
+                used = max((uses.get(i, -1e9) for i in ids), default=-1e9)
+                if not (fxb & bit) or recv_t - used <= win:
                     s["fx"][bit], s["fxc"][bit] = None, False      # 这一段结束
                     continue
-                if s["fx"][bit] is None:
+                if s["fx"].get(bit) is None:
                     s["fx"][bit] = recv_t                          # 一段异常开始
-                elif recv_t - s["fx"][bit] >= FX_GRACE and not s["fxc"][bit]:
+                elif recv_t - s["fx"][bit] >= FX_GRACE and not s["fxc"].get(bit):
                     s["fxc"][bit] = True
                     out.append(("道具异常", FX_PTS))
         s["prev"] = rec
@@ -548,14 +592,20 @@ class CarCheck:
         return out
 
 
-def roll_item(rank, n):
-    """按名次抽道具（协议“道具 / 房主抽道具”）：f = (r − 1) / max(1, n − 1)，0 = 第一、1 = 最后"""
+def roll_item(rank, n, u=None):
+    """按名次抽道具（规格13 §1.1）：f = (r − 1) / max(1, n − 1)，0 = 第一、1 = 最后；权重 = a + b·f（items.json 的 w，负数按 0）。
+    u = [0, 1) 的随机数（不给就现抽）；和移动版 Items.roll_item 同一个算法"""
     f = (rank - 1) / max(1, n - 1)
-    w = [8 + 36 * f, 30 - 18 * f, 26 - 16 * f, 14 + 8 * f, 22 - 10 * f]
-    u = random.random() * sum(w)
-    for k, x in zip(ITEM_KINDS, w):
-        u -= x
-        if u <= 0:
+    if ITEM_DEF:
+        ws = [(k, max(0.0, ITEM_DEF[k]["w"][0] + ITEM_DEF[k]["w"][1] * f)) for k in ITEM_KINDS]
+    else:
+        ws = list(zip(ITEM_KINDS, [8 + 36 * f, 30 - 18 * f, 26 - 16 * f, 14 + 8 * f, 22 - 10 * f]))
+    r = (random.random() if u is None else u) * sum(x for _, x in ws)
+    for k, x in ws:
+        if x <= 0:
+            continue
+        r -= x
+        if r <= 0:
             return k
     return ITEM_KINDS[0]
 
@@ -1082,6 +1132,14 @@ class Peer:
         self.nitro_until = 0.0
         self.shield_until = 0.0
         self.hit_until = 0.0   # 被道具打中（第 59 字节 bit2）到这个时刻（测试 --hit-test 用）
+        self.mega_until = 0.0  # v2.13 自己用的道具：超级氮气 / 牵引光束（bit3）、无敌星（bit4）、幽灵（bit5）到这个时刻
+        self.tow_until = 0.0
+        self.tow_to = -1
+        self.star_until = 0.0
+        self.ghost_until = 0.0
+        self.frozen_until = 0.0  # 被冰冻弹冻住（假车车速 0）到这个时刻
+        self.victim_q = []     # 打到自己的道具：[(生效时刻, kind, 使用者槽)]
+        self.seq_i = 0         # 房主 --item-seq 发到第几个
         self.own_hz = []       # 自己放下、还在地上的油渍 / 雷 [(id, kind, p)]
         self.oil_at_used = False
         self.pick_times = sorted(float(x) for x in args.pick_at.split(",") if x.strip()) if args.pick_at else []
@@ -1123,6 +1181,98 @@ class Peer:
                 out["fx"] = out.get("fx", 0) | fx
         return out
 
+    # ---- 道具的反作弊放宽（规格13 §1.4）：核对通过的 use / 事件带 relax 的给使用者开 [现在 − 0.2, 现在 + window_s]；
+    # 带 victim_relax 的（时光弹）给 to 里每个人开 [现在 − 0.2, 现在 + flight + window_s]，“传送”的 2 秒宽限从生效（现在 + flight）起算。
+    # 房主核对通过时开；客户端收到房主转发的 use / 事件时也开（检查别人的车时用）
+    def relax_item(self, slots, rl, t0, t1, tp):
+        w = (t0, t1, float(rl.get("speed", 1.0)), bool(rl.get("air")), tp, 0)
+        t = now()
+        for sl in slots:
+            self.relax_w[sl] = [x for x in self.relax_w.get(sl, []) if x[1] >= t - 1.0] + [w]
+
+    def relax_user(self, s, it, t):
+        rl = ITEM_DEF.get(it, {}).get("relax", {})
+        if rl:
+            g = CHAOS.get("teleport_grace_s", 2)
+            self.relax_item([s], rl, t - 0.2, t + float(rl.get("window_s", 0)), t + g if rl.get("teleport") else -1.0)
+
+    def relax_victims(self, k, to, t):
+        rl = ITEM_DEF.get(k, {}).get("victim_relax", {})
+        if rl and to:
+            fl = ip(k, "flight")
+            g = CHAOS.get("teleport_grace_s", 2)
+            self.relax_item(to, rl, t - 0.2, t + fl + float(rl.get("window_s", 0)), t + fl + g if rl.get("teleport") else -1.0)
+
+    def relax_rx(self, j, t):
+        """客户端：收到房主转发的 use / 事件，按同样的规则开放宽窗口"""
+        k = str(j.get("kind", ""))
+        if k == "use":
+            self.relax_user(int(j.get("slot", -1)), str(j.get("item", "")), t)
+        elif k in ITEM_DEF:
+            self.relax_user(int(j.get("slot", -1)), k, t)
+            self.relax_victims(k, self.effect_slots(j), t)
+
+    def victim_tick(self, t):
+        """打到自己的道具到时间了：中招（护盾挡一次、无敌星 / 幽灵免疫）"""
+        due = [x for x in self.victim_q if x[0] <= t]
+        if due:
+            self.victim_q = [x for x in self.victim_q if x[0] > t]
+        for _, k, owner in due:
+            self.victim_hit(k, owner)
+
+    def victim_hit(self, k, owner):
+        """参考端的假车中招：水平车速 × speed_mul、竖直速度至少 vy、bit2 亮 max(no_throttle, 0.8) 秒（被抛起来的多 1 秒）；
+        冰冻弹车速 0 冻住、时光弹沿圆圈往回 back 米、电磁脉冲断电（氮气 / 超级氮气 / 牵引立刻结束）"""
+        t = now()
+        car = self.car
+        if t < self.star_until or t < self.ghost_until:
+            self.log("item_immune", item=k, by=owner)
+            return
+        if t < self.shield_until:
+            self.shield_until = 0.0
+            self.log("item_blocked", item=k, by=owner)
+            return
+        p = ITEM_DEF.get(k, {}).get("p", {})
+        car.spd *= float(p.get("speed_mul", p.get("keep_speed", 1.0)))
+        vy = float(p.get("vy", 0.0))
+        if vy > 0:
+            car.vz, car.z = max(car.vz, vy), max(car.z, 0.01)
+        nt = max(float(p.get("no_throttle", 0.0)), float(p.get("power_off", 0.0)))
+        if k == "ice_shot":
+            car.spd = 0.0
+            nt = 0.2 + float(p.get("freeze", 2.0))
+            self.frozen_until = t + nt
+        elif k == "rewind":
+            car.a -= float(p.get("back", 80.0)) / car.r
+        elif k == "emp":
+            self.nitro_until = self.mega_until = self.tow_until = 0.0
+        self.hit_until = max(self.hit_until, t + max(nt, 0.8) + (1.0 if vy > 0 else 0.0))
+        self.log("item_hit", item=k, by=owner, spd=round(car.spd, 1))
+
+    def others_recs(self):
+        """别人最近一条车辆记录：槽 -> rec（客户端：收到的 CARS；房主覆盖成账上的）"""
+        return {sl: r[1] for sl, r in self.remote.items()}
+
+    def tow_find(self, my_slot, my_dist):
+        """牵引光束的前车：在自己前面、比赛进度差 ≤ max_gap 米里最近的一辆（没冲线的）；没有返回 None"""
+        best, gap_best = None, ip("tow", "max_gap", 300.0) + 0.001
+        for sl, rec in self.others_recs().items():
+            if sl == my_slot or rec is None or rec["flags"] & F_FINISHED:
+                continue
+            gap = rec["dist"] - my_dist
+            if 0 < gap < gap_best:
+                best, gap_best = sl, gap
+        return best
+
+    def tow_tick(self, t, my_dist):
+        """牵引中：离前车 < stop_gap 米（或前车不见了）就结束"""
+        if t >= self.tow_until:
+            return
+        rec = self.others_recs().get(self.tow_to)
+        if rec is None or rec["dist"] - my_dist < ip("tow", "stop_gap", 10.0):
+            self.tow_until = 0.0
+            self.log("tow_end", to=self.tow_to)
+
     @staticmethod
     def effect_slots(j):
         return [int(x) for x in j.get("to", []) if isinstance(x, (int, float))]
@@ -1163,12 +1313,15 @@ class Peer:
         self.fx_cur = None
 
     def fx_target(self, target):
-        """效果改目标车速：rocket = 极速 × 表里的倍数（6）；freeze = 0"""
+        """效果改目标车速：rocket = 极速 × 表里的倍数（6）；freeze / 冰冻弹 = 0；超级氮气 / 牵引光束 = 极速 × cap_top"""
         k = self.fx_cur["id"] if self.fx_cur else ""
         if k == "rocket":
             return top_ms(self.car_id) * float((CHAOS_FX.get("rocket") or {}).get("p", {}).get("top", 6.0))
-        if k == "freeze":
+        if k == "freeze" or now() < self.frozen_until:
             return 0.0
+        t = now()
+        if self.car.moving and (t < self.mega_until or t < self.tow_until):
+            return top_ms(self.car_id) * (ip("mega_nitro", "cap_top", 1.25) if t < self.mega_until else ip("tow", "cap_top", 1.2))
         return target
 
     def partner_rec(self, sl):
@@ -1312,16 +1465,29 @@ class Peer:
                      lap=rec["lap"], flags=rec["flags"], fx=rec["fx"])
 
     def on_item_rx(self, j, my_slot):
-        """收到一个转发来的道具事件（已去重、本局）"""
+        """收到一个转发来的道具事件（已去重、本局）。打人的：自己发的（房主回发、带 to）记 item_echo，to 里有自己就排进 victim_q；
+        电磁脉冲：自己的假车在范围里就断电"""
         self.items_rx.append(j)
         k = str(j.get("kind"))
         self.log("item_rx", item=k, slot=j.get("slot"), id=j.get("id"), target=j.get("target"), owner=j.get("owner"),
                  to=j.get("to"), got=j.get("item"), p=[round(v, 2) for v in (vec3(j.get("p")) or [])])
-        self.log("item_rx_" + k, slot=j.get("slot"), id=j.get("id"), target=j.get("target"))
+        self.log("item_rx_" + k, slot=j.get("slot"), id=j.get("id"), target=j.get("target"), got=j.get("item"))
         if k == "hit" and int(j.get("owner", -1)) == my_slot:
             self.own_hz = [h for h in self.own_hz if h[0] != int(j.get("target", 0))]
         if k == "give" and int(j.get("to", -1)) == my_slot:
             self.on_give(j)
+        owner = int(j.get("slot", -1))
+        if k in TARGET_KINDS:
+            to = self.effect_slots(j)
+            if owner == my_slot:
+                self.log("item_echo", item=k, to=to)
+            elif my_slot in to:
+                self.victim_q.append((now() + item_flight(k), k, owner))
+        elif k == "emp" and owner != my_slot:
+            p = vec3(j.get("p"))
+            me, _ = self.car.pos_fwd()
+            if p and hdist(p, me) < ip(k, "radius", 45.0) and abs(p[2] - me[2]) < ip(k, "dy", 8.0):
+                self.victim_hit(k, owner)
 
     def on_give(self, j):
         # 1.5 秒超时后才到的 give 也收（手里空着就算拿到），不然房主记着他有道具、他自己却没有
@@ -1329,7 +1495,7 @@ class Peer:
             self.log("give_ignored", item=j.get("item"))
             return
         it = str(j.get("item", ""))
-        if it not in ITEM_KINDS:
+        if it not in ITEM_DEF and it not in ITEM_KINDS:
             return
         late = now() > self.wait_until
         self.held = it
@@ -1363,6 +1529,8 @@ class Peer:
             return 3
         t = now()
         bits = (1 if t < self.nitro_until else 0) | (2 if t < self.shield_until else 0) | (4 if t < self.hit_until else 0)
+        # v2.13：bit3 加速中（超级氮气 / 牵引光束）、bit4 无敌星、bit5 幽灵道具
+        bits |= (8 if (t < self.mega_until or t < self.tow_until) else 0) | (16 if t < self.star_until else 0) | (32 if t < self.ghost_until else 0)
         # 作用到自己的随机效果也会亮效果位（同游戏）：氮气雨、火箭的火焰 → 氮气位；全员护盾 → 护盾位
         if self.fx_cur and t < self.fx_cur["until"]:
             e = CHAOS_FX.get(self.fx_cur["id"]) or {}
@@ -1389,30 +1557,18 @@ class Peer:
                     self.lose_give_until = t + a.lose_give      # 测试：这次 pick 之后这么多秒里收到的 give 全当丢了
         if self.held and t >= self.use_at:
             k = self.held
+            j = self.item_event(k, slot, race, st)
+            if j is None:
+                self.use_at = t + 1.0              # 牵引光束前面没车：道具留在手里，1 秒后再试
+                return
             self.held = ""
-            if k in ("nitro", "shield"):
-                j = self.items.make(slot, race, "use", item=k)
-                if k == "nitro":
-                    self.nitro_until = t + 1.8
-                else:
-                    self.shield_until = t + 8.0
-                if a.lose_use:
-                    # 测试：use 全丢了（不发），效果位照样带上，房主应该补记 use、不算违规
-                    self.log("use_lost", item=k, id=j["id"])
-                    return
-            elif k in ("oil", "mine"):
-                if k == "oil" and a.oil_at and not self.oil_at_used:
-                    self.oil_at_used = True
-                    p = list(a.oil_at)
-                else:
-                    back = 6.0 if k == "oil" else 5.5
-                    p = [pos[0] - fwd[0] * back, pos[1] - fwd[1] * back, pos[2]]
-                j = self.items.make(slot, race, k, p=[round(v, 3) for v in p])
-                self.own_hz.append((j["id"], k, p))
-            else:
-                j = self.items.make(slot, race, "pulse", p=[round(v, 3) for v in pos], d=[round(v, 4) for v in fwd])
+            if j["kind"] == "use" and k in ("nitro", "shield") and a.lose_use:
+                # 测试：use 全丢了（不发），效果位照样带上，房主应该补记 use、不算违规
+                self.log("use_lost", item=k, id=j["id"])
+                return
             send_event(j)
-            self.log("use", item=k, id=j["id"], p=[round(v, 2) for v in (vec3(j.get("p")) or [])])
+            self.log("use", item=k, id=j["id"], p=[round(v, 2) for v in (vec3(j.get("p")) or [])], to=j.get("to"), s=j.get("s"),
+                     lat=j.get("lat"), q=j.get("q"))
         if a.fake_pulse_at > 0 and not self.fake_pulse_done and race_t >= a.fake_pulse_at:
             self.fake_pulse_done = True
             j = self.items.make(slot, race, "pulse", p=[round(v, 3) for v in pos], d=[round(v, 4) for v in fwd])
@@ -1425,11 +1581,71 @@ class Peer:
             send_event(j)
             self.log("hit_own", target=h[0], kind=h[1])
 
+    def item_event(self, k, slot, race, st):
+        """用掉道具 k：照规则发的事件（规格13 §1.1 的字段），并把自己用的效果加到假车上。牵引光束前面没车返回 None（不能用）"""
+        t = now()
+        a = self.a
+        pos, fwd = st["pos"], st["fwd"]
+        cls = ITEM_CLS.get(k, "")
+        rp = [round(v, 3) for v in pos]
+        rd = [round(v, 4) for v in fwd]
+        if cls == "self":
+            extra = {}
+            if k == "nitro":
+                self.nitro_until = t + ip(k, "dur", 1.8)
+            elif k == "shield":
+                self.shield_until = t + ip(k, "dur", 8.0)
+            elif k == "mega_nitro":
+                self.mega_until = t + ip(k, "dur", 3.5)
+            elif k == "spring":
+                self.car.vz, self.car.z = max(self.car.vz, ip(k, "vy", 10.0)), max(self.car.z, 0.01)
+            elif k == "ghost":
+                self.ghost_until = t + ip(k, "dur", 5.0)
+            elif k == "star":
+                self.star_until = t + ip(k, "dur", 6.0)
+            elif k == "warp":
+                # 沿自己的圆圈往前 dist 米（比赛进度也 +dist）；p = 瞬移前、q = 瞬移后（画特效用）
+                self.car.a += ip(k, "dist", 70.0) / self.car.r
+                q, _ = self.car.pos_fwd()
+                extra = dict(p=rp, q=[round(v, 3) for v in q])
+            elif k == "tow":
+                tg = self.tow_find(slot, st["dist"])
+                if tg is None:
+                    self.log("tow_no_target")
+                    return None
+                self.tow_until, self.tow_to = t + ip(k, "max_s", 4.0), tg
+                extra = {"to": [tg]}
+            return self.items.make(slot, race, "use", item=k, **extra)
+        if cls == "drop":
+            if k == "oil" and a.oil_at and not self.oil_at_used:
+                self.oil_at_used = True
+                p = list(a.oil_at)
+            elif a.drop_at:
+                p = list(a.drop_at)
+            else:
+                back = ip(k, "back", 6.0)
+                p = [pos[0] - fwd[0] * back, pos[1] - fwd[1] * back, pos[2]]
+            j = self.items.make(slot, race, k, p=[round(v, 3) for v in p], d=rd)
+            self.own_hz.append((j["id"], k, p))
+            return j
+        if cls == "track":
+            # 赛道上的位置：参考端不知道赛道，按 --track-at（停着时自己在赛道样条上的 s、横向）加上开过的路程算
+            ts, tl = (a.track_at[0], a.track_at[1]) if a.track_at else (0.0, 0.0)
+            trav = st["dist"] - a.dist0
+            L = a.track_len if a.track_len > 0 else 1e6
+            sd = a.item_seed if a.item_seed >= 0 else random.randint(0, 2 ** 31 - 1)
+            return self.items.make(slot, race, k, p=rp, d=rd, s=round((ts + trav) % L, 2), lat=round(tl, 2), seed=int(sd))
+        return self.items.make(slot, race, k, p=rp, d=rd)          # 打人的 / 范围的：p = 自己的车，d = 车头
+
     def reset_items(self):
         self.held = ""
         self.wait_until = 0.0
         self.nitro_until = 0.0
         self.shield_until = 0.0
+        self.mega_until = self.tow_until = self.star_until = self.ghost_until = self.frozen_until = 0.0
+        self.tow_to = -1
+        self.victim_q = []
+        self.seq_i = 0
         self.hit_until = 0.0   # 被道具打中（第 59 字节 bit2）到这个时刻（测试 --hit-test 用）
         self.own_hz = []
         self.oil_at_used = False
@@ -1619,6 +1835,26 @@ class Host(Peer):
     def partner_rec(self, sl):
         p = self.players.get(sl)
         return p["car_rec"] if p else None
+
+    def others_recs(self):
+        return {s: p["car_rec"] for s, p in self.players.items() if s != 0 and p["car_rec"]}
+
+    def item_targets(self, s, mode):
+        """打人的事件的 to（规格13 §1.1）：按房主的实时名次（ranks），只算还在比赛、没冲线的人"""
+        racers = [x for x, p in self.players.items() if p["finish_ms"] < 0 and not (p["car_rec"] and p["car_rec"]["flags"] & F_FINISHED)]
+        racers.sort(key=lambda x: (self.players[x].get("rank") or 99 + x))
+        if s not in racers:
+            return []
+        i = racers.index(s)
+        if mode == "ahead1":
+            return [racers[i - 1]] if i > 0 else []
+        if mode == "leader":
+            return [racers[0]] if i > 0 else []
+        if mode == "ahead_all":
+            return racers[:i]
+        if mode == "others":
+            return [x for x in racers if x != s]
+        return []
 
     # ---- 随机效果（CHAOS_EFFECTS.md）：竞速从 GO 起、自由驾驶从进入自由驾驶起，每 EVERY 秒生效一次，生效前 ROULETTE 秒抽好、发 EFFECT
     def chaos_tick(self, t):
@@ -1879,7 +2115,11 @@ class Host(Peer):
                 flags = 1 if ph == "countdown" else 0
                 if me["finish_ms"] >= 0:
                     flags |= F_FINISHED
-                dist = (self.car.a - (self.a.phase or 0.0)) * self.car.r + self.cheat_dist(race_t) if ph == "race" else 0.0
+                # --dist0（测试）：倒计时里也报这个数，开跑时比赛进度不会一下跳上去（房主会判“进度异常”）
+                dist = self.a.dist0 + (self.car.a - (self.a.phase or 0.0)) * self.car.r + self.cheat_dist(race_t) if ph == "race" else (self.a.dist0 if ph == "countdown" else 0.0)
+                if ph == "race":
+                    self.victim_tick(t)
+                    self.tow_tick(t, dist)
                 me["car_rec"] = self.car.state(0, lap=min(lap, 3), dist=dist, flags=flags, fx=self.fx_bits() if ph == "race" else 0,
                                                clock=self.rec_clock(), vel_override=vrep)
                 me["car_t"] = t
@@ -1982,13 +2222,13 @@ class Host(Peer):
                 return p
         return None
 
-    # ---- 道具：房主核对 + 发放
+    # ---- 道具：房主核对 + 发放（v2.12 的规则 + 规格13 §1.3）
     def item_check(self, s, j):
         """返回 "" = 通过，"skip" = 不处理也不算违规（不在比赛中 / 不认识的类型），其他 = 核对不过的原因"""
         kind = str(j.get("kind", ""))
         if not (self.room["mode"] == "race" and self.room.get("items") and self.room["phase"] == "race"):
             return "skip"
-        if kind not in ("pick", "use", "oil", "mine", "pulse", "hit", "give"):
+        if kind not in ("pick", "use", "hit", "give") + EVENT_KINDS:
             return "skip"
         if int(j.get("slot", -1)) != s:
             return "槽号不对"
@@ -2016,7 +2256,7 @@ class Host(Peer):
             return ""
         if kind == "use":
             it = j.get("item")
-            if it not in ("nitro", "shield"):
+            if it not in SELF_KINDS:
                 return "不能用 use 发这个道具"
             if self.held_by.get(s) != it:
                 bf = self.backfilled.get(s)
@@ -2024,21 +2264,33 @@ class Host(Peer):
                     del self.backfilled[s]          # 效果位先到、已经补记过这次 use：补记后 2 秒内晚到的 use 照收
                     return ""
                 return "手里没有这个道具"
+            if it == "warp" and (self.players[s]["finish_ms"] >= 0 or (rec is not None and rec["flags"] & F_FINISHED)):
+                return "已经冲线"
             return ""
-        if kind in ("oil", "mine", "pulse"):
+        if kind in EVENT_KINDS:
+            # 放在地上的 / 打人的 / 范围的 / 沿赛道跑的：手里确实是它；p 有限、离他最新车辆记录水平 < 15 米；要方向的 d 有限、水平 ≥ 0.1；
+            # 沿赛道跑的另要 0 ≤ s < 1e6、|lat| ≤ 30、seed 是整数
             if self.held_by.get(s) != kind:
                 return "手里没有这个道具"
             p = vec3(j.get("p"))
             if p is None:
                 return "位置不对"
-            if rec is None or dist3(p, rec["pos"]) >= 15.0:
+            if rec is None or hdist(p, rec["pos"]) >= 15.0:
                 return "离车太远"
-            if kind == "pulse":
+            if kind in DIR_KINDS:
                 d = vec3(j.get("d"))
                 if d is None or math.hypot(d[0], d[1]) < 0.1:
                     return "方向不对"
+            if kind in TRACK_KINDS:
+                sv, lv, sd = j.get("s"), j.get("lat"), j.get("seed")
+                if not (isinstance(sv, (int, float)) and not isinstance(sv, bool) and math.isfinite(sv) and 0 <= sv < 1e6):
+                    return "赛道位置不对"
+                if not (isinstance(lv, (int, float)) and not isinstance(lv, bool) and math.isfinite(lv) and abs(lv) <= 30):
+                    return "横向位置不对"
+                if not (isinstance(sd, int) and not isinstance(sd, bool) or (isinstance(sd, float) and math.isfinite(sd) and sd == int(sd))):
+                    return "种子不对"
             return ""
-        # hit：这个道具本局确实放下过，吃它的人离它不远
+        # hit：这个油渍 / 雷 / 假道具箱 / 路障墙本局确实放下过，吃它的人离它不远
         h = self.hazards.get((int(j.get("owner", -1)), int(j.get("target", 0))))
         if h is None:
             return "没有这个道具"
@@ -2072,7 +2324,14 @@ class Host(Peer):
             box = int(j["box"])
             n = len(self.players)
             r = max(1, min(n, int(self.players[s].get("rank", 1) or 1)))
-            item = self.a.force_item or roll_item(r, n)
+            seq = self.a.item_seq_list
+            if self.a.force_item:
+                item = self.a.force_item
+            elif seq:
+                item = seq[self.seq_i % len(seq)]           # 测试 --item-seq：按顺序发（循环）
+                self.seq_i += 1
+            else:
+                item = roll_item(r, n)
             if self.held_by.get(s):
                 self.log("reroll", slot=s, old=self.held_by[s], box=box)     # 账本里的作废（give 丢了），换箱子 / 超过 6 秒重抽
             self.held_by[s] = item
@@ -2091,27 +2350,46 @@ class Host(Peer):
         if kind == "use":
             self.held_by[s] = ""
             self.uses.setdefault(s, {})[j["item"]] = t
+            self.relax_user(s, str(j["item"]), t)
+            # v2.13：核对通过的 use 也转发给使用者以外的所有人（瞬移 / 弹簧 / 牵引光束要画；客户端按它开放宽窗口）
+            self.items.schedule(lambda: self.send_clients(T["ITEM"], payload, skip_slot=s))
+            if s != 0:
+                self.on_item_rx(j, 0)
             return True
-        if kind in ("oil", "mine", "pulse"):
+        if kind in TARGET_KINDS:
+            # 打人的：按房主的实时名次填 to，发给所有客户端（含使用者：他用它画飞向谁），房主本机也按它处理
             self.held_by[s] = ""
-            if kind != "pulse":
+            to = self.item_targets(s, ITEM_DEF.get(kind, {}).get("target", ""))
+            j2 = dict(j, to=to)
+            b2 = jbytes(j2)
+            self.relax_victims(kind, to, t)
+            self.log("item_to", slot=s, kind=kind, to=to)
+            self.items.schedule(lambda: self.send_clients(T["ITEM"], b2))
+            self.on_item_rx(j2, 0)
+            return True
+        if kind != "hit":
+            self.held_by[s] = ""
+            self.relax_user(s, kind, t)
+            if kind in HIT_KINDS:
                 self.hazards[(s, int(j.get("id", 0)))] = (kind, vec3(j["p"]))
-        # oil / mine / pulse / hit：转发给除发送者以外的所有客户端（每个人按自己的 Ks 签，重发 3 次）
+        # 放在地上的 / 范围的 / 沿赛道跑的 / hit：转发给除发送者以外的所有客户端（每个人按自己的 Ks 签，重发 5 次）
         self.items.schedule(lambda: self.send_clients(T["ITEM"], payload, skip_slot=s))
         if s != 0:
             self.on_item_rx(j, 0)
         return True
 
     def fx_backfill(self, s, rec, t):
-        """车辆记录带氮气 / 护盾效果位，而账本里他正拿着这个道具 → 他的 use 全丢了，补记一次 use（不算违规）。
-        随机效果放宽覆盖的效果位来自效果本身，先去掉"""
+        """车辆记录带某个道具的效果位（氮气 / 护盾 / 超级氮气·牵引 / 无敌星 / 幽灵），而账本里他正拿着这个道具 → 他的 use 全丢了，
+        补记一次 use（放宽窗口一起开），不算违规。随机效果放宽覆盖的效果位来自效果本身，先去掉"""
         have = self.held_by.get(s, "")
+        bit = (1 << int(ITEM_DEF[have]["bit"])) if have in ITEM_DEF and "bit" in ITEM_DEF[have] else 0
         fx = rec["fx"] & ~self.relax_for(s, t).get("fx", 0)     # 随机效果放宽覆盖的效果位（氮气雨、火箭的火焰、全员护盾）不能拿来补记
-        if not ((have == "nitro" and fx & 1) or (have == "shield" and fx & 2)):
+        if not bit or not (fx & bit):
             return
         self.held_by[s] = ""
         self.uses.setdefault(s, {})[have] = t
         self.backfilled[s] = (have, t)
+        self.relax_user(s, have, t)
         self.log("use_backfill", slot=s, item=have)
 
     def discover_ok(self, addr, t):
@@ -2579,6 +2857,7 @@ class Client(Peer):
                         if j.get("kind") == "give" and int(j.get("to", -1)) != self.slot:
                             continue
                         self.on_item_rx(j, self.slot)
+                        self.relax_rx(j, t)
                 elif ptype == T["EFFECT"] and self.slot >= 0:
                     try:
                         j = json.loads(pl.decode("utf-8"))
@@ -2674,7 +2953,10 @@ class Client(Peer):
                     flags = 1 if ph == "countdown" else 0
                     if self.finish >= 0:
                         flags |= F_FINISHED
-                    dist = (self.car.a - self.a_phase()) * self.car.r + self.cheat_dist(race_t) if ph == "race" else 0.0
+                    dist = self.a.dist0 + (self.car.a - self.a_phase()) * self.car.r + self.cheat_dist(race_t) if ph == "race" else (self.a.dist0 if ph == "countdown" else 0.0)
+                    if ph == "race":
+                        self.victim_tick(t)
+                        self.tow_tick(t, dist)
                     st = self.car.state(self.slot, lap=1 + int(race_t // 20) if ph == "race" else 0, dist=dist, flags=flags,
                                         fx=self.fx_bits() if ph == "race" else 0, clock=self.rec_clock(), vel_override=vrep)
                     if self.a.cheat == "badrec" and ph == "race" and self.car.seq % 10 == 0:
@@ -2718,8 +3000,9 @@ class Client(Peer):
         return r[1] if r else None
 
     def send_item(self, j):
-        """客户端的道具事件只发给房主（每个发 3 次）"""
-        self.items.first_time(j)
+        """客户端的道具事件只发给房主（每个发 5 次）。打人的事件房主会填上 to 再回发一份：不记成“收到过”，回发的才收得下"""
+        if j.get("kind") not in TARGET_KINDS:
+            self.items.first_time(j)
         b = jbytes(j)
         self.items.schedule(lambda: self.send_host(T["ITEM"], b))
 
@@ -2754,7 +3037,13 @@ def main():
     ap.add_argument("--speed", type=float, default=30.0, help="假车目标车速 m/s")
     ap.add_argument("--no-items", action="store_true", help="房主：竞速不带道具")
     ap.add_argument("--force-item", choices=ITEM_KINDS, default="", help="房主：抽道具固定给这个")
-    ap.add_argument("--track-len", type=float, default=0, help="房主：告诉它赛道长（米），才查“进度”和“成绩”两条")
+    ap.add_argument("--item-seq", nargs="*", default=[], help="测试：房主按这个顺序发道具（空格或逗号分隔，循环），例如 --item-seq missile warp")
+    ap.add_argument("--item-seed", type=int, default=-1, help="测试：沿赛道跑的道具（保龄球 / 小旋风）的 seed 固定用这个（默认随机）")
+    ap.add_argument("--drop-at", type=vec, default=None, help="测试：放在地上的道具都放在这个点（UE 米，要离车 15 米内）；默认车后 back 米")
+    ap.add_argument("--track-at", type=vec, default=None, help="测试：沿赛道跑的道具用的“自己在赛道样条上的 s,横向”（参考端不知道赛道；停着时就是这个点，"
+                                                               "开起来按开过的路程往前加，对 --track-len 取模）")
+    ap.add_argument("--dist0", type=float, default=0.0, help="测试：车辆记录里的比赛进度从这个数起算（米，用来安排名次 / 牵引光束的前车）")
+    ap.add_argument("--track-len", type=float, default=0, help="房主：告诉它赛道长（米），才查“进度”和“成绩”两条；客户端：沿赛道跑的道具 s 按它取模")
     ap.add_argument("--no-discover", action="store_true", help="客户端：不发 DISCOVER，只靠房主广播 / 反向扫描找房间")
     ap.add_argument("--ifaces", choices=["auto", "none"], default="auto", help="none = 不枚举网卡（只用 255.255.255.255 和 127.0.0.1，不扫局域网）")
     ap.add_argument("--recent", default="", help="客户端：最近加入过的房主 IP（逗号分隔），每轮也发 DISCOVER")
@@ -2793,6 +3082,7 @@ def main():
     ap.add_argument("--expect", default="", help="逗号分隔的事件名，全部出现才返回 0")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
+    a.item_seq_list = [x.strip() for v in a.item_seq for x in str(v).split(",") if x.strip() in ITEM_DEF or x.strip() in ITEM_KINDS]
     p = Host(a) if a.role == "host" else Client(a)
     try:
         p.run()

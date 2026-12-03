@@ -31,12 +31,25 @@ var _set_ok := false
 var _want := Transform3D.IDENTITY
 var _rot := [0.0, 0.0]
 var name_tag := ""
-var fx := 0                     # 车辆记录第 59 字节：bit0 氮气 bit1 护盾 bit2 被道具打中（Items 画特效）
+var fx := 0                     # 车辆记录第 59 字节：bit0 氮气 bit1 护盾 bit2 被道具打中 bit3 加速中 bit4 无敌星 bit5 幽灵道具（ItemFx 画特效）
 # ---- 随机效果（chaos.gd 设）
 var cx_gen := -1                # 已经套用的外观效果版本（-1 = 要重新套，比如刚换了车模）
 var cx_ghost := false           # 幽灵车：不和本地车碰撞
 var cx_lights := false          # 黑夜：车灯常亮
 var cx_painted := false         # 彩虹车改过漆色
+var _cx_sc := 1.0               # 随机效果的外观缩放 / 半透明（cx_look 设）
+var _cx_alpha := 0.0
+# ---- 道具（ItemFx 每帧设，只在变了的时候改节点）：别人中了铁砧（压扁 y）/ 万雷（缩小）、带幽灵道具位（bit5，半透明）
+var it_scale := Vector3.ONE:
+	set(v):
+		if v != it_scale:
+			it_scale = v
+			vis.scale = Vector3.ONE * _cx_sc * it_scale
+var it_alpha := 0.0:
+	set(v):
+		if v != it_alpha:
+			it_alpha = v
+			_alpha_apply()
 
 func _init() -> void:
 	top_level = true
@@ -168,10 +181,17 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 # ---- 随机效果的外观（chaos.gd 调；效果开始 / 结束时各一次，不是每帧）
 # sc 外观缩放（巨无霸 / 迷你车，碰撞盒不变），gone 隐身（名牌照常，Items 的护盾 / 氮气特效也照常），alpha 半透明度（0 = 不透明）
 func cx_look(sc: float, gone: bool, alpha: float) -> void:
-	vis.scale = Vector3(sc, sc, sc)
+	_cx_sc = sc
+	_cx_alpha = alpha
+	vis.scale = Vector3.ONE * sc * it_scale
 	vis.visible = not gone
+	_alpha_apply()
+
+# 半透明：随机效果的和道具幽灵的取大的
+func _alpha_apply() -> void:
+	var a := maxf(_cx_alpha, it_alpha)
 	for n in vis.find_children("*", "MeshInstance3D", true, false):
-		(n as MeshInstance3D).transparency = alpha
+		(n as MeshInstance3D).transparency = a
 
 # 彩虹车：直接改这辆车的车漆材质颜色；cx_paint_reset 按它的漆色还原
 func cx_paint(c: Color) -> void:

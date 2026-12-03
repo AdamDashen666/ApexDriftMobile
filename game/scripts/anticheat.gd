@@ -15,10 +15,14 @@ const CLOCK_RUN := 3
 const CLOCK_HOST_TOL := 0.025
 const CLOCK_HOST_WIN := 5.0
 # 道具效果位（房主）：合法 use 之后多久内带效果位都算正常（氮气 1.8 秒 / 护盾 8 秒，按真实时间留足余量：手机切后台、卡顿时
-# 效果会比预期久）；异常要持续 FX_GRACE 秒才算，每一段异常只记一次
+# 效果会比预期久）；异常要持续 FX_GRACE 秒才算，每一段异常只记一次。
+# v2.13（规格13 §1.4）：每一位的窗口和用哪些道具点亮都按 items.json 的 bit / bit_window_s（fx_ok() / fx_items()）：
+# bit0 氮气 4.5、bit1 护盾 11.5、bit3 超级氮气 / 牵引光束 7、bit4 无敌星 9.5、bit5 幽灵道具 8
 const FX_OK := {1: 4.5, 2: 11.5}
 const FX_GRACE := 1.0
 const FX_PTS := 6.0
+static var _fx_ok := {}          # 位掩码 -> 合法 use 之后多久内算正常（秒）
+static var _fx_items := {}       # 位掩码 -> [道具 id, ...]
 # 加速：被道具打中（第 59 字节 bit2）的记录、以及这个位灭掉后这么多秒内（发送方时钟）不查
 const HIT_GRACE := 0.5
 
@@ -26,6 +30,33 @@ var st := {}                     # 槽 -> 检查状态
 var score := {}                  # 槽 -> 违规分
 var hist := {}                   # 槽 -> [[时刻, 原因, 分], ...]（最近 10 秒，选踢人原因用）
 var skip_finish := false         # 测试：比赛只跑十几秒时不查“成绩”（联机测试里单独测这一条）
+
+# items.json 里带 bit 的道具：位掩码 -> 窗口秒数 / 道具 id 列表（第一次用时建）
+static func _fx_build() -> void:
+	if not _fx_ok.is_empty():
+		return
+	for e in ItemTable.ITEMS:
+		var d: Dictionary = e
+		if not d.has("bit"):
+			continue
+		var b := 1 << int(d["bit"])
+		_fx_ok[b] = maxf(float(_fx_ok.get(b, 0.0)), float(d.get("bit_window_s", 0.0)))
+		if not _fx_items.has(b):
+			_fx_items[b] = []
+		(_fx_items[b] as Array).append(String(d["id"]))
+
+static func fx_ok() -> Dictionary:
+	_fx_build()
+	return _fx_ok
+
+static func fx_items() -> Dictionary:
+	_fx_build()
+	return _fx_items
+
+# 道具 id 点亮的效果位掩码（没有 = 0）
+static func item_bit(id: String) -> int:
+	var d := ItemTable.find(id)
+	return (1 << int(d["bit"])) if d.has("bit") else 0
 
 func reset_checks(slot := -1) -> void:
 	if slot < 0:
@@ -105,7 +136,7 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 	var out: Array = []
 	if not st.has(slot):
 		st[slot] = {"prev": {}, "ut": 0.0, "win": [], "near": -1e9, "ck": [], "ck_t0": recv_t, "ck_next": 0.0, "ck_bad": 0, "ck_ratio": 1.0, "ck_rt": -1e9,
-			"last_recv": recv_t, "fx1": -1.0, "fx1c": false, "fx2": -1.0, "fx2c": false, "dists": [], "hit_ut": -1e9}
+			"last_recv": recv_t, "fxs": {}, "fxc": {}, "dists": [], "hit_ut": -1e9}
 	var s: Dictionary = st[slot]
 	var prev: Dictionary = s["prev"]
 	var rk := float(relax.get("speed", 1.0))
@@ -205,22 +236,28 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 					s["ck_bad"] = int(s["ck_bad"]) + 1
 					if int(s["ck_bad"]) >= CLOCK_RUN:
 						out.append(["游戏速度被修改", 12.0])
-	# 道具效果（房主）：氮气位在最近一次合法 use nitro 后 4.5 秒以外、护盾位在 use shield 后 11.5 秒以外出现 = 异常。
+	# 道具效果（房主）：效果位在最近一次合法 use（点亮这一位的任一道具）之后 bit_window_s 秒以外出现 = 异常
+	# （氮气 4.5、护盾 11.5、超级氮气 / 牵引 7、无敌星 9.5、幽灵 8，见 fx_ok()）。
 	# 异常持续 1 秒才算（use 可能比车辆记录晚到），每一段异常只记一次（+6），不按记录条数算。
 	# 房主看到效果位而账本里他正拿着这个道具（use 全丢了）时，Net 先补记一次 use，不会走到这里；随机效果放宽的位不查
 	if check_fx:
 		var fx := int(r.get("fx", 0)) & ~r_fx
-		for bit in [1, 2]:
-			var k := "fx%d" % bit
-			var used := float(uses.get("nitro" if bit == 1 else "shield", -1e9))
-			if (fx & bit) == 0 or recv_t - used <= float(FX_OK[bit]):
-				s[k] = -1.0                # 这一段结束
-				s[k + "c"] = false
+		var oks := fx_ok()
+		var its := fx_items()
+		var fxs: Dictionary = s["fxs"]
+		var fxc: Dictionary = s["fxc"]
+		for bit in oks:
+			var used := -1e9
+			for id in its[bit]:
+				used = maxf(used, float(uses.get(id, -1e9)))
+			if (fx & int(bit)) == 0 or recv_t - used <= float(oks[bit]):
+				fxs[bit] = -1.0            # 这一段结束
+				fxc[bit] = false
 				continue
-			if float(s[k]) < 0.0:
-				s[k] = recv_t              # 一段异常开始
-			elif recv_t - float(s[k]) >= FX_GRACE and not bool(s[k + "c"]):
-				s[k + "c"] = true
+			if float(fxs.get(bit, -1.0)) < 0.0:
+				fxs[bit] = recv_t          # 一段异常开始
+			elif recv_t - float(fxs[bit]) >= FX_GRACE and not bool(fxc.get(bit, false)):
+				fxc[bit] = true
 				out.append(["道具异常", FX_PTS])
 	s["prev"] = r
 	s["ut"] = ut

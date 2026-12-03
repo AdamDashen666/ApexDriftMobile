@@ -466,7 +466,7 @@ func _start(id: String, e: Dictionary) -> void:
 				if car.item_hit(String(p.get("item_hit", "pulse")), 1.0):
 					_note("被雷劈中！")
 				else:
-					_note("护盾挡下了雷击")
+					_note("护盾挡下了雷击" if car.last_guard == Car.GUARD_SHIELD else "无敌：雷击无效")
 		"launch":
 			if m and not car.locked:
 				car.chaos_kick(Vector3.UP * float(p["vy"]))

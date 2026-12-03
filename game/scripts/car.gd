@@ -159,6 +159,112 @@ var _cx_hmul := 1.0          # 下一个物理步水平速度乘的倍数（急�
 var _cx_fwd := 0.0           # 下一个物理步沿车头加的速度（弹射，m/s）
 var _cx_fcap := 0.0          # 弹射后的水平车速上限（m/s）
 var _cx_hold := 0.0          # 原地陀螺：spin_rate 不衰减的剩余时间
+var cx_immune := false       # 随机效果 inferno（下一阶段）：免疫一切“中招”，自己不消失（见 hit_guard）
+var cx_ground_immune := false  # 随机效果 hover（下一阶段）：只免疫地上的东西（油渍、雷、钉刺带、胶水、油田、地狱火的火）
+
+# ---- 道具效果（v2.13，规格13 §1）。和随机效果一样只用单独的倍率变量，不改 info / Engine.time_scale；
+# 会影响车辆记录效果位的计时一律按真实时间（毫秒时钟）到期（同 hit_t）
+const GUARD_HIT := 0         # hit_guard 的结果：中招
+const GUARD_SHIELD := 1      # 护盾挡下（护盾消失）
+const GUARD_IMMUNE := 2      # 免疫（无敌星 / 幽灵道具 / inferno；hover 只免疫地上的东西），自己不消失
+var last_guard := GUARD_HIT  # 最近一次 hit_guard 的结果（HUD 文字用）
+var it_top := 1.0            # 道具的极速倍率（无敌星 × 1.15、钉刺带 / 万雷 × 0.7），每个物理步按计时重算
+var it_acc := 1.0            # 道具的驱动加速度倍率
+var it_look := Vector3.ONE   # 道具的外观缩放（铁砧压扁 y、万雷缩小），碰撞盒不变；_process 里平滑跟到目标
+var mega_acc := 14.0         # 超级氮气：额外加速度 m/s²、最高到极速的倍数（use_mega 按表设）
+var mega_cap := 1.25
+var tow_v := Vector3.ZERO    # 牵引光束：这一步沿赛道切线的额外加速度（Items 每个物理帧设，结束清零）
+var tow_cap := 1.2
+var glue_in := false         # 车中心在胶水里（Items 每个物理帧设；第 59 字节 bit2）
+var glue_cap := 13.0         # 胶水：水平车速上限 m/s
+var mega_t: float:           # 超级氮气剩余（bit3）
+	get:
+		return _left(_mega_end)
+	set(v):
+		_mega_end = _until(float(v))
+var tow_t: float:            # 牵引光束剩余（bit3）
+	get:
+		return _left(_tow_end)
+	set(v):
+		_tow_end = _until(float(v))
+var star_t: float:           # 无敌星剩余（bit4）
+	get:
+		return _left(_star_end)
+	set(v):
+		_star_end = _until(float(v))
+var ghost_t: float:          # 幽灵道具剩余（bit5；不用第 1 字节的联机幽灵位）
+	get:
+		return _left(_ghost_end)
+	set(v):
+		_ghost_end = _until(float(v))
+var spike_t: float:          # 钉刺带爆胎剩余（极速 / 加速打折、方向盘抖）
+	get:
+		return _left(_spike_end)
+	set(v):
+		_spike_end = _until(float(v))
+var thunder_t: float:        # 万雷：缩小、极速 / 加速打折剩余
+	get:
+		return _left(_thunder_end)
+	set(v):
+		_thunder_end = _until(float(v))
+var emp_t: float:            # 电磁脉冲断电剩余（不能给油、车灯灭）
+	get:
+		return _left(_emp_end)
+	set(v):
+		_emp_end = _until(float(v))
+var ice_t: float:            # 冰冻弹剩余（0.2 秒减到 0 + 锁住）
+	get:
+		return _left(_ice_end)
+	set(v):
+		_ice_end = _until(float(v))
+var glue_t: float:           # 胶水：离开后还压着车速的剩余（linger）
+	get:
+		return _left(_glue_end)
+	set(v):
+		_glue_end = _until(float(v))
+var squash_t: float:         # 铁砧压扁的剩余（只是外观）
+	get:
+		return _left(_squash_end)
+	set(v):
+		_squash_end = _until(float(v))
+var _mega_end := 0
+var _tow_end := 0
+var _star_end := 0
+var _ghost_end := 0
+var _spike_end := 0
+var _thunder_end := 0
+var _emp_end := 0
+var _ice_end := 0
+var _glue_end := 0
+var _squash_end := 0
+var _star_top := 1.0
+var _star_acc := 1.0
+var _spk_top := 1.0
+var _spk_acc := 1.0
+var _shake_amp := 0.0        # 钉刺带：方向盘抖的幅度 rad/s
+var _shake_ph := 0.0
+var _shake_prev := 0.0
+var _thn_top := 1.0
+var _thn_acc := 1.0
+var _thn_shrink := 1.0
+var _squash_k := 1.0
+var _boost_was := false      # 上一步还有超级氮气 / 牵引 / 无敌星（结束时比极速快就收回来，同随机效果的加速类）
+var _st_on := false          # 排队的“中招”（strike），下一个物理步一次性施加
+var _st_k := 1.0
+var _st_vy := 0.0
+var _st_yaw := 0.0
+var _st_nt := 0.0
+var _st_side := Vector3.ZERO
+var _hit_air := -1.0         # 被抛起来以后（≥ 0）：落地 0.5 秒后 bit2 才灭（房主那边这段不查加速）
+var _spring_vy := 0.0        # 弹簧跳：下一个物理步竖直速度至少这么多
+var _bar_hit := 0.0          # 撞上路障墙：下一个物理步按撞墙公式算（hit m/s）
+var _bar_away := Vector3.ZERO
+var _ice_ramp := 0.0         # 冰冻弹：水平速度降到 0 还剩多久（物理时间）
+var _ice_lock := false       # 冰冻弹：锁住中
+var _ice_xf := Transform3D.IDENTITY
+var _alpha_cx := 0.0         # 半透明：随机效果的和道具（幽灵）的取大的
+var _alpha_it := 0.0
+var _look_cur := Vector3.ONE
 
 # ---- 自动漂移
 var auto: AutoRun = null
@@ -338,6 +444,7 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 	_pending_vel = vel
 	_pending = true
 	cx_freeze_xf = _pending_xf           # 冰冻中被复位：锁在新位置
+	_ice_xf = _pending_xf
 	# 所有复位 / 放到起点 / 瞬移都走这里：失速、漂移攒的加速、墙接触状态一律清掉（车还没进场景树时也清）
 	hint = -1
 	reset_state()
@@ -379,6 +486,11 @@ func reset_state() -> void:
 	_hit_kind = ""
 	_mine_yaw = 0.0
 	_cx_hold = 0.0
+	_st_on = false
+	_hit_air = -1.0
+	_spring_vy = 0.0
+	_bar_hit = 0.0
+	_ice_ramp = 0.0
 
 # 联机道具：去掉身上所有效果（换局、回房间）
 func clear_items() -> void:
@@ -390,15 +502,144 @@ func clear_items() -> void:
 	if stun_mul < 0.01:
 		stun_t = 0.0
 		stun_mul = 1.0
+	mega_t = 0.0
+	tow_t = 0.0
+	star_t = 0.0
+	ghost_t = 0.0
+	spike_t = 0.0
+	thunder_t = 0.0
+	emp_t = 0.0
+	ice_t = 0.0
+	glue_t = 0.0
+	squash_t = 0.0
+	tow_v = Vector3.ZERO
+	glue_in = false
+	it_top = 1.0
+	it_acc = 1.0
+	it_look = Vector3.ONE
+	_look_cur = Vector3.ONE
+	_shake_amp = 0.0
+	_st_on = false
+	_hit_air = -1.0
+	_spring_vy = 0.0
+	_bar_hit = 0.0
+	_ice_ramp = 0.0
+	_ice_lock = false
+	_boost_was = false
+	it_alpha(0.0)
 
-# 被道具打中（协议“道具 / 中招”）：side +1 往右甩、−1 往左。有护盾时挡掉、护盾消失，返回 false
+# 被道具打中（协议“道具 / 中招”）：side +1 往右甩、−1 往左。护盾挡掉（护盾消失）、免疫的都返回 false（原因在 last_guard）
 func item_hit(kind: String, side: float) -> bool:
-	if shield_t > 0.0:
-		shield_t = 0.0
+	if hit_guard(kind == "oil" or kind == "mine") != GUARD_HIT:
 		return false
 	_hit_kind = kind
 	_hit_side = 1.0 if side >= 0.0 else -1.0
 	return true
+
+# 谁挡得住（规格13 §1.1）：无敌星、幽灵道具、随机效果 inferno 全免疫（自己不消失）；hover 只免疫地上的东西（ground）；
+# 护盾（道具护盾、随机效果 shield_all）挡一次、挡下就消失。返回 GUARD_HIT / GUARD_SHIELD / GUARD_IMMUNE（也记在 last_guard）
+func hit_guard(ground := false) -> int:
+	if star_t > 0.0 or ghost_t > 0.0 or cx_immune or (ground and cx_ground_immune):
+		last_guard = GUARD_IMMUNE
+	elif shield_t > 0.0:
+		shield_t = 0.0
+		last_guard = GUARD_SHIELD
+	else:
+		last_guard = GUARD_HIT
+	return last_guard
+
+# 中招（规格13 §1.1，公用函数）：下一个物理步一次性施加——水平速度 × speed_mul、竖直速度设成至少 vy、
+# 一次性横摆 ±yaw rad/s（方向随机）、no_throttle 秒不能给油；side = 额外加的水平速度（无敌星把人往外撞）。
+# 同时 bit2 亮 max(no_throttle, 0.8) 秒；被抛起来的（vy > 0）落地后 0.5 秒才灭（房主那边这段不查加速）。
+# 不查护盾 / 免疫：调用方先 hit_guard
+func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side := Vector3.ZERO) -> void:
+	if _st_on:
+		# 同一步挨了两下：合起来（速度取小的倍数、竖直取大的、失速取长的）
+		_st_k = minf(_st_k, speed_mul)
+		_st_vy = maxf(_st_vy, vy)
+		_st_yaw = maxf(_st_yaw, yaw)
+		_st_nt = maxf(_st_nt, no_throttle)
+		_st_side += side
+		return
+	_st_on = true
+	_st_k = speed_mul
+	_st_vy = vy
+	_st_yaw = yaw
+	_st_nt = no_throttle
+	_st_side = side
+
+# ---- 自己用的道具（Items.use 调，数值从 ItemTable 来）
+func use_mega(sec: float, acc: float, cap: float) -> void:
+	mega_t = sec
+	mega_acc = acc
+	mega_cap = cap
+
+func use_spring(vy: float) -> void:
+	_spring_vy = maxf(_spring_vy, vy)
+
+func use_ghost(sec: float) -> void:
+	ghost_t = sec
+
+func use_star(sec: float, top: float, acc: float) -> void:
+	star_t = sec
+	_star_top = top
+	_star_acc = acc
+
+func use_tow(sec: float, cap: float) -> void:
+	tow_t = sec
+	tow_cap = cap
+
+func tow_end() -> void:
+	tow_t = 0.0
+	tow_v = Vector3.ZERO
+
+# ---- 被道具打中（各端只判自己的车；Items 先 hit_guard，再调这些）
+# 钉刺带：车速 × k，接下来 sec 秒极速 × top、加速 × acc、方向盘抖 ±shake rad/s
+func hit_spikes(k: float, sec: float, top: float, acc: float, shake: float) -> void:
+	strike(k, 0.0, 0.0, 0.0)
+	spike_t = sec
+	_spk_top = top
+	_spk_acc = acc
+	_shake_amp = shake
+	_shake_ph = randf()
+
+# 路障墙：按撞墙公式（_wall_penalty），hit = 沿墙法线的车速 × hit_k；away = 从墙指向车（水平）
+func hit_barrier(hit: float, away: Vector3) -> void:
+	_bar_hit = maxf(_bar_hit, hit)
+	_bar_away = away
+
+# 冰冻弹：0.2 秒内水平速度降到 0，然后锁住 freeze 秒，期间所有输入无效
+func hit_ice(freeze: float) -> void:
+	ice_t = 0.2 + freeze
+	_ice_ramp = 0.2
+	_ice_lock = false
+	hit_t = maxf(hit_t, 0.2 + freeze)
+	drift_on = false
+	sim_free = false
+
+# 电磁脉冲：断电 sec 秒（不能给油，氮气 / 超级氮气 / 牵引 / 漂移加速立刻结束，车灯灭），车速 × k
+func hit_emp(sec: float, k: float) -> void:
+	strike(k, 0.0, 0.0, sec)
+	emp_t = sec
+	nitro_t = 0.0
+	mega_t = 0.0
+	tow_end()
+	boost_t = 0.0
+	drift_charge = 0.0
+
+# 天降铁砧：车速 × k、nt 秒不能给油，外观压扁（高度 × squash）sec 秒
+func hit_anvil(k: float, nt: float, squash: float, sec: float) -> void:
+	strike(k, 0.0, 0.0, nt)
+	squash_t = sec
+	_squash_k = squash
+
+# 万雷：车速 × k、nt 秒不能给油；之后 sec 秒外观 × shrink、极速 × top、加速 × acc
+func hit_thunder(k: float, nt: float, sec: float, top: float, acc: float, shrink: float) -> void:
+	strike(k, 0.0, 0.0, nt)
+	thunder_t = sec
+	_thn_top = top
+	_thn_acc = acc
+	_thn_shrink = shrink
 
 # 车车互撞（傀儡碰撞盒 bumped 的强度 s，m/s；from = 对方的位置）：下一个物理步按规格 §3 起飞
 func bump_launch(s: float, from: Vector3) -> void:
@@ -426,9 +667,19 @@ func use_nitro(sec := 1.8) -> void:
 func use_shield() -> void:
 	shield_t = 8.0
 
-# 车辆记录第 59 字节：bit0 氮气、bit1 护盾、bit2 被道具打中
+# 车辆记录第 59 字节：bit0 氮气、bit1 护盾、bit2 被道具打中（含被抛起来到落地后 0.5 秒、在胶水里）、
+# bit3 加速中（超级氮气 / 牵引光束）、bit4 无敌星、bit5 幽灵道具（规格13 §1.1）
 func fx_bits() -> int:
-	return (1 if nitro_t > 0.0 else 0) | (2 if shield_t > 0.0 else 0) | (4 if hit_t > 0.0 else 0)
+	var b := (1 if nitro_t > 0.0 else 0) | (2 if shield_t > 0.0 else 0)
+	if hit_t > 0.0 or _hit_air >= 0.0 or glue_in:
+		b |= 4
+	if mega_t > 0.0 or tow_t > 0.0:
+		b |= 8
+	if star_t > 0.0:
+		b |= 16
+	if ghost_t > 0.0:
+		b |= 32
+	return b
 
 func _stun(sec: float, mul: float) -> void:
 	stun_mul = mul if stun_t <= 0.0 else minf(stun_mul, mul)
@@ -443,6 +694,9 @@ func _boost_accel(ctop: float) -> float:
 		a = boost_a
 	if nitro_t > 0.0 and kmh < ctop * 1.08:
 		a = maxf(a, 9.0)
+	# 超级氮气（规格13 §1.2）：和氮气、漂移加速不叠加，取大的；最高到极速 × mega_cap
+	if mega_t > 0.0 and kmh < ctop * mega_cap:
+		a = maxf(a, mega_acc)
 	return a
 
 func heading() -> float:
@@ -533,10 +787,21 @@ func chaos_freeze(on: bool) -> void:
 		drift_on = false
 		sim_free = false
 
-# 整车半透明（0 = 不透明）：GeometryInstance3D.transparency，不换材质
+# 整车半透明（0 = 不透明）：GeometryInstance3D.transparency，不换材质。随机效果（cx_alpha）和道具幽灵（it_alpha）各记各的，取大的
 func cx_alpha(a: float) -> void:
+	_alpha_cx = a
+	_alpha_apply()
+
+func it_alpha(a: float) -> void:
+	if a == _alpha_it:
+		return
+	_alpha_it = a
+	_alpha_apply()
+
+func _alpha_apply() -> void:
 	if vis == null:
 		return
+	var a := maxf(_alpha_cx, _alpha_it)
 	for n in vis.find_children("*", "MeshInstance3D", true, false):
 		(n as MeshInstance3D).transparency = a
 
@@ -597,7 +862,10 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var dt := minf(st.step, 0.02)
 	_tick_effects(st, dt)
 	if cx_frozen:
-		_frozen_step(st, dt)
+		_frozen_step(st, dt, cx_freeze_xf)
+		return
+	if _ice_lock:
+		_frozen_step(st, dt, _ice_xf)
 		return
 	var xf := st.transform
 	var v := st.linear_velocity
@@ -674,9 +942,15 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var raw_b := in_brake
 	var raw_s := in_steer
 	var raw_h := in_hand
-	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0)
+	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0)
 	if cx_in:
 		_chaos_input(dt)
+		if _ice_ramp > 0.0:
+			# 冰冻弹正在把车速降到 0：所有输入无效（步末还原）
+			in_throttle = 0.0
+			in_brake = 0.0
+			in_steer = 0.0
+			in_hand = false
 	thr_eff = in_throttle * (stun_mul if stun_t > 0.0 else 1.0)
 	# 方向平滑
 	var returning := absf(in_steer) < absf(steer) or in_steer * steer < 0.0
@@ -709,6 +983,7 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	_wall_end(st)
 	_after_walls(st, dt)
 	_cx_bleed_step(st, dt)
+	_item_step(st, dt)
 	if _mine_yaw != 0.0:
 		# 中震荡雷：一次性给横摆角速度（绕车身竖轴），不依赖着地（v2.12 §4）
 		st.angular_velocity += st.transform.basis.y.normalized() * _mine_yaw
@@ -730,9 +1005,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, fwd: Vector3, right: Vector3, vf: float, _vr: float, forward: bool, yaw: float) -> void:
 	var grip: float = info.get("grip", 1.0)
 	var cdrift: float = info.get("drift", 1.0)
-	# 随机效果的倍率乘在局部变量上（info 就是 GameData.cars 里的字典，不能改）
-	var cacc: float = float(info.get("accel", 1.0)) * cx_acc
-	var ctop: float = float(info.get("top", 360.0)) * cx_top
+	# 随机效果 / 道具的倍率乘在局部变量上（info 就是 GameData.cars 里的字典，不能改）
+	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
+	var ctop: float = float(info.get("top", 360.0)) * cx_top * it_top
 	var gl := minf(cx_grip_lat, 1.0)     # 冰面：行进方向只跟上车头转动的这一部分、车身扶正也按这个比例变慢
 	var gk := cx_grip_long               # 驱动 / 刹车抓地
 	var th := thr_eff
@@ -871,7 +1146,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		stiff = 11.0
 		# 漂移给油的切向加速度：v2.12 起全油门稳在约 173km/h（以前 150，漂移比贴墙直冲慢）。
 		# 随机效果：车速轴按极速倍率伸缩，给油的推力乘漂移推力 / 驱动抓地倍率
-		var pa := lerpf(7.2 * cacc, -2.8, clampf((kmh / maxf(cx_top, 0.1) - 65.0) / 150.0, 0.0, 1.0))
+		var pa := lerpf(7.2 * cacc, -2.8, clampf((kmh / maxf(cx_top * it_top, 0.1) - 65.0) / 150.0, 0.0, 1.0))
 		if pa > 0.0:
 			pa *= cx_dpush * gk
 		var ta := lerpf(-3.5, pa, th) - br * 9.0 * gk - (2.6 if in_hand else 0.0)
@@ -923,7 +1198,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, dirv: Vector3, _side: Vector3, yaw: float, forward: bool) -> bool:
 	var cdrift: float = info.get("drift", 1.0)
 	var grip: float = info.get("grip", 1.0)
-	var cacc: float = float(info.get("accel", 1.0)) * cx_acc
+	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
 	var psi := -beta if speed > 2.0 else 0.0     # 车头相对行进方向，右正
 	var yd := rad_to_deg(yaw)
 	if not sim_free:
@@ -964,11 +1239,11 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	var lat := sinp * lerpf(5.0, 14.0, thr_eff) * lerpf(1.0, grip, 0.6) * minf(cx_grip_lat, 1.0) * clampf(speed / 14.0, 0.3, 1.0)
 	path_rate = lerpf(path_rate, rad_to_deg(lat / maxf(speed, 5.0)), 1.0 - exp(-7.0 * dt))
 	# 随机效果：车速轴按极速倍率伸缩，给油推力乘漂移推力 / 驱动抓地倍率，刹车乘驱动抓地倍率
-	var sk := speed / maxf(cx_top, 0.1)
+	var sk := speed / maxf(cx_top * it_top, 0.1)
 	var tn := thr_eff * cacc * cx_dpush * cx_grip_long * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - 1.6 * absf(sinp) - 0.4 - (1.6 if in_hand else 0.0) - in_brake * 9.0 * cx_grip_long - (1.0 - thr_eff) * 1.5
 	accel_f = lerpf(accel_f, clampf(tn, -12.0, 15.0), 1.0 - exp(-8.0 * dt))
 	var nd := dirv.rotated(gup, -deg_to_rad(path_rate) * dt)
-	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(float(info.get("top", 360.0)) * cx_top)) * dt) + vn
+	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(float(info.get("top", 360.0)) * cx_top * it_top)) * dt) + vn
 	var want := deg_to_rad(path_rate + sim_rate)
 	st.angular_velocity = w - gup * ((want - yaw) * (1.0 - exp(-30.0 * dt)))
 	steer_vis = clampf(deg_to_rad(-psi) + steer * 0.16, -MAX_STEER, MAX_STEER) if ap < 95.0 else steer * 0.4
@@ -1014,9 +1289,9 @@ func _chaos_input(dt: float) -> void:
 	if cx_no_drift:
 		in_hand = false
 
-# 冰冻（随机效果）：原地锁住、速度清零、输入无效；抵消这辆车的重力，免得每步往下掉一点
-func _frozen_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
-	st.transform = cx_freeze_xf
+# 冰冻（随机效果 freeze / 道具冰冻弹）：原地锁在 xf、速度清零、输入无效；抵消这辆车的重力，免得每步往下掉一点
+func _frozen_step(st: PhysicsDirectBodyState3D, dt: float, xf: Transform3D) -> void:
+	st.transform = xf
 	st.linear_velocity = Vector3.ZERO
 	st.angular_velocity = Vector3.ZERO
 	st.apply_central_force(Vector3.UP * MASS * 9.8 * gravity_scale)
@@ -1055,6 +1330,7 @@ func _tick_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
 		_bump_s = 0.0
 		_launch(st, minf((s - 14.0) * 0.35, 6.5), minf((s - 14.0) * 0.09, 2.0), 0.0, st.transform.origin - _bump_from)
 	_cx_kicks(st, dt)
+	_item_effects(st, dt)
 	if _hit_kind == "":
 		return
 	var v := st.linear_velocity
@@ -1071,6 +1347,7 @@ func _tick_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
 			v.y += 4.5
 			_mine_yaw = MINE_YAW if randf() < 0.5 else -MINE_YAW
 			_stun(1.0, 0.0)
+			_hit_air = 0.0                   # 被抛起来：落地 0.5 秒后 bit2 才灭（规格13 §1.1）
 		"pulse":
 			k = 0.65
 			_stun(0.9, 0.0)
@@ -1121,20 +1398,129 @@ func _cx_kicks(st: PhysicsDirectBodyState3D, dt: float) -> void:
 
 # 随机效果：极速倍率 < 1 时、或加速类效果刚结束（cx_bleed）时比极速快 → 按 exp(−2t) 收回到极速 × 1.08（氮气的上限）。
 # 效果结束后房主的反作弊只再放宽 3 秒：从 800 km/h 约 1.2 秒回到车速检查的上限（极速 × 1.12 + 8 m/s）以内
+# 道具的极速倍率（钉刺带 / 万雷 < 1）一样：比打折后的极速快就收回来；超级氮气 / 牵引 / 无敌星结束时设 cx_bleed（见 _item_effects）
 func _cx_bleed_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
-	if not cx_bleed and cx_top >= 1.0:
+	var kt := cx_top * it_top
+	if not cx_bleed and kt >= 1.0:
 		return
 	if cx_bleed_wait > 0.0:
 		cx_bleed_wait = maxf(0.0, cx_bleed_wait - dt)
 		return
-	var lim := float(info.get("top", 360.0)) * cx_top * 1.08 / 3.6
+	var lim := float(info.get("top", 360.0)) * kt * 1.08 / 3.6
 	var lv := st.linear_velocity
 	var hsp := Vector2(lv.x, lv.z).length()
 	if hsp > lim + 0.3:
 		var k := (lim + (hsp - lim) * exp(-2.0 * dt)) / hsp
 		st.linear_velocity = Vector3(lv.x * k, lv.y, lv.z * k)
-	elif cx_top >= 1.0:
+	elif kt >= 1.0:
 		cx_bleed = false
+
+# 道具效果（规格13 §1），每个物理步开头（_tick_effects 里，排队的随机效果速度变化之后）：
+# 倍率按计时重算；施加排队的“中招”、弹簧、路障墙；冰冻弹把车速降到 0 / 锁住；加速类结束时比极速快就收回来
+func _item_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	var tk := 1.0
+	var ak := 1.0
+	if star_t > 0.0:
+		tk = _star_top
+		ak = _star_acc
+	var slow_t := 1.0
+	var slow_a := 1.0
+	if spike_t > 0.0:
+		slow_t = minf(slow_t, _spk_top)
+		slow_a = minf(slow_a, _spk_acc)
+	if thunder_t > 0.0:
+		slow_t = minf(slow_t, _thn_top)
+		slow_a = minf(slow_a, _thn_acc)
+	it_top = tk * slow_t
+	it_acc = ak * slow_a
+	var boosting := mega_t > 0.0 or tow_t > 0.0 or star_t > 0.0
+	if _boost_was and not boosting:
+		cx_bleed = true
+	_boost_was = boosting
+	if tow_t <= 0.0:
+		tow_v = Vector3.ZERO
+	if locked:
+		_st_on = false
+		_spring_vy = 0.0
+		_bar_hit = 0.0
+		return
+	if _st_on:
+		_st_on = false
+		var v := st.linear_velocity
+		v.x *= _st_k
+		v.z *= _st_k
+		v += Vector3(_st_side.x, 0.0, _st_side.z)
+		if _st_vy > 0.0:
+			v.y = maxf(v.y, _st_vy)
+			_hit_air = 0.0
+		st.linear_velocity = v
+		if _st_yaw > 0.0:
+			_mine_yaw = _st_yaw if randf() < 0.5 else -_st_yaw
+		if _st_nt > 0.0:
+			_stun(_st_nt, 0.0)
+		hit_t = maxf(hit_t, maxf(_st_nt, 0.8))
+		drift_on = false
+		sim_free = false
+		drift_charge = 0.0
+		boost_t = 0.0
+	if _spring_vy > 0.0:
+		var v2 := st.linear_velocity
+		v2.y = maxf(v2.y, _spring_vy)
+		st.linear_velocity = v2
+		_spring_vy = 0.0
+	if _bar_hit > 0.0:
+		var lv := st.linear_velocity
+		wall_scrub_cd = 0.0
+		_wall_penalty(st, _bar_hit, Vector2(lv.x, lv.z).length(), _bar_away)
+		hit_t = maxf(hit_t, 0.8)
+		_bar_hit = 0.0
+	if _ice_ramp > 0.0:
+		var hv := st.linear_velocity
+		var k := maxf(0.0, (_ice_ramp - dt) / _ice_ramp)
+		st.linear_velocity = Vector3(hv.x * k, hv.y, hv.z * k)
+		_ice_ramp -= dt
+		if _ice_ramp <= 0.0:
+			_ice_ramp = 0.0
+			_ice_lock = true
+			_ice_xf = st.transform
+	elif _ice_lock and ice_t <= 0.0:
+		_ice_lock = false
+
+# 道具效果，每个物理步末尾：牵引加速度、胶水压车速、钉刺带方向盘抖、被抛起来以后的落地判定
+func _item_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	if locked:
+		return
+	var lv := st.linear_velocity
+	var hsp := Vector2(lv.x, lv.z).length()
+	if tow_v != Vector3.ZERO and stun_t <= 0.0:
+		# 牵引光束：沿赛道切线额外加速，最高到极速 × tow_cap
+		var cap := float(info.get("top", 360.0)) * cx_top * it_top * tow_cap / 3.6
+		if hsp < cap:
+			lv += tow_v * dt
+			st.linear_velocity = lv
+			hsp = Vector2(lv.x, lv.z).length()
+	if glue_t > 0.0 or glue_in:
+		# 胶水：水平车速压到 ≤ glue_cap，不给漂移加速
+		if hsp > glue_cap:
+			var k := glue_cap / hsp
+			st.linear_velocity = Vector3(lv.x * k, lv.y, lv.z * k)
+		boost_t = 0.0
+		drift_charge = 0.0
+	if spike_t > 0.0 and _shake_amp > 0.0 and grounded >= 2:
+		# 钉刺带爆胎：横摆叠加 ±_shake_amp rad/s、约 5 Hz 的抖动（只加这一步和上一步的差，车身稳定会把它慢慢拉回）
+		_shake_ph += dt * 5.0
+		var s := _shake_amp * sin(TAU * _shake_ph)
+		st.angular_velocity -= ground_up * (s - _shake_prev)
+		_shake_prev = s
+	elif _shake_prev != 0.0:
+		_shake_prev = 0.0
+	if _hit_air >= 0.0:
+		_hit_air += dt
+		if _hit_air > 0.25 and grounded >= 2:
+			hit_t = maxf(hit_t, 0.5)       # 落地后 0.5 秒 bit2 才灭
+			_hit_air = -1.0
+		elif _hit_air > 8.0:
+			_hit_air = -1.0
 
 # 护墙之后：擦墙减速、道具打滑的横摆、漂移攒加速 / 结束时给加速
 func _after_walls(st: PhysicsDirectBodyState3D, dt: float) -> void:
@@ -1410,8 +1796,16 @@ func visual_vel() -> Vector3:
 
 func _process(dt: float) -> void:
 	var xf := visual_xf()
-	# 随机效果“巨无霸 / 迷你车”：只缩放外观（碰撞盒不变）；原点在车底，放大从地面往上长
-	vis.global_transform = Transform3D(xf.basis * look_scale, xf.origin) if look_scale != 1.0 else xf
+	# 随机效果“巨无霸 / 迷你车”、道具“铁砧压扁 / 万雷缩小”：只缩放外观（碰撞盒不变）；原点在车底，放大从地面往上长
+	var lk := Vector3.ONE
+	if thunder_t > 0.0:
+		lk *= _thn_shrink
+	if squash_t > 0.0:
+		lk.y *= _squash_k
+	_look_cur = _look_cur.lerp(lk, 1.0 - exp(-14.0 * dt)) if _look_cur.distance_to(lk) > 0.002 else lk
+	it_look = _look_cur
+	var sv := it_look * look_scale
+	vis.global_transform = Transform3D(xf.basis * Basis.from_scale(sv), xf.origin) if sv != Vector3.ONE else xf
 	if wheel_pivots.size() < 4:
 		return
 	var rf: float = info["rf"]
