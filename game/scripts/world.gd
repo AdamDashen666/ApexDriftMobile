@@ -1295,7 +1295,7 @@ func _petals() -> void:
 func follow(pos: Vector3) -> void:
 	if petals:
 		petals.global_position = pos + Vector3(0, 5, 0)
-	# 规格14 §2.7：树的近处低模按镜头位置重选（main 每帧调 follow；World 自己不定义 _process，免得和别的改动撞名）
+	# 规格14 §2.7：树的近处低模按镜头位置重选（main 每帧调 follow；World 的 _process 只给画质的雾顶跟随用）
 	if not tree_data.is_empty():
 		var cam := get_viewport().get_camera_3d()
 		if cam != null:
@@ -1413,7 +1413,7 @@ func _process(_dt: float) -> void:
 func adjust_base() -> bool:
 	return Desk.hq(quality) or (Gfx.on and Gfx.tone != Gfx.TONE_V213)
 
-# 掉帧兜底（规格14 §4.2 G8，perf.trim > 0；main._perf_step 调）：先缩树的低模距离（92 → 70 m，近处 impostor 的起点跟着）、
+# 掉帧兜底（规格14 §4.2 G8，perf.trim > 0；main._perf_step 调）：先缩树的低模距离（×0.76，默认 60 m → 约 46 m；_tree_update 按 _lod_k() 重选，中格 impostor 的 near_r 跟着）、
 # 地表散布半径，手机夜里关泛光，分辨率不动；trim 回 0 全部还原。每个节点第一次缩时把原值记在 meta 里
 func lod_trim(level: int) -> void:
 	var k := 0.76 if level > 0 else 1.0

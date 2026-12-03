@@ -5,7 +5,8 @@ extends RefCounted
 #                      每张图 4 个机位（追车、远景、路外草地、菜单看车）× 3 种天气 × 4 张图；顺带查地表散布（GFXTEST 行）。
 #   --gfxbench         同一进程里 v2.13 / 新画面交替跑分（ABBAAB），抵消 CI 机器的波动；每段重新载图、自动漂移同一段路。
 # 这两个模式都给地图临时建一份地形碰撞（Terrain_* 网格，第 16 层、"terrain" 组，车不和它碰）：
-# assets-godot 的地形碰撞 / height5.bin 合进来之前，散布只能靠它找到地面。
+# assets-godot 的地形碰撞 / height5.bin 合进来之前，散布只能靠它找到地面。合并后 map.glb 没有 Terrain_* 网格，这一步什么都不建，
+# 机位找地面改用 world.terrain_height（_ground）。
 
 # v2.13 的树叶 / impostor 着色器（alpha scissor，没有 alpha-to-coverage）：Gfx.on = false 时塞进 Mats 的着色器缓存
 const LEAF_V213 := """
@@ -91,6 +92,11 @@ static func terrain(w: World) -> StaticBody3D:
 	return body
 
 static func _ground(w: World, x: float, z: float) -> float:
+	# 合并后（v214-int）：map.glb 里不再有 Terrain_* 网格（临时碰撞建不出来），地面高度用 world 的高度表（assets-godot，和地形碰撞同一套数据）；
+	# 不在高度网格里时才打临时碰撞
+	var th := w.terrain_height(x, z)
+	if not is_nan(th):
+		return th
 	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 900.0, z), Vector3(x, -400.0, z), Scatter.TEST_LAYER)
 	var hit := w.get_world_3d().direct_space_state.intersect_ray(q)
 	return (hit["position"] as Vector3).y if not hit.is_empty() else NAN
