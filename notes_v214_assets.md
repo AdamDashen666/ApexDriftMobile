@@ -27,10 +27,20 @@
 - race 的掉落判定用 `World.terrain_height(x, z)`（has_method），已提供。
 - CI：`.github/workflows/build.yml` 的 iOS 任务里加了 “Bench A/B vs main” 一步（只在 `v214-*` 分支上跑，和 main 交替跑分两轮）；合并后要在 main 上比 v2.13，可以改成按 tag / 提交号取基线。
 
+## CI（2026-12-03，本路最后一次，run 47110743046，提交 e3c143b）
+- 导入 + 编脚本过；chaostest 89/89、itemtest 29/29、guardtest 6 项、cartest 过。
+- autotest 2 项不过：`拿墙当刹车` 红枫 100 km/h（用时比 0.87）、黑潮 216 km/h（0.94）。原因是弯道上有了场景代理的真实护栏碰撞带（wall_body），测试车先撞上真实碰撞带、没被扣速（最低车速 = 入弯车速）。
+  这组测试归 race 那一路（规格14 §1.15 要改成测试里自己立墙）：测试里调 `world.set_walls_enabled(false)` 关掉真实碰撞带再立虚拟墙，测完打开；另外“撞真实碰撞带不扣速”本身也要 race 那边查 car.gd 的判墙。
+- 截图（软件 Vulkan）：地形分块、全区域的树、离路 12 张都正常；`[APEX] offroad` 12 处车和地形高差 −0.02…+0.01 m、四轮着地（地形碰撞和 terrain_height 一致）。
+  `off3_1`（游乐场南边 45° 的坡上车头朝下坡）追车镜头钻进了山体（从山体里面往外看，地形背面不画，看到下面的湖面）：cam.gd（ui 那一路）要按 `world.terrain_height` 把镜头抬到地形以上。
+- 截图那一遍的 lanshots（软件渲染约 4 帧/秒，倒计时 / 等 Python 车超时）、chaosshots 3 项“不算数”的失败，没和 main 对比过。
+- 三角形：截图里富士 17.8–20.8 万、红枫 19.9–26.6 万（树林里离路）、黑潮 15.0–17.1 万、游乐场 16.6–20.2 万，draws 137–340（v2.13 是 9–19 万三角、140–330 draws）。iOS / A/B 跑分这次没跑到（前一步失败就跳过了）。
+  帧数不够时先调：树的低模距离 92 m（`_trees` 里的 `tree_lod`）、中格距离 800 m（`mid_r`）、远格保留比例 0.55（build_maps.py `trees_all(keep_far)`）。
+
 ## world.gd 给别人用的接口
 - `world.terrain_height(x, z)`：Godot 坐标的地形高度（和碰撞同一套数据、同一种三角化），不在网格里返回 NAN。
 - `world.terrain_body`（地形，meta `offroad` = true）、`world.road_body`（路面 / 平台 / Solid_）、`world.wall_body`（护栏碰撞带，meta `wall`）：三个 StaticBody3D，都在第 1 层。越野判断（§1.8）按车轮射线打到的 collider 分。
-- `world.set_tree_lod(d)`：近处低模距离（默认 92 × dist_mul），G8 掉帧时可先缩短。
+- `world.set_tree_lod(d)`：近处低模距离（默认 92 × dist_mul）；`world.set_walls_enabled(on)`：测试里临时关掉护栏碰撞带。
 - `world.hdata` / `hg_*`：高度网格本身。
 
 ## 实现要点（不看代码不容易知道的）

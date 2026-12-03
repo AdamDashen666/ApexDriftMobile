@@ -198,6 +198,11 @@ func _walls(faces: PackedVector3Array) -> void:
 	cs.shape = sh
 	wall_body.add_child(cs)
 
+# 测试用：临时关掉 / 打开护栏碰撞带。物理测试（贴墙过弯、拿墙当刹车）自己立虚拟护墙时，弯道上真实的碰撞带会先撞上，结果就不是在测虚拟墙了
+func set_walls_enabled(on: bool) -> void:
+	if wall_body != null:
+		wall_body.collision_layer = 1 if on else 0
+
 # ------------------------------------------------------------------ 地形（规格14 §2.1、§2.7）
 # height5.bin → ① 地形碰撞（HeightMapShape3D）② CPU 一份高度（terrain_height）③ 近处 5 m 可见网格的高度图；
 # terrain_lod.bin → 远处 10 / 25 / 50 m 三级的高度图（路下额外压低）。可见地形 250 m 一块（5 / 10 m 两级）+ 500 m 中块 + 1000 m 大块，
