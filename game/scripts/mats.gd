@@ -619,12 +619,39 @@ void fragment() {
 }
 """
 
-# 冰湖（银岭峠，能开 = 越野）：不透明的冰，深色透底 + 细节图等值线当裂纹 + 积雪斑
+# 冰湖（银岭峠，能开 = 越野）：不透明的冰，深色透底 + 细节图等值线当裂纹 + 积雪斑。
+# 冰面在碰撞上是越野（规格14 §1.8），地板是岩浆时和地形一样变岩浆（裂纹的算法和 TERRAIN 一样，改一处两处一起改）
 const ICE := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+global uniform float lava;     // 地板是岩浆（见 Mats.ensure_globals）
 varying vec3 wp;
+vec2 lava_h2(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
+}
+float lava_edge(vec2 x) {
+	vec2 n = floor(x);
+	vec2 f = fract(x);
+	float d1 = 8.0;
+	float d2 = 8.0;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 g = vec2(float(i), float(j));
+			vec2 r = g + lava_h2(n + g) - f;
+			float q = dot(r, r);
+			if (q < d1) {
+				d2 = d1;
+				d1 = q;
+			} else if (q < d2) {
+				d2 = q;
+			}
+		}
+	}
+	return sqrt(d2) - sqrt(d1);
+}
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	float d = texture(detail, wp.xz * 0.045).r;
@@ -638,6 +665,18 @@ void fragment() {
 	ALBEDO = c;
 	ROUGHNESS = mix(0.07, 0.75, snowp);
 	SPECULAR = 0.6;
+	if (lava > 0.0) {
+		float e = lava_edge(wp.xz * 0.28);
+		float crack = 1.0 - smoothstep(0.02, 0.10 + fwidth(e) * 1.5, e);
+		float pulse = 0.78 + 0.22 * sin(TIME * 1.7 + dot(wp.xz, vec2(0.043, 0.061)));
+		vec3 hot = mix(vec3(0.9, 0.16, 0.02), vec3(1.0, 0.6, 0.12), crack * crack);
+		vec3 crust = vec3(0.05, 0.032, 0.026) * (0.55 + d * 0.9);
+		float k = smoothstep(0.0, 0.7, lava);
+		ALBEDO = mix(ALBEDO, crust, k);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, k);
+		SPECULAR = mix(SPECULAR, 0.2, k);
+		EMISSION = hot * (crack * 1.7 + 0.05) * pulse * smoothstep(0.2, 1.0, lava);
+	}
 }
 """
 
