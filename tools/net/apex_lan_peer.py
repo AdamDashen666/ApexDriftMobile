@@ -21,6 +21,8 @@ v2 全套：
   - 房主开挂（v2.13，Tools/SPEC_v2.13.md §4，逻辑在同目录 apex_host_watch.py）：房主自查（自己的车检查到 20 分，或 --self-tamper 模拟
     本机自检发现 tamper）→ LEAVE {"closed":true,"reason":"host_cheat","why"} 关房；客户端对房主的车跑整套检查记 host_flag，到 20 自动离开
     （联网房间先发中转的 REPORT）。房主带 --cheat speed|teleport|clock|items 时作用到自己的车，--no-self-check 关掉房主自查（测客户端查房主）。
+    放宽信息兜底：房主在 ROOM_STATE 里带 "fx"（还没结束的放宽窗口），客户端合进放宽表、已经记了的分落在窗口里的退回；
+    host_flag 到 20 先待确认 2 秒。--drop-effect：房主不发 / 客户端不收 EFFECT（测兜底），--fx-late 秒：房主的窗口晚这么久才写进 fx。
   - 随机效果（房主 --chaos）：按 CHAOS_EFFECTS.md / chaos_effects.json 每 30 秒一个，生效前 3 秒发 EFFECT（0x13，连发 3 次）；
     客户端按 n 去重、到时间加到假车上（freeze / rocket / launch / tp_fwd / swap 有动作，其余只记日志）；
     房主按效果放宽反作弊，并核对目标的车辆记录里确实出现了效果（chaos_seen / chaos_missing）。--chaos-every / --chaos-delay /
@@ -49,7 +51,8 @@ from urllib.parse import urlparse
 
 # 房主开挂（Tools/SPEC_v2.13.md §4）：客户端查房主、房主自查关房，在同目录的 apex_host_watch.py
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from apex_host_watch import HostWatch, close_payload, is_host_cheat_close, REPORT_MAX  # noqa: E402
+from apex_host_watch import (HostWatch, close_payload, is_host_cheat_close, REPORT_MAX, fx_encode, fx_decode, fx_merge,  # noqa: E402
+                             relaxed)
 
 # UE / 移动版看到这个为 True 才开始拿它测 v2（本文件的房主 / 客户端两两互测全部通过后才置上）
 PROTOCOL_V2_READY = True
@@ -417,9 +420,22 @@ class Scores:
         self.v = {}
         self.hist = {}
 
-    def decay(self, dt):
+    def decay(self, dt, keep=None):
+        """keep：这个槽这次不减（客户端查房主“待确认”的 2 秒里 host_flag 只会因为退分变少，规格13 §4.2）"""
         for s in self.v:
-            self.v[s] = max(0.0, self.v[s] - dt)
+            if s != keep:
+                self.v[s] = max(0.0, self.v[s] - dt)
+
+    def forgive(self, s, wins, t):
+        """放宽信息兜底（规格13 §4.2）：已经记了的分落在放宽窗口里、正好是这个窗口放宽的那一项，按原因退回（最多追溯 10 秒）。返回退了多少分"""
+        h = self.hist.get(s)
+        if not wins or not h:
+            return 0.0
+        back = sum(p for tt, r, p in h if t - tt <= 10.0 and relaxed(r, tt, wins))
+        if back > 0:
+            self.hist[s] = [e for e in h if not (t - e[0] <= 10.0 and relaxed(e[1], e[0], wins))]
+            self.v[s] = max(0.0, self.v.get(s, 0.0) - back)
+        return back
 
     def add(self, s, pts, reason, t):
         self.v[s] = self.v.get(s, 0.0) + pts
@@ -1160,6 +1176,8 @@ class Peer:
         self.relay = None              # 联网房间（--relay）：RelayConn；None = 局域网
         # 随机效果
         self.relax_w = {}              # 槽 -> [(开始, 结束, 速度倍率, 空中, 传送到期, 允许的效果位)]
+        self.fx_w = {}                 # 客户端：房主在 ROOM_STATE 的 fx 里给的放宽窗口（同上格式，规格13 §4.2 放宽信息兜底）
+        self.fx_sig = None             # 客户端：上次记日志的 fx（变了才记）
         self.fx_pending = []           # [(本地生效时刻, EFFECT, 对方的记录快照)]：作用到自己的（swap 用收到 EFFECT 时对方最近一条记录）
         self.fx_cur = None             # 当前作用在自己车上的效果 {id, until}
         self.effect_seen = set()
@@ -1179,7 +1197,7 @@ class Peer:
 
     def relax_for(self, sl, t):
         out = {}
-        for t0, t1, k, air, tp, fx in self.relax_w.get(sl, []):
+        for t0, t1, k, air, tp, fx in self.relax_w.get(sl, []) + self.fx_w.get(sl, []):
             if t0 <= t <= t1:
                 out["speed"] = max(out.get("speed", 1.0), k)
                 if air:
@@ -1363,6 +1381,7 @@ class Peer:
 
     def chaos_reset(self):
         self.relax_w.clear()
+        self.fx_w = {}
         self.fx_pending = []
         self.effect_seen.clear()
         self.fx_end(self.car)
@@ -2006,6 +2025,11 @@ class Host(Peer):
                 keep.append((due, j, act))
                 continue
             jj = dict(j, delay=max(0, int((act - t) * 1000)))
+            if self.a.drop_effect:
+                # 测试（规格13 §4.2 放宽信息兜底）：EFFECT 一份都不发，客户端只能靠 ROOM_STATE 的 fx 放宽
+                if not self.events.get("effect_dropped"):
+                    self.log("effect_dropped", n=j.get("n"), id=j.get("id"))
+                continue
             self.send_clients(T["EFFECT"], jbytes(jj))
         self.effect_q = keep
 
@@ -2064,6 +2088,8 @@ class Host(Peer):
         d["go_ms"] = go_ms
         d["end_ms"] = int((self.end - t) * 1000) if self.end > 0 else -1
         d["chaos_next"] = int((self.chaos_next - t) * 1000) if self.chaos_next and self.chaos_next >= t else -1
+        # 还没结束的放宽窗口（随机效果的、道具的，含房主自己和每个客户端）：客户端 EFFECT / use 全丢了也能按它放宽、退分（规格13 §4.2）
+        d["fx"] = fx_encode(self.relax_w, t, self.a.fx_late)
         d["players"] = [{k: v for k, v in p.items() if k not in ("token", "addr", "heard", "car_rec", "car_t", "key", "cn", "hn")} for p in
                         sorted(self.players.values(), key=lambda p: p["slot"])]
         if self.a.pad_state > 0:
@@ -2648,7 +2674,7 @@ class Client(Peer):
         self.cc = CarCheck()   # 对收到的每辆车（含房主）跑同样的车辆检查，只记日志
         self.cs = Scores()
         # 查房主（规格13 §4.2）：房主的车跑整套检查（含效果位、知道赛道长时的进度和成绩），host_flag 到 20 自动离开（联网房间先 REPORT）
-        self.hw = HostWatch(self.cc, self.cs, args.track_len, check_finish=not args.no_host_finish_check)
+        self.hw = HostWatch(self.cc, self.cs, args.track_len, check_finish=not args.no_host_finish_check, log=self.log)
         self.flagged = set()
         self.flags_seen = {}
         self.notice_rev = 0
@@ -2770,7 +2796,7 @@ class Client(Peer):
         while True:
             t = now()
             dt, last_tick = t - last_tick, t
-            self.cs.decay(dt)
+            self.cs.decay(dt, keep=0 if self.hw.pending() else None)
             if self.relay is not None and not self.relay_tick():
                 break
             for ptype, pl, mac, signed, addr in self.recv_all():
@@ -2885,6 +2911,8 @@ class Client(Peer):
                     host_car = next((p.get("car") for p in j.get("players", []) if p.get("slot") == 0), None)
                     for why, pts in self.hw.on_state(j, t, top_ms(host_car)):
                         self.log("host_flag", reason=why, pts=pts, flag=round(self.hw.flag(), 1))
+                    # 房主给的放宽窗口：合进放宽表，已经记了的分落在窗口里的退回（规格13 §4.2 放宽信息兜底）
+                    self.fx_rx(j.get("fx"), t)
                     if j.get("chaos_next", -1) >= 0 and not self.events.get("chaos_next"):
                         self.log("chaos_next", ms=j.get("chaos_next"), chaos=j.get("chaos"))
                     if ph in ("loading", "countdown", "race", "free") and self.loaded != j.get("map"):
@@ -2939,6 +2967,10 @@ class Client(Peer):
                     try:
                         j = json.loads(pl.decode("utf-8"))
                     except ValueError:
+                        continue
+                    if self.a.drop_effect:
+                        if not self.events.get("effect_dropped"):
+                            self.log("effect_dropped", n=j.get("n") if isinstance(j, dict) else None)
                         continue
                     self.effect_rx(j, t, self.slot, self.race)
                 elif ptype == T["PONG"] and len(pl) >= 8:
@@ -3079,6 +3111,18 @@ class Client(Peer):
                  **self.relay_stats())
         self.relay_close()
 
+    def fx_rx(self, v, t):
+        """ROOM_STATE 的 "fx"（规格13 §4.2 放宽信息兜底）：换成本地时刻合进 fx_w，每个槽（含房主）已经记了的分落在窗口里的退回"""
+        self.fx_w = fx_merge(self.fx_w, fx_decode(v, t), t)
+        sig = sorted((s, round(k, 2), air, tp > 0, fx) for s, ws in self.fx_w.items() for a, b, k, air, tp, fx in ws if b >= t)
+        if sig != self.fx_sig:
+            self.fx_sig = sig
+            self.log("fx_rx", fx=v if isinstance(v, list) else None)
+        for s, ws in self.fx_w.items():
+            back = self.cs.forgive(s, ws, t)
+            if back > 0:
+                self.log("fx_forgive", slot=s, pts=round(back, 1), score=round(self.cs.get(s), 1))
+
     def host_cheat_leave(self, why):
         """规格13 §4.2：host_flag 到 20 → 联网房间先在中转上举报房主（REPORT，§4.4），再 LEAVE 3 次离开。
         举报后等一下中转：多数玩家举报就关房，所有人（含自己）收到 CLOSED host_cheat"""
@@ -3176,6 +3220,10 @@ def main():
                     help="房主测试：开跑这么多秒后以“反作弊：车速异常”踢掉所有客户端（测被踢的人那边的 §4.5 提示）")
     ap.add_argument("--no-host-finish-check", action="store_true",
                     help="客户端：查房主时不查他报的冲线成绩（测试比赛只跑二十几秒时用）")
+    ap.add_argument("--drop-effect", action="store_true",
+                    help="测试（规格13 §4.2 放宽信息兜底）：房主一份 EFFECT 都不发 / 客户端收到的 EFFECT 全丢掉，只能靠 ROOM_STATE 的 fx 放宽")
+    ap.add_argument("--fx-late", type=float, default=0,
+                    help="房主测试：放宽窗口开始这么多秒以后才写进 ROOM_STATE 的 fx（模拟带着它的包一直丢，测客户端退分和 2 秒待确认）")
     ap.add_argument("--chaos", action="store_true", help="房主：开随机效果（每 30 秒一个，CHAOS_EFFECTS.md）")
     ap.add_argument("--chaos-every", type=float, default=0, help="测试：随机效果间隔（秒，默认 30）")
     ap.add_argument("--chaos-delay", type=int, default=-1, help="测试：轮盘时间 = 生效前多久发 EFFECT（毫秒，默认 3000）")

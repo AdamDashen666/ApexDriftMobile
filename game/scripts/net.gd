@@ -176,6 +176,7 @@ var _chaos_fired := 0.0         # 房主：已经抽好、发出去的那次的�
 var _chaos_recent: Array = []   # 房主：最近抽过的（NO_REPEAT 个不再抽）
 var _chaos_seq_i := 0
 var relax_w := {}               # 槽 -> [[开始, 结束, 速度倍率, 空中, 传送到期, 允许的效果位], ...]（反作弊放宽窗口）
+var fx_w := {}                  # 客户端：房主在 ROOM_STATE 的 fx 里给的放宽窗口（同上格式，规格13 §4.2 放宽信息兜底，HostWatch.on_fx）
 
 func _init() -> void:
 	_clock0 = now()
@@ -1286,6 +1287,8 @@ func _state_json(t: float) -> Dictionary:
 	d["go_ms"] = g
 	d["end_ms"] = maxi(0, roundi((end_time - t) * 1000.0)) if end_time > 0.0 else -1
 	d["chaos_next"] = roundi((_chaos_next_t - t) * 1000.0) if _chaos_next_t > 0.0 and _chaos_next_t >= t else -1
+	# 还没结束的放宽窗口（随机效果的、道具的，含房主自己和每个客户端）：客户端 EFFECT / use 全丢了也能按它放宽、退分（规格13 §4.2）
+	d["fx"] = HostWatch.fx_encode(relax_w, t)
 	if pad_state > 0:
 		d["_pad"] = "x".repeat(pad_state)    # 测试：撑大 ROOM_STATE（模拟 5–8 人房间；经中转 > 1200 字节要走 WebSocket），收的人忽略这个键
 	return d
@@ -1951,6 +1954,7 @@ func _chaos_reset() -> void:
 	_effect_seen.clear()
 	effects_in.clear()
 	relax_w.clear()
+	fx_w.clear()
 
 func _chaos_tick(t: float) -> void:
 	var ph := phase()
@@ -2163,19 +2167,19 @@ func _relax_add(slots: Array, e: Dictionary, act: float) -> void:
 		arr.append(w)
 		relax_w[s] = arr
 
+# 本机开的（EFFECT / 道具事件）和房主在 ROOM_STATE 的 fx 里给的（客户端，规格13 §4.2）一起算
 func _relax_for(s: int, t: float) -> Dictionary:
 	var out := {}
-	if not relax_w.has(s):
-		return out
-	for w in relax_w[s]:
-		if t < float(w[0]) or t > float(w[1]):
-			continue
-		out["speed"] = maxf(float(out.get("speed", 1.0)), float(w[2]))
-		if bool(w[3]):
-			out["air"] = true
-		if t <= float(w[4]):
-			out["teleport"] = true
-		out["fx"] = int(out.get("fx", 0)) | int(w[5])
+	for src in [relax_w, fx_w]:
+		for w in (src as Dictionary).get(s, []):
+			if t < float(w[0]) or t > float(w[1]):
+				continue
+			out["speed"] = maxf(float(out.get("speed", 1.0)), float(w[2]))
+			if bool(w[3]):
+				out["air"] = true
+			if t <= float(w[4]):
+				out["teleport"] = true
+			out["fx"] = int(out.get("fx", 0)) | int(w[5])
 	return out
 
 # ------------------------------------------------------------------ 客户端
@@ -2262,7 +2266,8 @@ func _client_tick(t: float, dt: float) -> void:
 		if t - join_t > 8.0:
 			_end("连接房间超时（房主没有回应）" if via_relay else "连接房间超时：确认在同一个局域网，并允许了“查找本地网络设备”")
 		return
-	cac.decay(dt)
+	# 查房主“待确认”的 2 秒里 host_flag 不按时间减（只会因为退分变少，规格13 §4.2）
+	cac.decay(dt, 0 if watch.pending() else -1)
 	watch.decay(dt)
 	# host_flag 到 20：房主被检测到作弊，自动离开（规格13 §4.2）
 	watch.tick(t)
@@ -2360,9 +2365,12 @@ func _client_state(j: Dictionary) -> void:
 		cac.reset_checks()
 		_effect_seen.clear()
 		relax_w.clear()
+		fx_w.clear()
 		watch.new_race()
 	# 房主报了冲线：查他的成绩（规格13 §4.2）
 	watch.on_state(j, t)
+	# 房主给的放宽窗口：合进放宽表，已经记了的分落在窗口里的退回（规格13 §4.2 放宽信息兜底）
+	watch.on_fx(j.get("fx"), t)
 	var cn_ms := int(j.get("chaos_next", -1))
 	_chaos_next_t = t + cn_ms / 1000.0 if cn_ms >= 0 else 0.0
 	var ph := String(j.get("phase", "lobby"))

@@ -2301,6 +2301,8 @@ func _lantest(role: String, args: PackedStringArray) -> void:
 			await _lantest_host_selfclose(peer, plog)
 		"relay_report":
 			await _lantest_relay_report(peer, plog)
+		"hostfx_client":
+			await _lantest_hostfx_client(peer, plog)
 		_:
 			await _lantest_join(peer, plog)
 	if lan_peer_pid > 0 and OS.is_process_running(lan_peer_pid):
@@ -3668,6 +3670,84 @@ func _lantest_host_selfclose(peer: String, plog: String) -> void:
 	_ck(Guard.tampered == "" and net.watch.sac.get_score(1) < HostWatch.CLEAN_BELOW, "本机自检干净（没有 tamper，自己对自己的车检查分 %.1f < 10）" % net.watch.sac.get_score(1))
 	await _hc_blocked("Py 房主 3")
 	await _hc_kill()
+
+# --lantest=hostfx_client（规格13 §4.2 放宽信息兜底）：Python 房主每 5 秒给自己放一个火箭（极速 × 6，放宽 × 6.6），
+# 但 --drop-effect 一份 EFFECT 都不发，本机只能靠 ROOM_STATE 的 fx 放宽。本机当客户端查房主：
+# 1) fx 正常（火箭生效前窗口就到了）：host_flag 最高 < 10，没有待确认；
+# 2) --fx-late 2（窗口晚 2 秒才写进 fx，像带着它的 ROOM_STATE 一直丢）：host_flag 先到 20 进入待确认，fx 到了按原因退分、取消，不离开、不举报
+func _lantest_hostfx_client(peer: String, plog: String) -> void:
+	# 单元：fx 编码（拆出传送那段、去掉已结束的、按 t1 排、最多 16 项）、解码、按原因退分
+	var t := Net.now()
+	var rw := {0: [[t - 0.2, t + 33.0, 6.6, false, t + 2.0, 1]], 1: [[t - 0.2, t + 3.0, 1.0, false, t + 1.8, 0]], 2: [[t - 5.0, t - 1.0, 1.5, true, -1.0, 0]]}
+	var enc := HostWatch.fx_encode(rw, t)
+	_ck(str(enc) == str([[1, -200, 1800, 100, 2], [0, -200, 2000, 100, 2], [0, -200, 33000, 660, 4]]), "fx 编码：%s" % str(enc))
+	var many := {}
+	for i in 20:
+		many[i % 8] = (many.get(i % 8, []) as Array) + [[t, t + 1.0 + i, 1.2, false, -1.0, 0]]
+	var enc2 := HostWatch.fx_encode(many, t)
+	_ck(enc2.size() == 16 and int(enc2[0][2]) == 1000 and int(enc2[15][2]) == 16000, "fx 最多 16 项、按 t1 由近到远（%d 项，%d … %d）" % [enc2.size(), int(enc2[0][2]), int(enc2[-1][2])])
+	var dec := HostWatch.fx_decode(JSON.parse_string(JSON.stringify(enc)), t + 0.05)
+	var w0: Array = dec.get(0, [[0, 0, 0, false, 0, 0]])[-1]
+	_ck(dec.size() == 2 and absf(float(w0[0]) - (t - 0.15 - HostWatch.FX_PAD)) < 0.01 and is_equal_approx(float(w0[2]), 6.6) and int(w0[5]) != 0 and float(w0[4]) < 0.0,
+		"fx 解码：换成本地时刻、两头放宽 %.2f 秒、k / 效果位对（%s）" % [HostWatch.FX_PAD, str(w0)])
+	_ck(HostWatch.fx_decode([[9, 0, 1000, 100, 2], [0, 500, 100, 100, 2], ["x", 0, 1, 100, 0], [0, 0, 99999, 100, 2]], t).is_empty(), "fx 解码：槽不对 / t1 < t0 / 不是数 / 超过 60 秒的项跳过")
+	var a8 := AntiCheat.new()
+	a8.add(0, 2.0, "车速异常", t + 1.0)
+	a8.add(0, 3.0, "加速异常", t + 1.1)
+	a8.add(0, 6.0, "瞬移", t + 1.2)
+	a8.add(0, 12.0, "游戏速度被修改", t + 1.3)
+	a8.add(0, 6.0, "瞬移", t + 2.6)
+	var back := a8.forgive(0, rw[0], t + 3.0)
+	_ck(is_equal_approx(back, 11.0) and is_equal_approx(a8.get_score(0), 18.0) and a8.top_reason(0, t + 3.0) == "游戏速度被修改",
+		"按原因退分：窗口里的车速 / 加速 / 瞬移（传送 2 秒内）退回 %.0f，时钟和窗口外的瞬移不退（剩 %.0f）" % [back, a8.get_score(0)])
+	# 联机：Python 房主（局域网）
+	var mi := GameData.map_index("KuroshioCircuit")
+	Save.map = mi
+	load_map(mi)
+	goto_menu()
+	await ticks(10)
+	_on_action("lan")
+	net.watch.skip_finish = true
+	for c in [[1, [], false], [2, ["--fx-late", "2"], true]]:
+		var n := int(c[0])
+		var late := bool(c[2])
+		var logn := plog.replace(".jsonl", "_fx%d.jsonl" % n)
+		var room := "Py 兜底 %d" % n
+		var argv: Array = ["host", "--name", "PyFx%d" % n, "--room", room, "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2", "--no-items",
+			"--chaos", "--chaos-every", "5", "--chaos-delay", "1000", "--chaos-seq", "rocket", "--chaos-to", "0", "--drop-effect", "--speed", "40",
+			"--center=5000,5000,0", "--rounds", "1", "--log", logn, "--quit-after", "80"]
+		argv.append_array(c[1])
+		_lan_py(peer, argv)
+		var joined: bool = await _hc_join(room)
+		if not joined:
+			return
+		# 开跑后 18 秒：火箭在 5 / 10 / 15 秒生效；记下房主的车最快多少（看效果确实让他超过了平时的上限）
+		var t0 := Net.now()
+		var vmax := 0.0
+		while Net.now() - t0 < 18.0 and net.active():
+			await get_tree().process_frame
+			var st0: Dictionary = net.cac.st.get(0, {})
+			var pr: Dictionary = st0.get("prev", {})
+			if pr.has("vel"):
+				var v: Vector3 = pr["vel"]
+				vmax = maxf(vmax, Vector2(v.x, v.y).length())
+		var cap := net._top_ms(0) * 1.12 + 8.0
+		print("  [兜底] 第 %d 轮：host_flag 最高 %.1f，待确认 %d 次、取消 %d 次，退分 %.0f，房主车速最高 %.0f m/s（平时上限 %.0f）" % [n, net.watch.peak, net.watch.pend_n, net.watch.cancel_n, net.watch.refunded, vmax, cap])
+		_ck(net.active() and not net.watch.done, "本机没有离开房间（%s）" % ("还在" if net.active() else ui.lan_msg))
+		_ck(net._effect_seen.is_empty() and not (net.fx_w.get(0, []) as Array).is_empty(), "EFFECT 一份都没收到（房主 --drop-effect），放宽窗口是从 ROOM_STATE 的 fx 拿到的")
+		_ck(vmax > cap, "房主的车确实超过了平时的车速上限：最高 %.0f m/s（上限 %.0f）" % [vmax, cap])
+		if late:
+			_ck(net.watch.pend_n >= 1 and net.watch.cancel_n >= 1 and net.watch.refunded >= HostWatch.LEAVE_AT, "fx 晚到：host_flag 到 20 先待确认（%d 次），fx 到了退回 %.0f 分、取消（%d 次）"
+				% [net.watch.pend_n, net.watch.refunded, net.watch.cancel_n])
+		else:
+			_ck(net.watch.peak < 10.0 and net.watch.pend_n == 0, "fx 先到：host_flag 最高 %.1f（< 10），没有待确认" % net.watch.peak)
+		_ck(net.watch.host_flag() < 10.0 and not net.flagged(0), "现在 host_flag %.1f，名单上房主没有标“数据异常”" % net.watch.host_flag())
+		net_leave()
+		await _lan_wait_sec(1.0)
+		var ev := _lan_events(logn)
+		_ck(ev.has("effect_dropped") and int((ev.get("_n", {}) as Dictionary).get("effect_apply", 0)) >= 3 and not ev.has("self_violation"),
+			"Python 房主：EFFECT 一份都没发，自己的车用了 %d 个火箭，自查没有违规" % int((ev.get("_n", {}) as Dictionary).get("effect_apply", 0)))
+		await _hc_kill()
 
 # --lantest=relay_report（规格13 §4.4 / §4.6）：联网房间。Python 作弊房主（--cheat speed --no-self-check）+ 本机 + Python 客户端，
 # 两个客户端都查到房主作弊、都举报 → 中转关房，两边都收到 CLOSED host_cheat（房主也收到），房间从列表里消失

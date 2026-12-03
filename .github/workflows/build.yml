@@ -138,7 +138,9 @@ jobs:
       # 房主开挂（v2.13 §4）：hostcheat_client = Python 当作弊房主（--cheat speed / teleport / 不可能的成绩，--no-self-check），Godot 客户端查房主、
       # host_flag 到 20 自动离开、原因对、房主记进屏蔽表；正常 Python 房主（自己用道具）跑完一局 host_flag 最高 < 10；
       # host_selfclose = Python 房主自查到 20 关房 / 模拟 tamper 关房（LEAVE 带 reason host_cheat），被房主以反作弊原因冤枉踢出时的提示；
-      # relay_report = 联网房间：Python 作弊房主 + Godot + Python 客户端，两个都举报 → 中转关房，都收到 CLOSED host_cheat
+      # relay_report = 联网房间：Python 作弊房主 + Godot + Python 客户端，两个都举报 → 中转关房，都收到 CLOSED host_cheat；
+      # hostfx_client = 放宽信息兜底：Python 房主给自己放火箭但一份 EFFECT 都不发（--drop-effect），Godot 只靠 ROOM_STATE 的 fx 放宽，
+      # fx 晚到（--fx-late 2）时 host_flag 到 20 先待确认 2 秒、fx 到了退分取消，都不能判房主作弊
       - name: LAN multiplayer tests
         run: |
           set +e
@@ -150,13 +152,13 @@ jobs:
           echo "==== 中转自测（退出码 $code）"
           tail -30 "$OUT/relay_selftest.log"
           [ $code -eq 0 ] || { echo "::error::中转服务器自测没通过"; bad=1; }
-          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client items_host items_client hostcheat_client host_selfclose relay_report; do
+          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client items_host items_client hostcheat_client host_selfclose relay_report hostfx_client; do
             extra=""
             [ "$role" = items_host ] && extra="--item-seq=missile,ice_shot,anvil,thunder,ink_bomb,emp,bowling,rewind,twister,spikes,glue,fake_box,barrier,smoke,spring,ghost,star,tow,mega_nitro,warp"
             timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" --relay-url=ws://127.0.0.1:4340/ws $extra > "$OUT/lan_$role.log" 2>&1
             code=$?
             echo "==== $role（退出码 $code）"
-            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|item [a-z_]+ slot=|use ok|client flag|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大|host_cheat|屏蔽)|\[CHAOS\]|\[道具\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -260
+            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|item [a-z_]+ slot=|use ok|client flag|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大|host_cheat|屏蔽|host_flag|fx 退分)|\[CHAOS\]|\[道具\]|\[兜底\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -260
             if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; bad=1; fi
             grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; bad=1; }
           done

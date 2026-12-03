@@ -10,10 +10,16 @@ extends RefCounted
 #   到 20：本局不计（提示里写“房主数据异常，本局不计”）、联网房间先发中转的 REPORT（§4.4）、LEAVE 3 次回房间列表、
 #   提示“房主被检测到作弊（<原因>），已自动离开”、把这个房主记进本机屏蔽表 30 分钟（局域网按房主 IP + 名字，联网房间按房间号 + 房主名字），
 #   屏蔽期间列表上他的房间标“⚠ 房主刚被检测到作弊”，点加入时提示、不让加入。
+#   放宽信息兜底（防误判）：房主在 ROOM_STATE 里带 "fx"（还没结束的放宽窗口，fx_encode），客户端换成本地时刻合进放宽表（Net.fx_w），
+#   已经记了的分落在窗口里的按原因退回（AntiCheat.forgive，最多追溯 10 秒；查别的车也一样）。host_flag 到 20 先“待确认”2 秒，
+#   这期间照常收 ROOM_STATE、照常退分（host_flag 不按时间减），2 秒后仍 ≥ 20 才离开，中途掉到 20 以下就取消。
 # §4.3（房主把自己的 pick / give 也发出来，客户端给房主记账核对）这次没做：on_item 是留好的入口（现在只记房主合法 use 的时刻给效果位用）。
 # §4.5：被房主以反作弊原因踢出，而本机自检干净（没有 tamper、自己对自己的车检查分 < 10）：提示可以换个房间，并把这个房主记进屏蔽表。
 
 const LEAVE_AT := 20.0            # = AntiCheat.KICK_AT
+const CONFIRM_S := 2.0            # 到 20 以后待确认多久（§4.2 放宽信息兜底）
+const FX_MAX := 16                # ROOM_STATE 的 fx 最多几项
+const FX_PAD := 0.25              # fx 换成本地时刻时两头各放宽一点（网络抖动；CARS 和 ROOM_STATE 的延迟不完全一样）
 const CLEAN_BELOW := 10.0         # 自己对自己的车检查分低于这个算干净（§4.5）
 const BLOCK_MS := 30 * 60 * 1000  # 屏蔽表：30 分钟
 const BLOCKED_TEXT := "⚠ 房主刚被检测到作弊"
@@ -31,6 +37,10 @@ var test_off := false             # 测试：本机不查房主（--lantest=host
 var peak := 0.0                   # 这个会话里 host_flag 最高（测试看）
 var reason := ""                  # 离开的原因（测试看）
 var join_info := {}               # 加入时的房间信息：局域网 {"ip", "host_name"}；联网房间 {"code", "host"}
+var pend_t := -1.0                # host_flag 到 20、开始待确认的时刻（-1 = 没在待确认）
+var pend_n := 0                   # 测试看：这个会话里进过几次待确认
+var cancel_n := 0                 # 测试看：待确认取消过几次
+var refunded := 0.0               # 测试看：放宽信息兜底退回的分（所有槽）
 
 func _init(n: Net) -> void:
 	net = n
@@ -44,6 +54,14 @@ func reset(info := {}) -> void:
 	peak = 0.0
 	reason = ""
 	join_info = info.duplicate()
+	pend_t = -1.0
+	pend_n = 0
+	cancel_n = 0
+	refunded = 0.0
+
+# 待确认中（Net 这时不让 host_flag 按时间减）
+func pending() -> bool:
+	return pend_t >= 0.0 and not done
 
 # 新的一局（局号变了）：账、成绩查过的标记清零（分数照常按时间减）
 func new_race() -> void:
@@ -102,12 +120,97 @@ func on_state(j: Dictionary, t: float) -> void:
 			peak = maxf(peak, host_flag())
 		return
 
-# 每帧（客户端会话里）：host_flag 到 20 就离开
+# 每帧（客户端会话里）：host_flag 到 20 先待确认 CONFIRM_S 秒（这期间照常收 ROOM_STATE 的 fx 退分），仍 ≥ 20 才离开；中途掉下去就取消
 func tick(t: float) -> void:
 	if done or net.slot < 0:
 		return
-	if host_flag() >= LEAVE_AT:
+	var f := host_flag()
+	if f < LEAVE_AT:
+		if pend_t >= 0.0:
+			pend_t = -1.0
+			cancel_n += 1
+			net.log_line("host_flag 待确认取消：%.1f（放宽信息到了，退了分）" % f)
+		return
+	if pend_t < 0.0:
+		pend_t = t
+		pend_n += 1
+		net.log_line("host_flag %.1f 到 20：待确认 %.0f 秒（%s）" % [f, CONFIRM_S, net.cac.top_reason(0, t)])
+		return
+	if t - pend_t >= CONFIRM_S:
 		trigger(net.cac.top_reason(0, t))
+
+# ROOM_STATE 的 "fx"（客户端，§4.2 放宽信息兜底）：合进 Net.fx_w，已经记了的分（每个槽，含房主）落在窗口里的退回
+func on_fx(v: Variant, t: float) -> void:
+	net.fx_w = fx_merge(net.fx_w, fx_decode(v, t), t)
+	for s in net.fx_w:
+		var back := net.cac.forgive(int(s), net.fx_w[s], t)
+		if back > 0.0:
+			refunded += back
+			net.log_line("fx 退分 slot=%d -%.0f -> %.1f" % [int(s), back, net.cac.get_score(int(s))])
+
+# 房主：ROOM_STATE 的 "fx" —— 还没结束的放宽窗口，每项 [槽, t0, t1, k, f]：t0 / t1 相对现在的毫秒（t0 可以为负），
+# k = 车速上限倍率 × 100（没有车速放宽 = 100），f：1 空中、2 传送、4 效果位不算异常；最多 FX_MAX 项，按 t1 由近到远。
+# wins = Net.relax_w（槽 -> [[开始, 结束, 速度倍率, 空中, 传送到期, 允许的效果位], ...]）。传送只管开头一段（TELEPORT_GRACE）的单独成一项
+static func fx_encode(wins: Dictionary, t: float) -> Array:
+	var out: Array = []
+	for s in wins:
+		for w in wins[s]:
+			var a := float(w[0])
+			var b := float(w[1])
+			if b < t:
+				continue
+			var tp := float(w[4])
+			var k := roundi(float(w[2]) * 100.0)
+			var f := (1 if bool(w[3]) else 0) | (4 if int(w[5]) != 0 else 0) | (2 if tp >= b else 0)
+			if k != 100 or f != 0:
+				out.append([int(s), roundi((a - t) * 1000.0), roundi((b - t) * 1000.0), k, f])
+			if tp >= t and tp < b:
+				out.append([int(s), roundi((a - t) * 1000.0), roundi((tp - t) * 1000.0), 100, 2])
+	out.sort_custom(func(x, y): return int(x[2]) < int(y[2]))
+	if out.size() > FX_MAX:
+		out.resize(FX_MAX)
+	return out
+
+# 客户端：收到的 "fx" 换成本地窗口（收到时刻 + t，两头各放宽 FX_PAD），格式同 Net.relax_w：槽 -> [[开始, 结束, 速度倍率, 空中, 传送到期, 效果位], ...]。
+# 不合格的项跳过；k 限制在 1–10 倍，t 在 ±60 秒内
+static func fx_decode(v: Variant, t: float) -> Dictionary:
+	var out := {}
+	if not (v is Array):
+		return out
+	var n := 0
+	for e in v:
+		if n >= FX_MAX:
+			break
+		if not (e is Array):
+			continue
+		var a: Array = e
+		if a.size() < 5 or not (_num(a[0]) and _num(a[1]) and _num(a[2]) and _num(a[3]) and _num(a[4])):
+			continue
+		var s := int(a[0])
+		var t0 := float(a[1]) / 1000.0
+		var t1 := float(a[2]) / 1000.0
+		if s < 0 or s > 7 or t1 < t0 or t0 < -60.0 or t1 > 60.0:
+			continue
+		var f := int(a[4])
+		var b := t + t1 + FX_PAD
+		if not out.has(s):
+			out[s] = []
+		(out[s] as Array).append([t + t0 - FX_PAD, b, clampf(float(a[3]) / 100.0, 1.0, 10.0), (f & 1) != 0, b if (f & 2) != 0 else -1.0, 0xFF if (f & 4) != 0 else 0])
+		n += 1
+	return out
+
+static func _num(x: Variant) -> bool:
+	return (x is int or x is float) and is_finite(float(x))
+
+# 新收到的换掉旧的（房主每 500ms 发一次全部还没结束的）；旧的里面本地刚结束（2 秒内）的留着：晚到的车辆记录还要用
+static func fx_merge(old: Dictionary, nw: Dictionary, t: float) -> Dictionary:
+	for s in old:
+		for w in old[s]:
+			if float(w[1]) < t and float(w[1]) >= t - 2.0:
+				if not nw.has(s):
+					nw[s] = []
+				(nw[s] as Array).append(w)
+	return nw
 
 func trigger(why: String) -> void:
 	if done:
