@@ -4361,6 +4361,17 @@ func _net_v2_tests() -> void:
 	var bad_k := Guard.check_memory()
 	GameData.cars[0]["top"] = top0
 	_ck(bad_k == "car/%s/top" % String(GameData.cars[0]["id"]) and Guard.check_memory() == "", "内存影子：改了车的极速能发现（%s），改回去又对得上" % bad_k)
+	# 越野系数（规格14 §1.8，cars.json 的 off_grip / off_drag）也在影子里：改了能发现（车表里没写这个字段时加上也算改）
+	var c0: Dictionary = GameData.cars[0]
+	var had_og := c0.has("off_grip")
+	var og0: Variant = c0.get("off_grip", Car.OFF_GRIP)
+	c0["off_grip"] = float(og0) + 0.2
+	var bad_og := Guard.check_memory()
+	if had_og:
+		c0["off_grip"] = og0
+	else:
+		c0.erase("off_grip")
+	_ck(bad_og == "car/%s/off_grip" % String(c0["id"]) and Guard.check_memory() == "", "内存影子：改了车的越野抓地能发现（%s），改回去又对得上" % bad_og)
 	items.held = "oil"
 	_ck(items.held == "oil" and Guard.tampered == "", "手里道具的影子跟着正常修改走")
 	items._held_x ^= 0x5A5A

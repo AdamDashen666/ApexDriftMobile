@@ -131,13 +131,17 @@ static func mix(v: String) -> int:
 static func _mixv(v: Variant) -> int:
 	return hash(var_to_str(v)) ^ _k()
 
-# 要盯住的常数：每辆车的极速 / 加速 / 抓地 / 漂移 / 灵活倍率、操控和道具规则常数、重力
+# 要盯住的常数：每辆车的极速 / 加速 / 抓地 / 漂移 / 灵活倍率和越野系数（off_grip / off_drag，规格14 §1.8；当前车读的就是这份字典）、
+# 操控和道具规则常数（含越野的默认系数和风阻系数）、重力
 static func _watch() -> Array:
 	var out: Array = []
 	for c in GameData.cars:
 		var d: Dictionary = c
-		for f in ["accel", "top", "grip", "agility", "drift"]:
+		for f in ["accel", "top", "grip", "agility", "drift", "off_grip", "off_drag"]:
 			out.append(["car/%s/%s" % [String(d.get("id", "?")), f], d.get(f, 0.0)])
+	out.append(["Car.OFF_GRIP", Car.OFF_GRIP])
+	out.append(["Car.OFF_DRAG", Car.OFF_DRAG])
+	out.append(["Car.AERO_TOP", Car.AERO_TOP])
 	out.append(["Car.MASS", Car.MASS])
 	out.append(["Car.K_SPRING", Car.K_SPRING])
 	out.append(["Car.C_DAMP", Car.C_DAMP])
