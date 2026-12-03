@@ -38,6 +38,7 @@ var thumbs: Array = []
 var map_pts := PackedVector2Array()
 var map_min := Vector2.ZERO
 var map_scale := 1.0
+var mm_zoom := 1.0           # 规格14 §1.13：车开出赛道包围盒时小地图跟着缩小（车点不再出圈隐藏），_minimap 每帧按车的位置算
 var mm: Control
 var redraw_acc := 0.0
 var drag_slider := ""
@@ -413,6 +414,9 @@ func _draw_hud() -> void:
 		_txt(f_zh, sc.zone, Vector2(safe_l + 18, 96), 20, accent.lightened(0.25))
 	if sc.wrong and not auto_on:
 		_txt(f_zh, "逆行", Vector2(w * 0.5, 200), 40, Color(1, 0.3, 0.25, 0.6 + 0.4 * sin(t * 8.0)), HORIZONTAL_ALIGNMENT_CENTER)
+	# 检查点（规格14 §1.13）：下一个门的箭头和距离、错过门、没碰折返点就过终点、出界倒计时（race_hud.gd）
+	if not auto_on:
+		RaceHud.draw(self, main, w, h)
 	# 随机效果：轮盘 / 生效横幅 / 上方一行 / 短提示（chaos.gd 的 hud_state，只读）
 	if main.chaos != null:
 		_draw_chaos(main.chaos.hud_state(), w, h)
@@ -687,7 +691,7 @@ func _draw_mm() -> void:
 		return
 	var pts := PackedVector2Array()
 	for p in map_pts:
-		pts.append((p - map_min) * 58.0 * 1.62 * map_scale)
+		pts.append((p - map_min) * 58.0 * 1.62 * map_scale * mm_zoom)
 	pts.append(pts[0])
 	mm.draw_polyline(pts, Color(PAPER, 0.75), 2.4, true)
 
@@ -696,7 +700,14 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 		mm.position = c
 	if map_pts.is_empty():
 		return
-	var k := r * 1.62 * map_scale
+	# 车开出赛道包围盒：整张小地图缩小到车点留在圈里（规格14 §1.13，以前车点出圈就不画）
+	var cpos: Vector3 = car.global_position
+	var k0 := r * 1.62 * map_scale
+	var zw := minf(1.0, (r - 7.0) / maxf(((Vector2(cpos.z, -cpos.x) - map_min) * k0).length(), 1.0))
+	if absf(zw - mm_zoom) > 0.004:
+		mm_zoom = zw
+		mm.queue_redraw()
+	var k := k0 * mm_zoom
 	if main.net_on():
 		for s in main.puppets:
 			var pp: Node3D = main.puppets[s]
@@ -706,11 +717,10 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 				if mp.distance_to(c) < r + 6.0:
 					draw_circle(mp, 4.4, INK)
 					draw_circle(mp, 3.2, PAPER)
-	var pos := car.global_position
-	var m := c + (Vector2(pos.z, -pos.x) - map_min) * k
-	if m.distance_to(c) < r + 6.0:
-		draw_circle(m, 5.0, INK)
-		draw_circle(m, 3.8, accent)
+	RaceHud.minimap_gates(self, main, c, k, map_min)
+	var m := c + (Vector2(cpos.z, -cpos.x) - map_min) * k
+	draw_circle(m, 5.0, INK)
+	draw_circle(m, 3.8, accent)
 
 # ------------------------------------------------------------------ 菜单
 func _panel(r: Rect2, al := 0.62) -> void:
@@ -1029,7 +1039,8 @@ func _draw_help() -> void:
 		"自动漂移：每个弯都漂、带 360°，碰任意驾驶键接管，跑完一圈复位",
 		"训练场：复位键原地扶正，1 秒内连按两次回起点并复原所有道具", "支持蓝牙手柄：左摇杆转向，RT 油门，LT 刹车，A 手刹",
 		"漂移加速：漂得越久，出弯加速越猛（Lv1–3）；撞墙会大幅掉速并失速一会儿，贴墙直冲反而慢",
-		"联机竞速道具：开过道具箱拿到道具，点“道具”键用（键盘 E、手柄 LB）：氮气、油渍、震荡雷、冲击波、护盾"]
+		"联机竞速道具：开过道具箱拿到道具，点“道具”键用（键盘 E、手柄 LB）：氮气、油渍、震荡雷、冲击波、护盾",
+		RaceHud.HELP_LINE]
 	if Desk.active:
 		lines[0] = "键盘：W / ↑ 油门，S / ↓ 刹车（停住后再按是倒车），A D / ← → 转向，空格 手刹"
 		lines[1] = "R 复位，C 换视角，Esc / P 暂停，回车开始 / 继续，F 全屏，E 用道具"

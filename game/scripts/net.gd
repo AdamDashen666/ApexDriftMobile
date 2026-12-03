@@ -21,7 +21,7 @@ const REC_MAX_VEL := 1000.0
 const ITEM_RESEND := [0.0, 0.15, 0.35, 0.6, 1.0]   # 道具事件 1 秒内发 5 次（收的人按 id 去重）
 const REGIVE_S := 6.0             # 账本里还拿着道具又来捡同一个箱子：这么多秒内重发原来的 give，之后（或换了箱子）清账重抽
 const MAX_ROOMS := 32            # 局域网房间列表最多记多少个
-const CONTENT := "2.13"
+const CONTENT := "2.14"          # 内容版本（规格14 §0：三端一样；PROTO 和 60 字节车辆记录不变）
 const DISCOVER := 1
 const ROOM := 2
 const JOIN := 3
@@ -73,7 +73,8 @@ var guard: Guard               # 本机自检（子节点）
 # 安全 / 反作弊
 var ac := AntiCheat.new()      # 房主：判定每个客户端（槽 0 = 自查自己的车）
 var cac := AntiCheat.new()     # 客户端：检查收到的每辆车，只在名单 / 名牌上标记
-var track_len := 0.0           # 赛道长（main 设；自由驾驶 / 没加载完 = 0 → 不查进度和成绩）
+var track_len := 0.0           # 赛道长 L_route（main 设，规格14 §1.12；自由驾驶 / 没加载完 = 0 → 不查进度和成绩）
+var track_min := 0.0           # 最短合法路线 L_min（main 设；只给成绩下限用，0 = 按 track_len）
 var mac_bad := 0               # MAC 不对丢掉的包（测试看）
 var item_bad := 0              # 核对不过丢掉的道具事件（测试看）
 var viol_count := 0            # 房主：记过的违规条数（测试看：违规分每秒减 1，只看分数看不出中间有没有记过）
@@ -194,6 +195,17 @@ func _ready() -> void:
 
 static func now() -> float:
 	return Time.get_ticks_usec() / 1000000.0
+
+# 内容版本 a ≤ b（"2.13" ≤ "2.14"，按点分的整数逐段比）
+static func version_le(a: String, b: String) -> bool:
+	var pa := a.split(".")
+	var pb := b.split(".")
+	for i in maxi(pa.size(), pb.size()):
+		var x := int(pa[i]) if i < pa.size() else 0
+		var y := int(pb[i]) if i < pb.size() else 0
+		if x != y:
+			return x < y
+	return true
 
 static func plat() -> String:
 	match OS.get_name():
@@ -1457,11 +1469,12 @@ func _host_player(j: Dictionary, ip: String, p: int, s: int) -> void:
 	if ch:
 		_touch()
 
-# 成绩：物理上不可能（全程比极速 × 1.12 还快），或报冲线时他最近的进度不到 3 圈 − 300 米。不知道赛道长时不查
+# 成绩：物理上不可能（完成时间 < 圈数 × L_min ÷ (极速 × 1.12)，规格14 §1.12），或报冲线时他最近的进度不到 3 圈 × L_route − 300 米。不知道赛道长时不查
 func _finish_bad(s: int, fin: int) -> bool:
 	if track_len <= 0.0 or ac.skip_finish:
 		return false
-	return fin < 3.0 * track_len / (_top_ms(s) * 1.12) * 1000.0 or ac.recent_dist(s, now()) < 3.0 * track_len - 300.0
+	var lmin := track_min if track_min > 0.0 else track_len
+	return fin < 3.0 * lmin / (_top_ms(s) * 1.12) * 1000.0 or ac.recent_dist(s, now()) < 3.0 * track_len - 300.0
 
 func _host_car(pl: PackedByteArray, s: int) -> void:
 	var r := read_rec(pl.slice(0, REC))

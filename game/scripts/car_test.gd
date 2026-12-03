@@ -32,6 +32,7 @@ static func strip(main: Node) -> StaticBody3D:
 	var bx := BoxShape3D.new()
 	bx.size = Vector3(10000.0, 2.0, 80.0)
 	cs.shape = bx
+	cs.set_meta("road", true)              # 测试路面算路面（规格14 §1.8：不带 road 元数据的地面都算越野）
 	body.add_child(cs)
 	body.position = Vector3(3000.0, 499.0, 0.0)
 	w.add_child(body)

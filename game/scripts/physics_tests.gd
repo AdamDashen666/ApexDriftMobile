@@ -65,16 +65,18 @@ static func run(m) -> void:
 	car.in_hand = false
 	await m.get_tree().physics_frame
 
-# 当前地图（竞速图）最急的弯：100 / 216 km/h 入弯，贴墙 vs 正常线
+# 当前地图（竞速图）最急的弯：100 / 216 km/h 入弯，贴墙 vs 正常线。
+# 规格14 §1.1 起游戏里没有护墙：测试自己立一道虚拟护墙（car.wall_lat = 路面半宽 8.95，_walls 按横偏夹车，和以前的护墙一样），测完拆掉
 static func wall_hug(m) -> bool:
 	var car: Car = m.car
 	var w: World = m.world
 	var tr: Track = w.track
-	var wall := float(w.meta.get("wall", 0.0))
+	var wall := Track.ROAD_HW
 	var map_name := String(GameData.MAPS[int(m.loaded_map)]["id"])
-	if tr == null or tr.n < 30 or wall <= 0.0:
-		m._ck(false, "贴墙过弯：%s 不是带护墙的竞速图" % map_name)
+	if tr == null or tr.n < 30:
+		m._ck(false, "贴墙过弯：%s 不是竞速图" % map_name)
 		return false
+	car.wall_lat = wall
 	# 最急的弯：60 米（20 个采样）窗口里曲率和的绝对值最大
 	var best := 0
 	var bk := 0.0
@@ -136,6 +138,7 @@ static func wall_hug(m) -> bool:
 		m._ck(ok2, "拿墙当刹车 %s（最急弯，入弯 %.0f km/h）：朝弯心打方向、全油门、从不刹车 %s（算撞击 %d 次、起飞 %d 次、最低 %.0f km/h）vs 正常线用时 %.2fs → 用时比 %.2f（要 > %.2f）" % [
 			map_name, kmh0, rd_txt, int(rd["imp"]), int(rd["launch"]), float(rd["vmin"]), nt, rr, RIDE_T_RATIO])
 		all_ok = all_ok and ok2
+	car.wall_lat = 0.0
 	return all_ok
 
 # 从 s0（横偏 lat0）以 v0（m/s）沿赛道出发，按 mode（NORMAL / HUG / RIDE）开 meas 米（最多 CAP_S 秒），返回那时的车速、用时等

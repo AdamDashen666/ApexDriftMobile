@@ -116,6 +116,7 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 		var sh := ConcavePolygonShape3D.new()
 		sh.set_faces(road)
 		cs.shape = sh
+		cs.set_meta("road", true)          # 规格14 §1.8：带 road 元数据的碰撞形状是路面，其余（地形、障碍）是越野（Car.is_road_hit）
 		body.add_child(cs)
 	if meta.get("free", false):
 		var cs2 := CollisionShape3D.new()
@@ -125,6 +126,7 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 		bx.size = Vector3(float(b[1]) - float(b[0]) + 4.0, 4, float(b[3]) - float(b[2]) + 4.0)
 		cs2.shape = bx
 		cs2.position = Vector3((float(b[0]) + float(b[1])) * 0.5, -2, (float(b[2]) + float(b[3])) * 0.5)
+		cs2.set_meta("road", true)         # 游乐场平台算路面（规格14 §1.8）
 		body.add_child(cs2)
 		for mi in solids:
 			var cs3 := CollisionShape3D.new()
@@ -133,6 +135,7 @@ func _collision(road: PackedVector3Array, solids: Array) -> void:
 			sh3.set_faces(mi.mesh.get_faces())
 			cs3.shape = sh3
 			cs3.transform = mi.transform   # 切块的网格节点不在原点
+			cs3.set_meta("road", true)     # Solid_ 坡道 / 土路算路面
 			body.add_child(cs3)
 
 # ------------------------------------------------------------------ 植被

@@ -50,7 +50,8 @@ static func table_check() -> String:
 			or int(jd.get("no_repeat", 0)) != ChaosTable.NO_REPEAT or absf(float(jd.get("relax_pad_s", 0)) - ChaosTable.RELAX_PAD) > 1e-9 \
 			or absf(float(jd.get("teleport_grace_s", 0)) - ChaosTable.TELEPORT_GRACE) > 1e-9:
 		return "常数不一样"
-	if String(jd.get("content", "")) != Net.CONTENT or ChaosTable.CONTENT != Net.CONTENT:
+	# 表的内容版本 = json 的（表是从它生成的），且不晚于本机内容版本（v2.14 没改随机效果表：表还是 2.13，Net 是 2.14）
+	if String(jd.get("content", "")) != ChaosTable.CONTENT or not Net.version_le(ChaosTable.CONTENT, Net.CONTENT):
 		return "内容版本不对：json %s / 表 %s / Net %s" % [String(jd.get("content", "")), ChaosTable.CONTENT, Net.CONTENT]
 	var internal: Array = []
 	var pub: Array = []
@@ -187,7 +188,7 @@ static func _python(L: float, hw: float) -> Dictionary:
 
 static func layout(m) -> String:
 	var tr: Track = m.world.track
-	var hw: float = (m.car as Car).wall_lat
+	var hw: float = Track.ROAD_HW
 	var fuji := String(GameData.MAPS[0]["id"])
 	_print_layout(fuji, tr.length, hw, tr)
 	var kt := Track.new()
@@ -283,15 +284,14 @@ static func _shot_only(m, c: Chaos, id: String, shots: String) -> String:
 	var parked := ["tornado", "black_hole", "meteor", "ufo", "bomb", "police"]
 	await Chaos._place(m, c, 0.0 if parked.has(id) else 60.0, 30.0)
 	Chaos._fake_near(m)
-	var prog: float = m.score.progress_m(m.world.track)
 	var extra := {"seed": SEED}
 	match id:
 		"tornado":
-			extra["s"] = prog + 30.0
+			extra["s"] = Chaos._prog_ahead(m, 30.0)
 		"black_hole":
-			extra["s"] = prog + 25.0
+			extra["s"] = Chaos._prog_ahead(m, 25.0)
 		"police":
-			extra["s"] = prog - 25.0
+			extra["s"] = Chaos._prog_ahead(m, -25.0)
 	var who: Array = [0, 1]
 	if ["decoys", "monster", "ufo", "bomb", "inferno"].has(id):
 		who = [1]
@@ -359,7 +359,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 		"oil_field":
 			var os := -1.0
 			var olat := 0.0
-			for row in ChaosWorld.oil_layout(SEED, tr.length, car.wall_lat, _p(id)):
+			for row in ChaosWorld.oil_layout(SEED, tr.length, Track.ROAD_HW, _p(id)):
 				var r0: Array = row
 				if _in_straight(float(r0[0]), 40.0, 40.0, tr):
 					os = float(r0[0])
@@ -387,7 +387,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var tl := 0.0
 			var sd3 := SEED
 			for k in 400:
-				for cd in ChaosWorld.traffic_layout(SEED + k, tr.length, car.wall_lat, _p(id)):
+				for cd in ChaosWorld.traffic_layout(SEED + k, tr.length, Track.ROAD_HW, _p(id)):
 					var c0: Dictionary = cd
 					if _in_straight(fposmod(float(c0["s"]), tr.length), 40.0, 120.0, tr):
 						ts = fposmod(float(c0["s"]), tr.length)
@@ -453,6 +453,8 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			if not (car.cx_fence_hits >= f1 and vb3 > 0.0 and va3 < vb3 * 0.85 and absf(lat_a) < fence + 0.6 and fvis and out_ok):
 				return "撞栏没扣速 / 没拦住"
 		"pinball":
+			# 规格14 §1.1 起游戏里没有护墙：测试自己立一道虚拟护墙（car.wall_lat = 路面半宽，和以前的护墙一样），测完拆掉
+			car.wall_lat = Track.ROAD_HW
 			await _place_h(m, c, 100.0, 30.0, 5.0, 0.35)
 			var a: Dictionary = await _wall_run(m, 1.2)
 			await _place_h(m, c, 100.0, 30.0, 5.0, 0.35)
@@ -460,6 +462,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var b0p := car.cx_bounces
 			var i0 := car.wall_impacts
 			var b: Dictionary = await _wall_run(m, 1.2)
+			car.wall_lat = 0.0
 			_msg("100 km/h 斜 20° 撞护墙：平时 %.0f → %.0f km/h（失速 %.2f 秒）；弹球 %.0f → %.0f km/h（失速 %.2f 秒，反弹 %d 次，算撞墙 %d 次）" % [
 				float(a["vb"]) * 3.6, float(a["va"]) * 3.6, float(a["stun"]), float(b["vb"]) * 3.6, float(b["va"]) * 3.6, float(b["stun"]), car.cx_bounces - b0p, car.wall_impacts - i0])
 			if not (bool(a["hit"]) and bool(b["hit"]) and car.cx_bounces > b0p and car.wall_impacts == i0 and float(b["va"]) > float(b["vb"]) * 0.9 and float(b["stun"]) <= 0.0
@@ -467,9 +470,9 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 				return "弹球护墙不对"
 		"tornado":
 			await Chaos._place(m, c, 0.0, 60.0, 0.0)
-			var prog: float = m.score.progress_m(tr)
 			var p0 := car.global_position
-			Chaos._apply(c, id, [0], {"s": prog + 60.0, "seed": SEED})
+			# EFFECT 的 s 是路线米（规格14 §1.11）：要“前方 60 米”就把前方 60 米的样条位置换成进度
+			Chaos._apply(c, id, [0], {"s": Chaos._prog_ahead(m, 60.0), "seed": SEED})
 			var l0 := _stat(c, "lift")
 			var hmax := 0.0
 			var t_l := -1.0
@@ -489,8 +492,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 				return "没被拉近 / 卷起"
 		"black_hole":
 			await Chaos._place(m, c, 60.0, 30.0, 0.0)
-			var prog2: float = m.score.progress_m(tr)
-			Chaos._apply(c, id, [0], {"s": prog2 + 70.0, "seed": SEED})
+			Chaos._apply(c, id, [0], {"s": Chaos._prog_ahead(m, 70.0), "seed": SEED})
 			var e0 := _stat(c, "eat")
 			var pb := 0.0
 			var pa := 0.0
@@ -498,20 +500,27 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var va4 := 0.0
 			for i in 7 * 120:
 				Chaos._inputs(car, 0.3, 0.0, Chaos._steer_to_track(m), false)
-				var pr: float = m.score.progress_m(tr)
+				var pr: float = Chaos._race_s(m)
 				var spd4 := car.speed
 				await m.get_tree().physics_frame
 				if _stat(c, "eat") > e0:
 					pb = pr
 					vb4 = spd4
 					await Chaos._frames(m, 3)
-					pa = m.score.progress_m(tr)
+					tr.query(car.global_position, -1)
+					pa = tr.q_s
 					va4 = car.speed
 					break
 			var vis2 := cw._hole_n.visible
-			_msg("黑洞在前方 70 米：最大吸力 %.1f m/s²，吞噬后比赛进度 %+.1f m（要 −%.0f ± 10），车速 %.0f → %.0f km/h（留 %.0f%%），黑洞画出来 %s" % [
-				_statf(c, "pull_max"), pa - pb, float(_p(id)["back"]), vb4 * 3.6, va4 * 3.6, float(_p(id)["keep_speed"]) * 100.0, vis2])
-			if not (_stat(c, "eat") == e0 + 1 and absf(pa - pb + float(_p(id)["back"])) < 10.0 and va4 < vb4 * 0.55 and _statf(c, "pull_max") > 1.0):
+			# 规格14 §1.11：从自己的进度换成的样条位置往回挪 back 米（不跨门 0）
+			var want4 := -float(_p(id)["back"])
+			var sc4: Score = m.score
+			if sc4.race.on:
+				var u4 := sc4.race.cp.u_of(pb)
+				want4 = maxf(u4 + want4, minf(u4, 30.0)) - u4
+			_msg("黑洞在前方 70 米：最大吸力 %.1f m/s²，吞噬后沿赛道 %+.1f m（要 %+.0f ± 10），车速 %.0f → %.0f km/h（留 %.0f%%），黑洞画出来 %s" % [
+				_statf(c, "pull_max"), tr.ds(pa, pb), want4, vb4 * 3.6, va4 * 3.6, float(_p(id)["keep_speed"]) * 100.0, vis2])
+			if not (_stat(c, "eat") == e0 + 1 and absf(tr.ds(pa, pb) - want4) < 10.0 and va4 < vb4 * 0.55 and _statf(c, "pull_max") > 1.0):
 				return "没被吸近 / 吞噬不对"
 		"meteor":
 			# 自己的随机数（seed + 槽号）：第一颗流星的偏移 = sqrt(第二个数) × scatter，找一个落在 4.5 米以内的
@@ -682,6 +691,9 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			if not (bn2.begins_with("道具雨") and ended2 and still >= 5 and left == 0):
 				return "道具雨画面不对"
 		"cannon":
+			# 这里测非竞速的老规则（沿赛道切线制导、往中线收，落回路上）；竞速里朝下一个门的制导在 --racetest 里测（规格14 §1.11）
+			var sc5: Score = m.score
+			sc5.laps_total = 0
 			await Chaos._place(m, c, 30.0, 20.0, 3.0)
 			Chaos._apply(c, id, [0])
 			var air := 0.0
@@ -700,10 +712,14 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 					lat_l = tr.q_lat
 					break
 			await Chaos._land(m, 2.0)
-			_msg("从横向 +3 m 发射：腾空 %.2f 秒、最高离地 %.1f m，落地横向 %+.2f m（护墙 ±%.2f）" % [air, hmax3, lat_l, car.wall_lat])
-			if not (hmax3 > 8.0 and air > 2.0 and landed and absf(lat_l) < car.wall_lat - 1.0):
+			sc5.laps_total = 3
+			_msg("从横向 +3 m 发射：腾空 %.2f 秒、最高离地 %.1f m，落地横向 %+.2f m（路面半宽 ±%.2f）" % [air, hmax3, lat_l, Track.ROAD_HW])
+			if not (hmax3 > 8.0 and air > 2.0 and landed and absf(lat_l) < Track.ROAD_HW - 1.0):
 				return "大炮没打起来 / 落在赛道外"
 		"parachute":
+			# 同人间大炮：这里测非竞速的老规则，竞速里朝下一个门在 --racetest 里测
+			var sc6: Score = m.score
+			sc6.laps_total = 0
 			await Chaos._place(m, c, 30.0, 10.0, 0.0)
 			Chaos._apply(c, id, [0])
 			var air2 := 0.0
@@ -717,6 +733,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 				elif air2 > 1.0:
 					break
 			await Chaos._land(m, 2.0)
+			sc6.laps_total = 3
 			_msg("跳伞：滞空 %.2f 秒（要 > 5），开伞 %d 次、伞画出来 %s" % [air2, _stat(c, "chute"), canopy])
 			if not (air2 > 5.0 and canopy and _stat(c, "chute") >= 1):
 				return "滞空不够"

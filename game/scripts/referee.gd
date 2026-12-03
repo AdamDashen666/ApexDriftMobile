@@ -6,11 +6,13 @@ extends Node
 #   用和联机房主检查同一套代码（AntiCheat.check）和阈值：
 #   - 车速：水平速度 > 极速 × 1.12 + 8 m/s，每条 +2；
 #   - 瞬移：两条记录位置差 > |v|·dt × 1.5 + 6 米，+6；
-#   - 加速 / 进度：只在 3 圈计时查（移动版没有这个模式：传 racing = false、赛道长 0，同一套代码，不会触发）。
+#   - 加速 / 进度：只在竞速模式（score.race.on：竞速、有门）查，赛道长 = L_route，进度 = 路线米（规格14 §1.5 / §1.12）；别的模式传 racing = false、赛道长 0。
 #   复位（R、双击 R、掉出地图）和开局摆车都走 car.teleport：看到 car.teleports 变了就“记下复位”，之后 2 秒不查瞬移 / 进度 / 加速；
 #   撞墙起飞（car.launches 变了）后 1.5 秒、空中、落地后 0.5 秒不查加速。
 #   违规分每秒 −1，到 20 = 本次成绩无效：原因取最近 10 秒里分数最多的一项，这一局不写任何纪录（Save.record 看 session_void），
-#   HUD 上方提示一次“本次成绩不计入纪录：<原因>”，结算界面也写上。圈速下限：完成一圈的用时 < 赛道长 ÷ (极速 m/s × 1.12 + 8) 直接无效。
+#   HUD 上方提示一次“本次成绩不计入纪录：<原因>”，结算界面也写上。圈速下限：竞速模式（按顺序过检查点计圈，Score.race_lap）完成一圈的用时
+#   < L_min ÷ (极速 m/s × 1.12 + 8) 直接无效（规格14 §1.12：L_min = 按顺序过每个门的最短路线，抄近路合法）。非竞速模式的圈（还是按样条过半圈 + 过线，
+#   去掉空气墙后能抄得很短，也不进任何纪录）不查。
 #   自动漂移、联机都不跑。本机自检发现修改（Guard.tampered）时这一局也作废（游戏速度被修改 / 数值被修改）。
 #   裁判的时钟 = 物理时间累加（暂停时 dt = 0 不走），和 CI 的 --fixed-fps 一致；物理时间和真实时间对不上由下面的完整性检查管。
 #
@@ -67,7 +69,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_steps0 = Engine.max_physics_steps_per_frame
 	if main != null:
-		(main.score as Score).lap_done.connect(_on_lap)
+		(main.score as Score).race_lap.connect(_on_lap)
 
 # ------------------------------------------------------------------ 一局开始 / 回主菜单：分数、无效状态清零
 func new_session() -> void:
@@ -90,7 +92,7 @@ func score() -> float:
 static func top_ms(car: Car) -> float:
 	return float(car.info.get("top", 400.0)) / 3.6
 
-# 一圈最少要多少秒：赛道长 ÷ (极速 m/s × 1.12 + 8)；不知道车型按 400 km/h
+# 一圈最少要多少秒：L_min ÷ (极速 m/s × 1.12 + 8)（规格14 §1.12）；不知道车型按 400 km/h
 static func lap_min(track_len: float, top_kmh := 400.0) -> float:
 	return track_len / (top_kmh / 3.6 * 1.12 + 8.0)
 
@@ -143,9 +145,14 @@ func tick(dt: float, playing: bool, paused: bool) -> void:
 		relax["teleport"] = true
 	if gt - _launch_t < LAUNCH_GRACE or gt - _air_t < LAND_GRACE:
 		relax["air"] = true
-	var r := {"slot": 0, "flags": 0, "time": int(gt * 1000.0) & 0xFFFFFFFF, "pos": Net.to_ue(car.global_position),
-		"vel": Net.to_ue(car.visual_vel()), "dist": 0.0, "fx": 0}
-	for v in ac.check(0, r, gt, top_ms(car), 0.0, false, [], {}, false, false, relax):
+	# 竞速模式（按顺序过检查点，规格14）：进度检查按 L_route 和路线米的进度（和联机房主同一套）；别的模式不查进度 / 加速
+	var sc: Score = main.score
+	var racing := sc.race.on and not sc.finished
+	var tl: float = sc.race.cp.route_m if racing else 0.0
+	var dist: float = sc.progress_m(main.world.track) if racing else 0.0
+	var r := {"slot": 0, "flags": Net.F_GROUNDED if car.grounded >= 2 else 0, "time": int(gt * 1000.0) & 0xFFFFFFFF, "pos": Net.to_ue(car.global_position),
+		"vel": Net.to_ue(car.visual_vel()), "dist": dist, "fx": 0}
+	for v in ac.check(0, r, gt, top_ms(car), tl, racing, [], {}, false, false, relax):
 		var sc := ac.add(0, float(v[1]), String(v[0]), gt)
 		if log_on:
 			print("[REF] %s +%d -> %.1f" % [String(v[0]), int(v[1]), sc])
@@ -154,15 +161,15 @@ func tick(dt: float, playing: bool, paused: bool) -> void:
 	peak = maxf(peak, ac.get_score(0))
 	peak_all = maxf(peak_all, peak)
 
-# 完成一圈（Score.lap_done）：比圈速下限快 = 圈速不可能
-func _on_lap(sec: float) -> void:
+# 竞速模式完成一圈（Score.race_lap）：比圈速下限（L_min）快 = 圈速不可能
+func _on_lap(sec: float, _lap_no := 0) -> void:
 	if main == null or not _on:
 		return
 	var w: World = main.world
-	if w == null or w.track == null or w.track.length <= 0.0:
+	if w == null or w.track == null or w.track.cp == null or w.track.cp.min_m <= 0.0:
 		return
 	var car: Car = main.car
-	var lim := lap_min(w.track.length, float(car.info.get("top", 400.0)))
+	var lim := lap_min(w.track.cp.min_m, float(car.info.get("top", 400.0)))
 	if log_on:
 		print("[REF] 一圈 %.2f 秒（下限 %.2f）" % [sec, lim])
 	if sec < lim:

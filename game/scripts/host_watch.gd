@@ -110,8 +110,10 @@ func on_state(j: Dictionary, t: float) -> void:
 		if fin < 0:
 			return
 		fin_checked = true
+		# 规格14 §1.12：时间下限按 L_min（最短合法路线），进度按 L_route
 		var L := net.track_len
-		var too_fast := fin < 3.0 * L / (net._top_ms(0) * 1.12) * 1000.0
+		var lmin := net.track_min if net.track_min > 0.0 else L
+		var too_fast := fin < 3.0 * lmin / (net._top_ms(0) * 1.12) * 1000.0
 		var too_short := net.cac.recent_dist(0, t) < 3.0 * L - 300.0
 		if too_fast or too_short:
 			net.cac.add(0, LEAVE_AT, "成绩不可能", t)

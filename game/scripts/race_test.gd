@@ -1,0 +1,828 @@
+class_name RaceTest
+extends RefCounted
+# --racetest（规格14 §1.15，无窗口；CI 用 --fixed-fps 120 跑）：检查点 / 计圈 / 进度 / 挪车 / 复位 / 出界 / 落水 / 掉落 / 越野 / 逆行 / 反作弊 / 碰撞池。
+# 门的个数、位置一律从 res://assets/data/checkpoints.json 来（K 个门，线门 / 点区）；过门的逻辑另用一套假的门（4 个线门 + 1 个点区）测。
+# 每项一行 “  ok   …” / “  FAIL …”，最后一行 “RACETEST PASS|FAIL fails=N”。
+
+static var fails := 0
+static var m: Node
+
+static func _ck(ok: bool, msg: String) -> void:
+	print(("  ok   " if ok else "  FAIL ") + msg)
+	if not ok:
+		fails += 1
+
+static func _frames(n: int) -> void:
+	for i in n:
+		await m.get_tree().physics_frame
+
+static func run(main: Node) -> void:
+	m = main
+	fails = 0
+	m.external = true
+	Save.sound = false
+	(m.sfx as Sfx).enabled = false
+	print("[RACE] 规格14 检查点 / 自由开测试")
+	_unit_gates()
+	_unit_progress()
+	_unit_misc()
+	await _data_check()
+	await _auto_laps()
+	_shortcut()
+	_air_accel()
+	await _offroad()
+	await _resets()
+	await _warps()
+	await _obstacles()
+	m.area_force = false
+	m.external = true
+	print("RACETEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
+
+# ------------------------------------------------------------------ 假的门（UE 坐标）：边长约 400 m 的一圈，4 个线门 + 1 个点区
+static func _fake_cp() -> Checkpoints:
+	var d := {"gates": [
+		{"p": [0.0, 0.0, 10.0], "d": [1.0, 0.0], "hw": 12.0, "zlo": -4.0, "zhi": 60.0, "s": 0.0},
+		{"p": [400.0, 100.0, 10.0], "d": [0.0, 1.0], "hw": 12.0, "zlo": -4.0, "zhi": 60.0, "s": 400.0},
+		{"kind": "zone", "p": [300.0, 400.0, 10.0], "r": 30.0, "zlo": -4.0, "zhi": 60.0, "hidden": true, "s": 800.0},
+		{"p": [-100.0, 200.0, 10.0], "d": [0.0, -1.0], "hw": 12.0, "zlo": -4.0, "zhi": 60.0, "s": 1300.0}],
+		"area": [[-500.0, -500.0], [900.0, -500.0], [900.0, 900.0], [-500.0, 900.0]], "hard_m": 40.0, "water_z": 0.0, "floor_z": -50.0,
+		"dry": [{"poly": [[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 50.0]], "zlo": -20.0, "zhi": 5.0}]}
+	return Checkpoints.from_dict("Fake", d, null)
+
+# Godot 坐标的点（UE x, UE y, 高度）
+static func _g(x: float, y: float, h := 10.0) -> Vector3:
+	return Vector3(x, h, y)
+
+# 车中心沿折线每 step 米走一步，返回事件（不算 NONE）
+static func _walk(rg: RaceGates, pts: Array, lap_ok := true, step := 2.0) -> Array:
+	var ev: Array = []
+	for i in range(1, pts.size()):
+		var a: Vector3 = pts[i - 1]
+		var b: Vector3 = pts[i]
+		var n := maxi(1, ceili(a.distance_to(b) / step))
+		for k in range(1, n + 1):
+			var e := rg.step(a.lerp(b, float(k) / float(n)), 0, lap_ok)
+			if e != RaceGates.NONE:
+				ev.append(e)
+	return ev
+
+static func _fresh(cp: Checkpoints, p: Vector3) -> RaceGates:
+	var rg := RaceGates.new()
+	rg.begin(cp, p, 0)
+	return rg
+
+static func _unit_gates() -> void:
+	var cp := _fake_cp()
+	var S := RaceGates.START
+	var G := RaceGates.GATE
+	var LP := RaceGates.LAP
+	var EA := RaceGates.EARLY
+	_ck(cp.k == 4 and cp.is_zone(2) and cp.ghide[2] == 1 and not cp.is_zone(0), "假门：4 个（门 2 是不画门的点区）")
+	# 正常一圈：门 0 → 门 1 → 点区 → 门 3 → 门 0
+	var lap := [_g(-20, 0), _g(20, 0), _g(400, 60), _g(400, 140), _g(300, 400), _g(-100, 240), _g(-100, 160), _g(-60, 0), _g(20, 0)]
+	var rg := _fresh(cp, lap[0])
+	var ev := _walk(rg, lap)
+	_ck(ev == [S, G, G, G, LP] and rg.next == 1 and rg.last == 0, "正常一圈：事件 %s（出发、过门 1、碰到点区、过门 3、完成一圈）" % str(ev))
+	# 漏一个门（不碰点区）：再过门 0 不算一圈
+	var skip := [_g(-20, 0), _g(20, 0), _g(400, 60), _g(400, 140), _g(-100, 240), _g(-100, 160), _g(-60, 0), _g(20, 0)]
+	rg = _fresh(cp, skip[0])
+	ev = _walk(rg, skip)
+	_ck(ev == [S, G, EA] and rg.next == 2, "漏了点区：门 3 不算、再过门 0 不算一圈（事件 %s，下一个门还是 %d）" % [str(ev), rg.next])
+	# 在终点线前掉头再冲过去（出发后倒着回到线后，再往前冲）：不算一圈
+	var back := [_g(-20, 0), _g(20, 0), _g(60, 0), _g(-30, 0), _g(30, 0)]
+	rg = _fresh(cp, back[0])
+	ev = _walk(rg, back)
+	_ck(ev == [S, EA] and rg.next == 1, "出发后在终点线前掉头再冲过去：不算一圈（事件 %s）" % str(ev))
+	# 倒着过不算；从门外绕过去不算（从门前 80 m 开始：开始时就在门 0 前面 60 m 以内会当作已经出发）
+	rg = _fresh(cp, _g(80, 0))
+	ev = _walk(rg, [_g(80, 0), _g(-20, 0)])
+	var ev2 := _walk(rg, [_g(-20, 20), _g(20, 20)])
+	_ck(ev.is_empty() and ev2.is_empty() and not rg.started, "倒着过门 0、从门外（横向 20 m，半宽 12）绕过去：都不算（%s / %s）" % [str(ev), str(ev2)])
+	# 飞过门：zhi 以内算，以上不算
+	rg = _fresh(cp, _g(-20, 0, 60.0))
+	ev = _walk(rg, [_g(-20, 0, 60.0), _g(20, 0, 60.0)])
+	var rg2 := _fresh(cp, _g(-20, 0, 75.0))
+	ev2 = _walk(rg2, [_g(-20, 0, 75.0), _g(20, 0, 75.0)])
+	_ck(ev == [S] and ev2.is_empty(), "飞过门 0：高 50 m（zhi 60 以内）算 %s，高 65 m 不算 %s" % [str(ev), str(ev2)])
+	# 高速一步跨过点区：这一步的线段穿过半径 30 m 的圈就算；擦边 35 m 不算
+	rg = _fresh(cp, lap[0])
+	_walk(rg, [_g(-20, 0), _g(20, 0), _g(400, 60), _g(400, 140)])
+	var e1 := rg.step(_g(240, 400), 0, true)
+	var e2 := rg.step(_g(360, 400), 0, true)
+	rg2 = _fresh(cp, lap[0])
+	_walk(rg2, [_g(-20, 0), _g(20, 0), _g(400, 60), _g(400, 140)])
+	var f1 := rg2.step(_g(240, 435), 0, true)
+	var f2 := rg2.step(_g(360, 435), 0, true)
+	_ck(e1 == RaceGates.NONE and e2 == G and rg.next == 3 and f2 == RaceGates.NONE and rg2.next == 2, "高速一步 120 m 跨过点区：穿过圈 %d、擦边 35 m 不算 %d / %d" % [e2, f1, f2])
+	# 这一圈不到 15 秒：不算（门 0 还是下一个门）
+	rg = _fresh(cp, lap[0])
+	ev = _walk(rg, lap, false)
+	_ck(ev == [S, G, G, G, RaceGates.SHORT] and rg.next == 0, "不到 15 秒的一圈不算：%s，下一个门还是门 0" % str(ev))
+	# 复位 / 挪车的那一步（car.teleports 变了）不算过门
+	rg = _fresh(cp, _g(-20, 0))
+	var t1 := rg.step(_g(30, 0), 1, true)
+	_ck(t1 == RaceGates.NONE and not rg.started, "传送的那一步跨过门 0：不算")
+	# 逆行（越野）：速度方向和“车 → 下一个门中心”夹角 > 120°，连续 1 秒以上才算；路附近按切线判
+	rg = _fresh(cp, _g(-20, 0))
+	_walk(rg, [_g(-20, 0), _g(20, 0)])
+	var w := false
+	var w_t := 0.0
+	for i in 150:
+		w = rg.wrong_way(1.0 / 120.0, false, false, _g(100, -50), Vector3(-30, 0, 0), 108.0)
+		if w and w_t == 0.0:
+			w_t = float(i + 1) / 120.0
+	var w2 := rg.wrong_way(1.0 / 120.0, false, false, _g(100, -50), Vector3(30, 0, 0), 108.0)
+	var w3 := rg.wrong_way(1.0 / 120.0, true, true, _g(100, -50), Vector3(30, 0, 0), 108.0)
+	_ck(w_t > 0.99 and w_t < 1.05 and not w2 and w3, "越野逆行：背着下一个门开 %.2f 秒后才显示，朝着门开就没有；在路附近按切线判 %s" % [w_t, w3])
+
+static func _unit_progress() -> void:
+	var cp := _fake_cp()
+	var lap := [_g(-20, 0), _g(20, 0), _g(400, 60), _g(400, 140), _g(300, 400), _g(-100, 240), _g(-100, 160), _g(-60, 0), _g(20, 0)]
+	var rg := _fresh(cp, _g(-30, 0))
+	_ck(absf(rg.progress(1) + 30.0) < 0.01, "还没出发：进度 = −到门 0 线段的距离（%.2f）" % rg.progress(1))
+	# 沿一圈走：过门时进度连续（跳 < 1.5 m）、每一步进度增长 ≤ 1.18 × 走的水平距离（§1.2 的几何要求）
+	var lapn := 1
+	var prev := rg.progress(1)
+	var worst := 0.0
+	var jump := 0.0
+	var p_prev: Vector3 = lap[0]
+	for i in range(1, lap.size()):
+		var a: Vector3 = lap[i - 1]
+		var b: Vector3 = lap[i]
+		var n := maxi(1, ceili(a.distance_to(b) / 0.5))
+		for k in range(1, n + 1):
+			var p := a.lerp(b, float(k) / float(n))
+			var e := rg.step(p, 0, true)
+			if e == RaceGates.LAP:
+				lapn += 1
+			var pr := rg.progress(lapn)
+			var dh := Vector2(p.x - p_prev.x, p.z - p_prev.z).length()
+			if e != RaceGates.NONE:
+				jump = maxf(jump, absf(pr - prev))
+			elif dh > 0.01:
+				worst = maxf(worst, (pr - prev) / dh)
+			prev = pr
+			p_prev = p
+	_ck(jump < 1.0 and worst <= 1.18, "进度：过门那一步（0.5 m 一步）跳 %.2f m（连续），段内增长最多 %.2f × 走的距离（≤ 1.18）" % [jump, worst])
+	_ck(lapn == 2 and rg.progress(2) >= cp.route_m - 0.01 and rg.progress(2) < cp.route_m + 30.0, "一圈后进度 = L_route + 段内（%.1f，L_route %.1f）" % [rg.progress(2), cp.route_m])
+	# 复位到最后过的门：b_ref 按门中心重新取，进度回到 R_k
+	rg.put(1, true, cp.gp[1], 0)
+	_ck(absf(rg.progress(1) - cp.R[1]) < 0.5 and rg.next == 2, "复位到门 1：进度 = R_1（%.1f / %.1f），下一个门 2" % [rg.progress(1), cp.R[1]])
+	# swap：按对方的进度算出他最后过的门
+	rg.take_over(cp.R[3] + 5.0, 1, cp.gp[3] + Vector3(0, 0, -6), 0)
+	var ok1 := rg.started and rg.last == 3 and rg.next == 0
+	rg.take_over(-20.0, 1, _g(-20, 0), 0)
+	_ck(ok1 and not rg.started and rg.next == 0, "swap：接过对方的状态（对方进度过了 R_3 → 最后过的门 3；对方还没出发 → 还没出发）")
+
+static func _unit_misc() -> void:
+	var cp := _fake_cp()
+	_ck(cp.out_m(_g(100, 100)) == 0.0 and absf(cp.out_m(_g(930, 100)) - 30.0) < 0.01 and absf(cp.out_m(_g(-560, -580)) - 100.0) < 0.01, "比赛区域：区域里 0，越出 30 m / 角上 (60, 80) 外 100 m")
+	_ck(cp.in_dry(_g(20, 20, 0.0)) and not cp.in_dry(_g(20, 20, 8.0)) and not cp.in_dry(_g(80, 20, 0.0)), "干区：多边形里、高度范围内才算")
+	cp.L = 1000.0
+	cp.no_place = [Vector2(100.0, 200.0), Vector2(205.0, 260.0), Vector2(950.0, 30.0)]
+	var a := cp.place_s(150.0)
+	var b := cp.place_s(50.0)
+	var c := cp.place_s(990.0)
+	var d := cp.place_s(1150.0)
+	_ck(is_equal_approx(a, 265.0) and is_equal_approx(b, 50.0) and is_equal_approx(c, 1035.0) and is_equal_approx(d, 1265.0), "no_place：150 → %.0f（顺延进下一个区间再顺延），50 不动，990 → %.0f（跨过终点的区间），1150 → %.0f" % [a, c, d])
+
+# ------------------------------------------------------------------ 真实数据（各竞速图）
+static func _race_maps() -> Array:
+	var out: Array = []
+	for i in GameData.MAPS.size():
+		if not (GameData.MAPS[i] as Dictionary).has("id"):
+			continue
+		var cp0 := Checkpoints.for_map(String(GameData.MAPS[i]["id"]), null)
+		if cp0 != null and cp0.k >= 2:
+			out.append(i)
+	return out
+
+static func _data_check() -> void:
+	var maps := _race_maps()
+	_ck(maps.size() >= 3, "checkpoints.json：%d 张竞速图有门（preset %s）" % [maps.size(), str(Checkpoints.raw().get("preset", "?"))])
+	for mi in maps:
+		m.load_map(mi)
+		m.goto_menu()
+		await _frames(3)
+		var w: World = m.world
+		var tr := w.track
+		var cp := tr.cp
+		var id := String(GameData.MAPS[mi]["id"])
+		var match_ok := true
+		var near_ok := true
+		for g in cp.k:
+			match_ok = match_ok and absf(tr.ds(cp.gs[g], cp.gs_ue[g] * tr.length / cp.spline_ue)) <= Checkpoints.MATCH_M + 0.01
+			near_ok = near_ok and sqrt(tr.dist2(tr.nearest(cp.gp[g], -1), cp.gp[g])) < 15.0
+		_ck(cp.k >= 2 and not cp.is_zone(0) and cp.route_m > 0.0 and cp.min_m > 0.0 and cp.min_m <= cp.route_m + 0.01 and match_ok and near_ok,
+			"%s：%d 个门、L_route %.0f、L_min %.0f、本端样条 %.0f（UE %.0f），门对到本端样条上（±60 m）、门中心在样条旁" % [id, cp.k, cp.route_m, cp.min_m, tr.length, cp.spline_ue])
+		# 单机发车位、联机 8 个发车格都在门 0 后面（门宽以内）
+		var bad: Array = []
+		m.place_at_start()
+		await _frames(1)
+		if cp.along(0, (m.car as Car).global_position) >= 0.0:
+			bad.append("单机")
+		for sl in Net.MAX_PLAYERS:
+			m._net_place(sl)
+			var p: Vector3 = (m.car as Car).global_position
+			if cp.along(0, p) >= 0.0:
+				bad.append(sl)
+		m.ghost_until = 0.0
+		_ck(bad.is_empty(), "%s：单机发车位和 8 个联机发车格都在门 0 后面（在门前面的：%s）" % [id, str(bad)])
+		# 进度 ↔ 样条位置：来回换一致；u 按门的顺序不减
+		var rt := 0.0
+		for k in 12:
+			var ss := fposmod(cp.gs[0] + tr.length * (float(k) + 0.37) / 12.0, tr.length)
+			rt = maxf(rt, absf(tr.ds(cp.prog_to_s(cp.s_to_prog(ss, 1)), ss)))
+		var mono := true
+		for g in range(1, cp.k):
+			mono = mono and cp.gu[g] > cp.gu[g - 1]
+		_ck(rt < 0.05 and mono, "%s：进度 ↔ 样条位置来回换差 %.3f m，门沿样条按顺序" % [id, rt])
+		# 道具箱：没有 item_gates 时照 v2.13 放在样条 20 / 50 / 80%
+		var bp := Items.box_points(tr)
+		var bx_ok := bp.size() == 12
+		if cp.item_gates.size() < 3 and bx_ok:
+			tr.query(bp[0], -1)
+			bx_ok = absf(tr.ds(tr.q_s, tr.length * 0.2)) < 3.0
+		_ck(bx_ok, "%s：12 个道具箱（%s）" % [id, "item_gates 的门上" if cp.item_gates.size() >= 3 else "样条 20 / 50 / 80%"])
+	# 游乐场：没有门，有区域 / 水面 / 掉落高度；联机里只开自由驾驶
+	var pk := GameData.map_index("TrainingPark")
+	var cpk := Checkpoints.for_map("TrainingPark", null)
+	_ck(cpk != null and cpk.k == 0 and cpk.area.size() >= 3 and cpk.has_water, "游乐场：没有门，有比赛区域（%d 点）、水面 %.1f m" % [cpk.area.size() if cpk != null else 0, cpk.water_y if cpk != null else 0.0])
+	m.load_map(pk)
+	m.goto_menu()
+	await _frames(2)
+	var pc: Car = m.car
+	_ck(pc.wall_lat == 0.0 and pc.bounds.size.x <= 0.0, "去掉空气墙：竞速图 wall_lat = 0、游乐场 bounds 清空（%.2f / %s）" % [pc.wall_lat, str(pc.bounds)])
+
+# 黑潮：自动驾驶（运动学，沿规划的走线）跑 3 圈多一点：计圈对、冲线后进度 = 3 × L_route，进度连续、增长不超过车速，房主的车辆检查（30Hz）违规 0
+static func _auto_laps() -> void:
+	var mi := GameData.map_index("KuroshioCircuit")
+	m.load_map(mi)
+	m.goto_menu()
+	await _frames(3)
+	var car: Car = m.car
+	var tr: Track = (m.world as World).track
+	var sc: Score = m.score
+	sc.reset()
+	sc.laps_total = 3
+	car.set_car(0, 0)
+	var ac := AntiCheat.new()
+	var top := float(car.info["top"]) / 3.6
+	var viol: Array = []
+	var laps_seen: Array = []
+	sc.lap_done.connect(func(sec: float): laps_seen.append(sec))
+	var fr := 0
+	var ms := 0
+	var worst := 0.0
+	var prev_d := 0.0
+	var prev_p := Vector3.INF
+	var t_go := 0
+	var finished_at := -1
+	for run_i in 4:
+		m.place_at_start()
+		await _frames(2)
+		sc.race_check(tr, car, false)
+		var a: AutoRun = m._plan_auto()
+		car.start_auto(a)
+		ac.reset_checks()
+		prev_p = Vector3.INF
+		while not a.done and fr < 120 * 600:
+			await m.get_tree().physics_frame
+			fr += 1
+			ms += 8
+			sc.update(1.0 / 120.0, car, tr, false)
+			var p := car.global_position
+			var d := sc.progress_m(tr)
+			if prev_p.is_finite():
+				var dh := Vector2(p.x - prev_p.x, p.z - prev_p.z).length()
+				if dh > 0.05 and not sc.finished:
+					worst = maxf(worst, (d - prev_d) / dh)
+			prev_p = p
+			prev_d = d
+			if fr % 4 == 0:
+				var r := {"slot": 1, "flags": Net.F_GROUNDED, "time": ms, "pos": Net.to_ue(p), "vel": Net.to_ue(car.visual_vel()), "dist": d, "fx": 0}
+				for v in ac.check(1, r, float(ms) / 1000.0, top, sc.route_len(tr), true, [], {}, false, false):
+					viol.append(String(v[0]))
+			if sc.finished and finished_at < 0:
+				finished_at = fr
+			if run_i == 3 and sc.finished:
+				break
+		car.stop_auto(false)
+	var fin_prog := sc.progress_m(tr)
+	_ck(sc.finished and laps_seen.size() == 3 and sc.lap == 3, "黑潮自动驾驶 4 段：完成 %d 圈（%s 秒），冲线 %s" % [laps_seen.size(), str(laps_seen), sc.finished])
+	_ck(absf(fin_prog - 3.0 * tr.cp.route_m) < 0.01, "冲线后进度固定为 3 × L_route（%.1f / %.1f）" % [fin_prog, 3.0 * tr.cp.route_m])
+	_ck(worst <= 1.18 and viol.is_empty(), "正常跑三圈：进度增长最多 %.2f × 车走的距离（≤ 1.18），房主的车辆检查违规 %s" % [worst, str(viol)])
+	sc.reset()
+
+# 抄近路（纯逻辑，按真实门位）：车中心按 60 m/s 走直线 门 0 后 → 各门中心 → 回到门 0 后再冲过去；计圈对、进度检查（30Hz 车辆记录）违规 0
+static func _shortcut() -> void:
+	for mi in _race_maps():
+		var id := String(GameData.MAPS[mi]["id"])
+		var tr := Track.new()
+		tr.setup(GameData._json("res://assets/maps/%s/map.json" % id))
+		var cp := Checkpoints.for_map(id, tr)
+		var d0 := Vector3(cp.gd[0].x, 0.0, cp.gd[0].y)
+		var pts: Array = [cp.gp[0] - d0 * 30.0, cp.gp[0] + d0 * 15.0]
+		for g in range(1, cp.k):
+			pts.append(cp.gp[g])
+		pts.append(cp.gp[0] - d0 * 40.0)
+		pts.append(cp.gp[0] + d0 * 15.0)
+		var rg := RaceGates.new()
+		rg.begin(cp, pts[0], 0)
+		var ac := AntiCheat.new()
+		var v := 60.0
+		var t := 0.0
+		var fr := 0
+		var lap := 1
+		var lap_t := 0.0
+		var evs: Array = []
+		var viol: Array = []
+		for i in range(1, pts.size()):
+			var a: Vector3 = pts[i - 1]
+			var b: Vector3 = pts[i]
+			var dir := (b - a).normalized()
+			var n := maxi(1, ceili(a.distance_to(b) / (v / 120.0)))
+			for k in range(1, n + 1):
+				var p := a.lerp(b, float(k) / float(n))
+				t += 1.0 / 120.0
+				lap_t += 1.0 / 120.0
+				fr += 1
+				var e := rg.step(p, 0, lap_t > 15.0)
+				if e != RaceGates.NONE:
+					evs.append(e)
+				if e == RaceGates.LAP:
+					lap += 1
+					lap_t = 0.0
+				if fr % 4 == 0:
+					var r := {"slot": 1, "flags": Net.F_GROUNDED, "time": int(t * 1000.0), "pos": Net.to_ue(p), "vel": Net.to_ue(dir * v), "dist": rg.progress(lap), "fx": 0}
+					for x in ac.check(1, r, t, 102.0, cp.route_m, true, [], {}, false, false):
+						viol.append(String(x[0]))
+		var want: Array = [RaceGates.START]
+		for g in range(1, cp.k):
+			want.append(RaceGates.GATE)
+		want.append(RaceGates.LAP)
+		_ck(evs == want and viol.is_empty(), "%s 抄近路（门 0 → 各门中心 → 门 0 走直线，%.0f m，%.1f 秒）：事件 %s，进度检查违规 %s" % [id, cp.route_m, t, str(evs), str(viol)])
+
+# 飞坡：空中（没有着地位）和落地后 0.5 秒内水平速度涨得快不算加速异常（规格14 §1.12）；一直在地上照样算
+static func _air_accel() -> void:
+	var ac := AntiCheat.new()
+	var viol: Array = []
+	var t := 0.0
+	var x := 0.0
+	var v := 40.0
+	for i in 120:
+		t += 1.0 / 30.0
+		var gr := t < 1.0 or t > 2.0
+		if t > 2.0 and t < 2.3:
+			v += 60.0 / 30.0          # 落地后 0.3 秒里 +18 m/s（60 m/s²）
+		x += v / 30.0
+		var r := {"slot": 1, "flags": Net.F_GROUNDED if gr else 0, "time": int(t * 1000.0), "pos": Vector3(x, 0.0, 0.0), "vel": Vector3(v, 0.0, 0.0), "dist": x, "fx": 0}
+		for e in ac.check(1, r, t, 102.0, 5000.0, true, [], {}, false, false):
+			viol.append(String(e[0]))
+	var ac2 := AntiCheat.new()
+	var viol2: Array = []
+	t = 0.0
+	x = 0.0
+	v = 40.0
+	for i in 120:
+		t += 1.0 / 30.0
+		if t > 2.0 and t < 2.3:
+			v += 60.0 / 30.0
+		x += v / 30.0
+		var r := {"slot": 1, "flags": Net.F_GROUNDED, "time": int(t * 1000.0), "pos": Vector3(x, 0.0, 0.0), "vel": Vector3(v, 0.0, 0.0), "dist": x, "fx": 0}
+		for e in ac2.check(1, r, t, 102.0, 5000.0, true, [], {}, false, false):
+			viol2.append(String(e[0]))
+	_ck(viol.is_empty() and viol2.has("加速异常"), "飞坡落地后 0.3 秒 +18 m/s：不算（%s）；一直在地上同样的加速算加速异常（%s）" % [str(viol), str(viol2)])
+
+# ------------------------------------------------------------------ 越野（规格14 §1.8）
+# 测试地面：游乐场上空。路面板（带 road 元数据）y = 500、越野板 y = 800，各 x −2000…8000、z ±40；陡坡板 35° 往 +X 下
+static func _plate(nm: String, center: Vector3, size: Vector3, road: bool, tilt := 0.0) -> StaticBody3D:
+	var w: Node = m.world
+	var old := w.get_node_or_null(nm)
+	if old != null:
+		return old as StaticBody3D
+	var body := StaticBody3D.new()
+	body.name = nm
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.15
+	body.physics_material_override = pm
+	var cs := CollisionShape3D.new()
+	var bx := BoxShape3D.new()
+	bx.size = size
+	cs.shape = bx
+	if road:
+		cs.set_meta("road", true)
+	body.add_child(cs)
+	body.transform = Transform3D(Basis(Vector3(0, 0, 1), -tilt), center)
+	w.add_child(body)
+	return body
+
+static func _offroad() -> void:
+	m.load_map(GameData.map_index("TrainingPark"))
+	m.goto_menu()
+	var car: Car = m.car
+	_plate("RoadStrip", Vector3(3000.0, 499.0, 0.0), Vector3(10000.0, 2.0, 80.0), true)
+	_plate("OffStrip", Vector3(3000.0, 799.0, 0.0), Vector3(10000.0, 2.0, 80.0), false)
+	await _frames(3)
+	print("[RACE] 越野：平地草上的极速 / 路面极速（默认 off_grip 0.72、off_drag 1.6 时要 70%–75%）")
+	for i in GameData.cars.size():
+		var c: Dictionary = GameData.cars[i]
+		car.set_car(i, 0)
+		car.assist = 0
+		car.locked = false
+		var top := float(c["top"]) / 3.6
+		car.teleport(Vector3(-1800.0, 800.1, 0.0), 0.0, Vector3(top * 0.72, 0.0, 0.0))
+		var rw := 9
+		var ow := 0
+		for k in int(14.0 * 120.0):
+			car.in_throttle = 1.0
+			car.in_brake = 0.0
+			car.in_steer = 0.0
+			car.in_hand = false
+			await m.get_tree().physics_frame
+			if k > 30:
+				rw = mini(rw, car.road_wheels)
+				ow = maxi(ow, car.off_wheels)
+		var ratio := car.speed / top
+		var dflt := not c.has("off_grip") and not c.has("off_drag")
+		var msg := "%s：草上 %.0f km/h / 极速 %.0f km/h = %.1f%%（着地车轮都算越野：路面 %d、越野 %d）" % [String(c["name"]), car.kmh, float(c["top"]), ratio * 100.0, rw, ow]
+		if dflt:
+			_ck(ratio >= 0.70 and ratio <= 0.75 and rw == 0 and ow == 4, msg)
+		else:
+			print("  ...  %s（off_grip %.2f / off_drag %.2f，按 §6 各车的目标）" % [msg, float(c.get("off_grip", Car.OFF_GRIP)), float(c.get("off_drag", Car.OFF_DRAG))])
+	# 路面板上同样的车：车轮都算路面，极速照旧
+	car.set_car(0, 0)
+	car.teleport(Vector3(-1800.0, 500.1, 0.0), 0.0, Vector3(90.0, 0.0, 0.0))
+	for k in int(9.0 * 120.0):
+		car.in_throttle = 1.0
+		car.in_steer = 0.0
+		await m.get_tree().physics_frame
+	_ck(car.road_wheels == 4 and car.kmh > float(car.info["top"]) * 0.97, "路面板：4 个车轮都在路面上（%d），极速照旧 %.0f km/h" % [car.road_wheels, car.kmh])
+	# 红枫最陡的坡（取 35°）全油门往下冲：越野阻力让车速检查（极速 × 1.12 + 8）不报
+	var slope_len := 1800.0
+	var tilt := deg_to_rad(35.0)
+	var top_c := Vector3(-500.0, 1800.0, 600.0)
+	_plate("Slope", top_c + Vector3(cos(tilt), -sin(tilt), 0.0) * slope_len * 0.5 + Vector3(sin(tilt), cos(tilt), 0.0) * -1.0, Vector3(slope_len, 2.0, 80.0), false, tilt)
+	await _frames(2)
+	car.set_car(0, 0)
+	car.assist = 0
+	var start := top_c + Vector3(cos(tilt), -sin(tilt), 0.0) * 30.0 + Vector3(0.0, 0.3, 0.0)
+	car.teleport(start, 0.0, Vector3(cos(tilt), -sin(tilt), 0.0) * 10.0)
+	await _frames(2)
+	car.global_transform = Transform3D(Basis(Vector3(0, 0, 1), -tilt), start)
+	var ac := AntiCheat.new()
+	var top_ms := float(car.info["top"]) / 3.6
+	var vmax := 0.0
+	var viol: Array = []
+	var ms := 0
+	for k in int(16.0 * 120.0):
+		car.in_throttle = 1.0
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+		car.in_hand = false
+		await m.get_tree().physics_frame
+		ms += 8
+		var hv := Vector2(car.linear_velocity.x, car.linear_velocity.z).length()
+		vmax = maxf(vmax, hv)
+		if k % 4 == 0:
+			var r := {"slot": 1, "flags": Net.F_GROUNDED if car.grounded >= 2 else 0, "time": ms, "pos": Net.to_ue(car.global_position), "vel": Net.to_ue(car.linear_velocity), "dist": 0.0, "fx": 0}
+			for v in ac.check(1, r, float(ms) / 1000.0, top_ms, 0.0, true, [], {}, false, false):
+				viol.append(String(v[0]))
+		if car.global_position.x > top_c.x + slope_len * cos(tilt) - 60.0:
+			break
+	_ck(vmax < top_ms * 1.12 + 8.0 and viol.is_empty(), "35° 越野陡坡全油门往下冲：水平车速最高 %.0f km/h（车速检查上限 %.0f），违规 %s" % [vmax * 3.6, (top_ms * 1.12 + 8.0) * 3.6, str(viol)])
+	# 漂移计分（§1.8）：至少两个车轮在路面上才累计；路面上起漂、开进越野地，四个车轮都在越野超过 1 秒这串照常结算（入账，不算断连击）
+	var sc: Score = m.score
+	sc.reset()
+	_plate("Mixed", Vector3(0.0, 1199.0, 0.0), Vector3(4000.0, 2.0, 400.0), true)
+	var off_half := _plate("MixedOff", Vector3(2100.0, 1199.0, 0.0), Vector3(200.0, 2.0, 400.0), false)
+	await _frames(2)
+	car.teleport(Vector3(1940.0, 1200.1, 0.0), 0.0, Vector3(34.0, 0.0, 0.0))
+	await _frames(24)
+	var t_on := 0.0
+	var cur_max := 0.0
+	var banked_at := -1.0
+	var off_at := -1.0
+	var total0 := sc.total
+	var lost := false
+	sc.callout.connect(func(s: String, _k: int):
+		if s.begins_with("撞墙"):
+			lost = true)
+	for k in int(4.0 * 120.0):
+		var tt := float(k) / 120.0
+		car.in_throttle = 1.0
+		car.in_steer = -1.0 if tt < 0.35 else -0.8
+		car.in_hand = tt < 0.35
+		await m.get_tree().physics_frame
+		sc.update(1.0 / 120.0, car, null, false)
+		if sc.drifting:
+			t_on += 1.0 / 120.0
+			cur_max = maxf(cur_max, sc.current)
+		if off_at < 0.0 and car.off_wheels == 4:
+			off_at = tt
+		if banked_at < 0.0 and off_at >= 0.0 and not sc.drifting and sc.total > total0:
+			banked_at = tt
+	var gap := banked_at - off_at if banked_at >= 0.0 and off_at >= 0.0 else -1.0
+	_ck(cur_max > 100.0 and off_at >= 0.0 and gap > 0.95 and gap < 1.6 and not lost, "路面上起漂（攒到 %.0f 分），%.2f 秒时四个车轮都开进越野地，%.2f 秒后这串结算入账（总分 +%d），没有算断连击" % [cur_max, off_at, gap, sc.total - total0])
+	off_half.queue_free()
+	# 全在越野地上：漂不出分
+	sc.reset()
+	car.teleport(Vector3(-1800.0, 800.1, 0.0), 0.0, Vector3(34.0, 0.0, 0.0))
+	await _frames(24)
+	var cur2 := 0.0
+	var slip2 := 0.0
+	for k in int(2.0 * 120.0):
+		var tt := float(k) / 120.0
+		car.in_throttle = 1.0
+		car.in_steer = -1.0 if tt < 0.35 else -0.8
+		car.in_hand = tt < 0.35
+		await m.get_tree().physics_frame
+		sc.update(1.0 / 120.0, car, null, false)
+		cur2 = maxf(cur2, sc.current)
+		slip2 = maxf(slip2, car.slip_deg)
+	_ck(cur2 == 0.0 and sc.total == 0 and slip2 > 12.5, "越野地上漂移（侧滑最大 %.0f°）：不累计漂移分（%.0f）" % [slip2, cur2])
+	sc.reset()
+	car.in_throttle = 0.0
+	car.in_steer = 0.0
+	car.in_hand = false
+
+# ------------------------------------------------------------------ 复位 / 出界 / 落水 / 掉落 / 翻车（规格14 §1.6 / §1.7），富士
+static func _start_race(mi: int) -> void:
+	m.load_map(mi)
+	m.goto_menu()
+	Save.mode = 0
+	await _frames(3)
+	m.start_race(false)
+	var n := 0
+	while not m.playing() and n < 120 * 6:
+		await m.get_tree().physics_frame
+		n += 1
+	var sc: Score = m.score
+	sc.laps_total = 3
+	await _frames(3)
+
+# 摆到门 g 前 back 米（线门沿 d 往回；点区在 r 外），车头朝门、车速 v，贴地
+static func _put_before(g: int, back: float, v: float) -> void:
+	var car: Car = m.car
+	var sc: Score = m.score
+	var cp := sc.race.cp
+	var d := Vector3(cp.gd[g].x, 0.0, cp.gd[g].y)
+	var p := cp.gp[g] - d * ((cp.gr[g] if cp.is_zone(g) else 0.0) + back)
+	p.y = m._ground_y(p, 8.0, 30.0)
+	car.teleport(p + Vector3(0, 0.1, 0), atan2(d.z, d.x), d * v)
+
+# 开过门 g：摆到门前 6 米、12 m/s 开过去，等到过门（最多 2 秒）
+static func _cross(g: int) -> bool:
+	var car: Car = m.car
+	var sc: Score = m.score
+	var e0 := sc.race.events
+	_put_before(g, 6.0, 12.0)
+	for i in 240:
+		car.in_throttle = 0.3
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+		car.in_hand = false
+		await m.get_tree().physics_frame
+		if sc.race.events > e0:
+			car.in_throttle = 0.0
+			return true
+	car.in_throttle = 0.0
+	return false
+
+static func _stop() -> void:
+	var car: Car = m.car
+	for i in 60:
+		var vf := car.linear_velocity.dot(car.global_transform.basis.x)
+		car.in_throttle = 0.0
+		car.in_steer = 0.0
+		car.in_hand = false
+		car.in_brake = 1.0 if vf > 1.0 else 0.0
+		await m.get_tree().physics_frame
+	car.in_brake = 0.0
+
+# 车停在门 g 的位置上（复位后）：离门中心水平 < 2.5 m、车头朝门的方向、车速 ~0
+static func _at_gate(g: int) -> bool:
+	var car: Car = m.car
+	var sc: Score = m.score
+	var cp := sc.race.cp
+	var p := car.global_position
+	var dh := Vector2(p.x - cp.gp[g].x, p.z - cp.gp[g].z).length()
+	var dy := absf(wrapf(car.heading() - cp.gate_yaw(g), -PI, PI))
+	return dh < 2.5 and dy < 0.1 and car.speed < 1.5
+
+static func _resets() -> void:
+	var mi := GameData.map_index("FujiSakura")
+	await _start_race(mi)
+	var car: Car = m.car
+	var sc: Score = m.score
+	var rg := sc.race
+	var cp := rg.cp
+	_ck(rg.on and not rg.started and m.playing(), "单机竞速（laps_total 3）：检查点开着、还没出发")
+	# 还没出发：R 回发车位
+	var p0: Vector3 = car.global_position
+	car.teleport(p0 + Vector3(5, 0, 5), car.heading())
+	await _frames(3)
+	m._on_action("reset")
+	await _frames(3)
+	var s: Array = (m.world as World).meta["start"]
+	_ck(not rg.started and car.global_position.distance_to(Vector3(float(s[0]), float(s[1]), float(s[2]))) < 1.0, "还没出发时按复位：回发车位")
+	# 过门 0 出发；开到别处按 R：回门 0（门中心、朝 d、车速 0）
+	var ok := await _cross(0)
+	await _stop()
+	var mid := cp.prog_to_s(cp.R[0] + cp.seg[0] * 0.4)
+	var q := (m.world as World).track.point(mid, 3.0)
+	q.y = m._ground_y(q, 8.0, 30.0)
+	car.teleport(q + Vector3(0, 0.1, 0), 0.0, Vector3(20, 0, 0))
+	await _frames(5)
+	m._on_action("reset")
+	await _frames(4)
+	_ck(ok and rg.started and rg.last == 0 and _at_gate(0), "出发后在别处按复位：回最后过的门 0（门中心、朝 d、车速 %.1f）" % car.speed)
+	# 碰到折返点（门 1 …）后按 R：回那个门
+	var all_ok := true
+	for g in range(1, cp.k):
+		all_ok = all_ok and await _cross(g)
+	await _stop()
+	m._on_action("reset")
+	await _frames(4)
+	var lastg := cp.k - 1
+	_ck(all_ok and rg.last == lastg and rg.next == 0 and _at_gate(lastg), "过了门 1…%d 后按复位：回门 %d（下一个门是门 0）" % [lastg, lastg])
+	# 下面的自动复位：测试脚本直接控车（external）时平时不自动复位，这里打开
+	m.area_force = true
+	var area: RaceArea = m.area
+	# 出界：区域外 10 m 的测试平台上，5 秒倒计时到 0 复位回门；回到区域里就取消
+	var a0: Vector2 = cp.area[0]
+	var a1: Vector2 = cp.area[1]
+	var ax := maxf(a0.x, a1.x)
+	var ctr := Vector2(0.0, 0.0)
+	for v in cp.area:
+		ctr += v
+	ctr /= float(cp.area.size())
+	_plate("OutPad", Vector3(ax, 60.0, ctr.y), Vector3(120.0, 2.0, 40.0), false)
+	await _frames(2)
+	var n_out := int(area.resets.get("out", 0))
+	car.teleport(Vector3(ax + 10.0, 61.1, ctr.y), 0.0)
+	await _frames(int(2.0 * 120.0))
+	var left2 := area.out_left()
+	car.teleport(Vector3(ax - 30.0, 61.1, ctr.y), 0.0)
+	await _frames(int(0.5 * 120.0))
+	var cancel_ok := area.out_left() < 0.0 and int(area.resets.get("out", 0)) == n_out
+	car.teleport(Vector3(ax + 10.0, 61.1, ctr.y), 0.0)
+	var t_out := -1.0
+	for k in int(7.0 * 120.0):
+		await m.get_tree().physics_frame
+		if int(area.resets.get("out", 0)) > n_out:
+			t_out = float(k + 1) / 120.0
+			break
+	await _frames(3)
+	_ck(left2 > 2.8 and left2 < 3.2 and cancel_ok and t_out > 4.9 and t_out < 5.2 and _at_gate(lastg), "出界：区域外 2 秒时倒计时还剩 %.1f 秒，回到区域里取消 %s，再出去 %.2f 秒后复位回门 %d" % [left2, cancel_ok, t_out, lastg])
+	# 越出区域超过 hard_m：立即复位
+	_plate("HardPad", Vector3(ax + cp.hard_m + 40.0, 60.0, ctr.y), Vector3(60.0, 2.0, 40.0), false)
+	await _frames(2)
+	var n_hard := int(area.resets.get("hard", 0))
+	car.teleport(Vector3(ax + cp.hard_m + 20.0, 61.1, ctr.y), 0.0)
+	var t_h := -1
+	for k in 30:
+		await m.get_tree().physics_frame
+		if int(area.resets.get("hard", 0)) > n_hard:
+			t_h = k + 1
+			break
+	await _frames(3)
+	_ck(t_h > 0 and t_h <= 3 and _at_gate(lastg), "越出区域 %.0f m（hard_m %.0f）：%d 个物理帧内复位回门" % [cp.hard_m + 20.0, cp.hard_m, t_h])
+	# 落水：水面下 3 m 的测试平台上，车中心比水面低 0.5 m 以上连续 1 秒复位；在水里有水的阻力
+	if cp.has_water:
+		var wp := Vector3(ctr.x, cp.water_y - 3.0, ctr.y)
+		_plate("LakeBed", wp - Vector3(0, 1.0, 0), Vector3(400.0, 2.0, 60.0), false)
+		await _frames(2)
+		var n_w := int(area.resets.get("water", 0))
+		car.teleport(wp + Vector3(-150.0, 0.1, 0.0), 0.0, Vector3(30.0, 0.0, 0.0))
+		await _frames(3)
+		var v0 := car.speed
+		await _frames(30)
+		var dv := (v0 - car.speed) / 0.25
+		var t_w := -1.0
+		for k in int(2.0 * 120.0):
+			await m.get_tree().physics_frame
+			if int(area.resets.get("water", 0)) > n_w:
+				t_w = float(k + 34) / 120.0
+				break
+		await _frames(3)
+		_ck(dv > 3.0 + 0.02 * 20.0 * 20.0 and t_w > 0.95 and t_w < 1.25 and _at_gate(lastg), "落水：水面下 3 m，水的阻力减速 %.1f m/s²（30 m/s 起），%.2f 秒后复位回门" % [dv, t_w])
+	# 掉落：低于 floor_z 立即复位
+	var n_f := int(area.resets.get("fall", 0))
+	car.teleport(Vector3(ctr.x, cp.floor_y - 5.0, ctr.y), 0.0)
+	await _frames(3)
+	_ck(int(area.resets.get("fall", 0)) > n_f and _at_gate(lastg), "掉落：低于 floor_z（%.1f）立即复位回门" % cp.floor_y)
+	m.area_force = false
+	# 翻车 2.2 秒：自动复位回门（main 只在玩家开车时判，这一段让 main 照常处理：external 关掉）
+	_plate("FlipPad", Vector3(ctr.x, 300.0, ctr.y), Vector3(60.0, 2.0, 60.0), false)
+	await _frames(2)
+	car.teleport(Vector3(ctr.x, 301.5, ctr.y), 0.0)
+	await _frames(3)
+	car.global_transform = Transform3D(Basis(Vector3(1, 0, 0), PI), Vector3(ctr.x, 303.0, ctr.y))
+	m.external = false
+	var t_f := -1.0
+	for k in int(5.0 * 120.0):
+		await m.get_tree().physics_frame
+		if _at_gate(lastg):
+			t_f = float(k + 1) / 120.0
+			break
+	m.external = true
+	_ck(t_f > 2.0 and t_f < 3.5, "翻车：车顶着地 %.2f 秒后自动复位回门 %d" % [t_f, lastg])
+	# 跑完一圈：过门 0 = 完成一圈（这一圈超过 15 秒才算）
+	var lap0 := sc.lap
+	while sc.lap_t < 15.5:
+		await m.get_tree().physics_frame
+	var ok2 := await _cross(0)
+	_ck(ok2 and sc.lap == lap0 + 1 and rg.next == 1, "过完门 1…%d 再过门 0：完成一圈（第 %d 圈）" % [lastg, sc.lap])
+	# 小地图：车开出赛道包围盒时整张缩小（车点不出圈）
+	(m.ui as Ui).screen = "play"
+	car.teleport(Vector3(ax - 5.0, 400.0, ctr.y), 0.0)
+	for k in 6:
+		await m.get_tree().process_frame
+	_ck((m.ui as Ui).mm_zoom < 1.0, "小地图：车在离赛道很远的地方，地图缩小到 %.2f 倍（车点不出圈）" % (m.ui as Ui).mm_zoom)
+	m.goto_menu()
+
+# ------------------------------------------------------------------ 挪车（瞬移 / 时光弹 / tp_fwd / tp_back 走的 RaceGates.warp_s / warp_done，富士）
+static func _warps() -> void:
+	var mi := GameData.map_index("FujiSakura")
+	await _start_race(mi)
+	var car: Car = m.car
+	var sc: Score = m.score
+	var rg := sc.race
+	var cp := rg.cp
+	var tr: Track = (m.world as World).track
+	await _cross(0)
+	await _stop()
+	# 已出发、在第 0 段中间（u ≈ 门 1 前 300 m）：往前 400 m 越过门 1 → 门 1 记为已过；往回 600 m 退到门 1 之前 → 从门 1 重新算
+	var u1 := cp.gu[1]
+	var s_a := cp.gs[0] + u1 - 300.0
+	Chaos._race_sync(m, s_a)
+	var s_new := rg.warp_s(400.0)
+	_ck(absf(tr.ds(s_new, s_a) - 400.0) < 2.0, "往前挪：从进度换成的样条位置 +400 m（%.0f → %.0f）" % [s_a, s_new])
+	var p := tr.point(s_new, 0.0)
+	car.teleport(p + Vector3(0, 0.3, 0), tr.yaw_s(s_new))
+	rg.warp_done(s_new, car.global_position, car.teleports)
+	var fwd_ok := rg.last == 1 and rg.next == (2 % cp.k)
+	var s_b := rg.warp_s(-600.0)
+	p = tr.point(s_b, 0.0)
+	car.teleport(p + Vector3(0, 0.3, 0), tr.yaw_s(s_b))
+	rg.warp_done(s_b, car.global_position, car.teleports)
+	_ck(fwd_ok and rg.last == 0 and rg.next == 1, "往前越过门 1 记为已过（%s）；往回退到门 1 之前从门 1 重新算（最后过的门 %d）" % [fwd_ok, rg.last])
+	# 不跨门 0：离门 0 前 50 m 往前 200 m → 停在门 0 前 30 m；门 0 后 20 m 往回 200 m → 不动（往后最远门 0 后 30 m）
+	Chaos._race_sync(m, cp.gs[0] - 50.0)
+	var s_c := rg.warp_s(200.0)
+	Chaos._race_sync(m, cp.gs[0] + 20.0)
+	var s_d := rg.warp_s(-200.0)
+	Chaos._race_sync(m, cp.gs[0] + 80.0)
+	var s_e := rg.warp_s(-200.0)
+	_ck(absf(tr.ds(cp.gs[0], s_c) - 30.0) < 1.0 and absf(tr.ds(s_d, cp.gs[0]) - 20.0) < 1.0 and absf(tr.ds(s_e, cp.gs[0]) - 30.0) < 1.0,
+		"挪车不跨门 0：门前 50 m 往前 → 门前 %.1f m；门后 20 m 往回 → 门后 %.1f m（不动）；门后 80 m 往回 → 门后 %.1f m" % [tr.ds(cp.gs[0], s_c), tr.ds(s_d, cp.gs[0]), tr.ds(s_e, cp.gs[0])])
+	# 规格原文：挪车后 b_ref 在新位置重新取，进度回到 R_k（WARP_KEEP_PROGRESS 为真时接着新的样条位置）
+	Chaos._race_sync(m, s_a)
+	var s_f := rg.warp_s(100.0)
+	p = tr.point(s_f, 0.0)
+	car.teleport(p + Vector3(0, 0.3, 0), tr.yaw_s(s_f))
+	rg.warp_done(s_f, car.global_position, car.teleports)
+	var pr := sc.progress_m(tr)
+	var want := cp.s_to_prog(s_f, sc.lap) if RaceGates.WARP_KEEP_PROGRESS else float(sc.lap - 1) * cp.route_m + cp.R[rg.last]
+	_ck(absf(pr - want) < 1.0 and sc.lap == 1, "挪车后的进度 %.1f（要 %.1f），圈数不变" % [pr, want])
+	# 人间大炮 / 跳伞的空中修正朝“车 → 下一个门中心”（竞速有门时）
+	var cw: ChaosWorld = (m.chaos as Chaos)._cw
+	var dir := cw._aim_dir(tr)
+	var to := cp.gp[rg.next] - car.global_position
+	to.y = 0.0
+	_ck(cw._aim_gate and dir.dot(to.normalized()) > 0.999, "人间大炮 / 跳伞空中修正：朝下一个门中心（夹角 %.2f°）" % rad_to_deg(acos(clampf(dir.dot(to.normalized()), -1.0, 1.0))))
+	m.goto_menu()
+
+# ------------------------------------------------------------------ 碰撞池（规格14 §2.2）：60 m 内才有碰撞体，撞上去走撞墙结算
+static func _obstacles() -> void:
+	m.load_map(GameData.map_index("TrainingPark"))
+	m.goto_menu()
+	var car: Car = m.car
+	_plate("RoadStrip", Vector3(3000.0, 499.0, 0.0), Vector3(10000.0, 2.0, 80.0), true)
+	var pool := ObstaclePool.new()
+	(m.world as World).add_child(pool)
+	pool.map_id = "Test"
+	# UE 坐标（x, y = Godot z, z0 = 底面高度）：车前 60 m 一根圆柱、再远 300 m 一个长方体
+	pool.load_data({"version": 1, "cyl": [[-1700.0, 0.0, 500.0, 0.6, 3.0]], "box": [[-1400.0, 0.0, 500.0, 2.0, 2.0, 1.5, 30.0]]})
+	car.set_car(0, 0)
+	car.locked = false
+	car.teleport(Vector3(-1760.0, 500.1, 0.0), 0.0, Vector3(20.0, 0.0, 0.0))
+	await _frames(2)
+	pool.refresh(car.global_position)
+	var n1 := pool.active_n
+	var v0 := car.speed
+	var imp0 := car.wall_impacts
+	var vmin := 99.0
+	for k in 600:
+		car.in_throttle = 0.4
+		car.in_steer = 0.0
+		await m.get_tree().physics_frame
+		pool.tick(car.global_position)
+		if car.global_position.x > -1712.0:
+			vmin = minf(vmin, car.speed)
+	_ck(n1 == 1 and pool.ok and (car.wall_impacts > imp0 or vmin < v0 * 0.6),
+		"碰撞池：60 m 内只开 1 个（%d），20 m/s 撞上圆柱被挡住（撞击 %d 次，最低 %.1f m/s，最后在 x %.0f）" % [n1, car.wall_impacts - imp0, vmin, car.global_position.x])
+	pool.queue_free()

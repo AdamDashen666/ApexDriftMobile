@@ -142,7 +142,6 @@ var net: Net
 var car: Car
 var fx: ItemFx
 var track: Track
-var wall_lat := 8.95
 var on := false
 var auto_tick := false            # 测试（--itemtest）：不联机时没人每帧调 tick，自己在 _physics_process 里调
 var test_no_pick := false         # 测试：开过箱子也不捡（联机测试里本机要从箱子中间开过去，不能把房主的 --item-seq 抽走）
@@ -230,29 +229,37 @@ func my_slot() -> int:
 	return 0
 
 # ------------------------------------------------------------------ 一局开始 / 结束
-# 本局 12 个道具箱的位置（Godot 坐标，赛道面上，没加 1 米）：每圈 3 排（s = L × 0.20 / 0.50 / 0.80），每排横向 −4.5 −1.5 +1.5 +4.5，
-# 超过“护墙半宽 − 1.5 米”的收到这个值。编号 box = 排 × 4 + 列。房主也拿它核对 pick（离箱子 < 12 米）
-static func box_points(tr: Track, wall: float) -> Array:
+# 本局 12 个道具箱的位置（Godot 坐标，赛道面上，没加 1 米）：每圈 3 排，每排横向 −4.5 −1.5 +1.5 +4.5（超过“路面半宽 − 1.5 米”的收到这个值）。
+# 排的位置（规格14 §1.11）：检查点数据有 item_gates 时放在那三个门的样条位置上；没有（v2.14 正式数据只有终点门）照 v2.13 放在样条 20% / 50% / 80% 处。
+# 编号 box = 排 × 4 + 列。房主也拿它核对 pick（离箱子 < 12 米）。第二个参数没用了（以前是护墙半宽），留着兼容
+static func box_points(tr: Track, _hw := 0.0) -> Array:
 	var out: Array = []
 	if tr == null or tr.length <= 0.0:
 		return out
-	var lim := wall - 1.5 if wall > 3.0 else 99.0
-	for row in BOX_ROWS:
-		var s: float = tr.length * float(row)
+	var lim := Track.ROAD_HW - 1.5
+	var rows: Array = []
+	var cp := tr.cp
+	if cp != null and cp.k >= 2 and cp.item_gates.size() >= BOX_ROWS.size():
+		for i in BOX_ROWS.size():
+			rows.append(cp.gs[int(cp.item_gates[i])])
+	else:
+		for row in BOX_ROWS:
+			rows.append(tr.length * float(row))
+	for rs in rows:
+		var s: float = rs
 		for lat in BOX_LATS:
 			out.append(tr.point(s, clampf(float(lat), -lim, lim)))
 	return out
 
-func start(tr: Track, wall: float) -> void:
+func start(tr: Track, _hw := 0.0) -> void:
 	stop()
 	if tr == null:
 		return
 	on = true
 	track = tr
-	wall_lat = wall if wall > 0.0 else 8.95
 	seq_i = 0
 	var space := get_world_3d().direct_space_state
-	for bp in box_points(tr, wall):
+	for bp in box_points(tr):
 		var p: Vector3 = bp
 		var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, 4, 0), p - Vector3(0, 12, 0), 1)
 		var h := space.intersect_ray(q)
@@ -737,12 +744,12 @@ func track_pos(kind: String, s0: float, lat0: float, phi: float, t: float) -> Ve
 	var p: Dictionary = prm(kind)
 	var s := s0 + float(p["speed"]) * t
 	var lat := 0.0
-	var lim := maxf(0.5, wall_lat - 1.0)
+	var lim := maxf(0.5, Track.ROAD_HW - 1.0)
 	if kind == "bowling":
 		lat = signf(lat0) * maxf(0.0, absf(lat0) - float(p["center_v"]) * t)
-		lim = maxf(0.5, wall_lat - float(p["radius"]))
+		lim = maxf(0.5, Track.ROAD_HW - float(p["radius"]))
 	else:
-		lat = lat0 + float(p["sway"]) * wall_lat * sin(TAU * t / float(p["period"]) + phi)
+		lat = lat0 + float(p["sway"]) * Track.ROAD_HW * sin(TAU * t / float(p["period"]) + phi)
 	lat = clampf(lat, -lim, lim)
 	return track.point(fposmod(s, track.length), lat)
 
@@ -1031,28 +1038,37 @@ func _tow_tick() -> void:
 func tow_target() -> int:
 	return _tow_tgt if car != null and car.tow_t > 0.0 else -1
 
-# ------------------------------------------------------------------ 沿赛道挪车（瞬移 / 时光弹）：保持横向偏移（收在护墙内），车头沿赛道；
-# 圈数和进度和随机效果 tp_fwd / tp_back 一样按正常复位处理（Score 的 half_passed / last_s 按新位置改）。不发联机幽灵位：
-# 房主按放宽的“传送”窗口不查这一下（规格13 §1.4）；本机 0.6 秒内不和别人的车碰撞，免得正好落在别人车里
+# ------------------------------------------------------------------ 沿赛道挪车（瞬移 / 时光弹）：保持横向偏移（收在路面半宽 − 1.5 内），车头沿赛道。
+# 竞速（有门，规格14 §1.11）：从自己的进度换成的样条位置加减距离，不跨门 0（往前最远门 0 前 30 m，往后最远门 0 后 30 m），
+# 放好后按新位置重算门的状态、b_ref 重新取（RaceGates.warp_s / warp_done）。非竞速照旧：按离车最近的样条点，Score 的 half_passed / last_s 按新位置改。
+# 不发联机幽灵位：房主按放宽的“传送”窗口不查这一下（规格13 §1.4）；本机 0.6 秒内不和别人的车碰撞，免得正好落在别人车里
 func _warp(dist: float, margin: float) -> bool:
 	if track == null or track.length <= 0.0:
 		return false
-	var sc: Variant = main.get("score") if main != null else null
+	var sc := _score()
+	track.query(car.global_position, car.hint)
+	var lat := track.q_lat
+	if sc != null and sc.race.on:
+		_place_s(sc.race.warp_s(dist), lat, car.speed)
+		return true
 	var d := _lap_d()
 	var goal := d + dist
-	if sc is Score and (sc as Score).laps_total > 0 and (sc as Score).lap >= (sc as Score).laps_total:
+	if sc != null and sc.laps_total > 0 and sc.lap >= sc.laps_total:
 		goal = maxf(minf(goal, track.length - margin), d)       # 最后一圈：最远到终点线前 margin 米
-	track.query(car.global_position, car.hint)
-	_place_track(goal, track.q_lat, car.speed)
+	_place_track(goal, lat, car.speed)
 	return true
 
 func _rewind(back: float, keep: float) -> void:
 	if track == null or track.length <= 0.0:
 		return
 	var p0 := car.global_position
-	var d := _lap_d()
+	var sc := _score()
 	track.query(car.global_position, car.hint)
-	_place_track(d - back, track.q_lat, car.speed * keep)
+	var lat := track.q_lat
+	if sc != null and sc.race.on:
+		_place_s(sc.race.warp_s(-back), lat, car.speed * keep)
+	else:
+		_place_track(_lap_d() - back, lat, car.speed * keep)
 	car.hit_t = maxf(car.hit_t, 0.8)
 	fx.flash(p0 + Vector3(0, 0.8, 0), COLORS["rewind"], 4.0, 0.5)
 	fx.flash(car.global_position + Vector3(0, 0.8, 0), COLORS["rewind"], 4.0, 0.6)
@@ -1067,12 +1083,36 @@ func _lap_d() -> float:
 		return s - track.length
 	return s
 
-# 放到这一圈 goal 米处、横向 lat（可以为负 = 起点线后面；≥ 赛道长 = 往前跨过起点线，下一帧照常记一圈）
+func _score() -> Score:
+	var sc: Variant = main.get("score") if main != null else null
+	return (sc as Score) if sc is Score else null
+
+# 竞速：放到样条 ss 米处、横向 lat，按新位置重算门的状态（规格14 §1.11）
+func _place_s(ss: float, lat: float, spd: float) -> void:
+	var lim := maxf(0.0, Track.ROAD_HW - 1.5)
+	var la := clampf(lat, -lim, lim)
+	var p := track.point(ss, la)
+	var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, 4, 0), p - Vector3(0, 12, 0), 1)
+	var hh := get_world_3d().direct_space_state.intersect_ray(q)
+	if not hh.is_empty():
+		p.y = (hh["position"] as Vector3).y
+	car.teleport(p + Vector3(0, 0.1, 0), track.yaw_s(ss), Chaos.dir3(track, ss, la) * spd)
+	var sc := _score()
+	if sc != null:
+		sc.bank()
+		sc.race.warp_done(ss, car.global_position, car.teleports)
+	var cm: Variant = main.get("cam") if main != null else null
+	if cm is Cam:
+		(cm as Cam).snap()
+	no_bump_until = Net.now() + 0.6
+	_prev_pos = Vector3.INF
+
+# 非竞速：放到这一圈 goal 米处、横向 lat（可以为负 = 起点线后面；≥ 赛道长 = 往前跨过起点线，下一帧照常记一圈）
 func _place_track(goal: float, lat: float, spd: float) -> void:
 	var L := track.length
 	goal = clampf(goal, -L * 0.24, L * 1.2)
 	var s := fposmod(goal, L)
-	var lim := maxf(0.0, wall_lat - 1.5)
+	var lim := maxf(0.0, Track.ROAD_HW - 1.5)
 	var la := clampf(lat, -lim, lim)
 	var p := track.point(s, la)
 	track.query(p, -1)
