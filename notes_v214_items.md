@@ -17,7 +17,9 @@
 - 内容版本：race 已把 `Net.CONTENT` 改成 "2.14"，Python 参考端仍是 2.13（`main._lan_py` 跑 lantest 时把它换成 Net.CONTENT）。表检查 = json 和表都是 "2.14" 且 ≤ Net.CONTENT。
 - 协议字段：手套 / 风扇 `side` ±1、回旋镖 `v`（0–200）、奶牛群 `seed`（int）；粘弹引爆 `det {ref}`；反射镜由被打的一端判定，发 `reflect {ref, from, item, p}`，房主合成一条 `refl: 1` 的使用事件转发（记 fwd 防反射链重复）；后悔药 / 滑索的 `use` 带 `p`、`q`。
 - 偷 / 恶作剧：房主给偷的人发 `give`（box −2），恶作剧把对方的道具换成 dud；房主对被偷道具给一次性 grace，客户端 `give_filter` 只过滤偷之前发出的拾取（box ≥ 0）。活体道具箱摸到 → `give`（box −3）+ 内部效果 `box_tag`。
-- 房主核对：后悔药的 q 要离他 0.4–5.5 秒前某条车辆记录 < host_tol（`n214.pos_log`，`_check_car` 记）；滑索 |q − p| ≤ max_m + 5，读得到门表时 q 离他下一个门（按最新记录的进度）水平 ≥ stop_m − 5。客户端查房主的这两条没做（v2.13 的 HostWatch 也没做道具事件核对）。
+- 房主核对（和 UE / Python 对过）：后悔药的 p 离他最新记录 < 15 m + 0.15 × 车速、q 离他 0.4–5.5 秒前某条车辆记录 < host_tol（`n214.pos_log`）；滑索 |q − p| ≤ max_m + 5，读得到门表时 q 离他下一个门（按最新记录的进度；还没出发 = 门 0）水平 ≥ stop_m − 5。按宽限 / 竞态照收的 use 也照常做已冲线、后悔药、滑索这几项核对。客户端查房主的这几条没做（v2.13 的 HostWatch 也没做道具事件核对）。
+- 恶作剧的竞态（三端一起修）：房主 4 秒内对他发过恶作剧，账本是真道具、他用 dud，或账本是 dud、他用真道具 → 照收、账本记成用掉了、不记分（`NetItems214.prank_race_ok`，用例在 `ItemTest214.host`）。
+- 风车阵的横杆：免疫的（子弹头 bit5 / 幽灵道具、无敌星、地狱火、侧闪的无敌）直接穿过去，不推、不算冷却；立柱照撞墙算。
 - 子弹头直接用 `ghost_t` 点 bit5（不碰撞、免疫、不捡箱子，同幽灵道具）；后悔药回去后进度接着存的进度算（`RaceGates._put_prog`，同 race 的挪车规则）。
 - 安全气囊：`bag_t` 期间 `_launch` / `_wall_penalty` 不生效，撞墙 / 撞车走 `_bag_bounce`。
 

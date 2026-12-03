@@ -14,6 +14,7 @@ extends RefCounted
 
 const RACE_USE := ["undo", "bullet", "zipline"]   # 另要在比赛中、没冲线（同 warp）
 const POS_KEEP := 6.0
+const PRANK_RACE_S := 4.0       # 恶作剧的竞态：对他发过恶作剧之后这么久内，dud / 真道具对不上照收
 
 var net: Net
 var grace := {}                # 槽 -> [[道具, 到期时刻, "steal" / "prank"], ...]
@@ -24,6 +25,7 @@ var box := {}                  # 活体道具箱 {target, act, end, next, cancel
 var box_cd := {}               # 槽 -> 上次摸到的时刻
 var events: Array = []         # 测试看：[种类, 槽, 详情]
 var pos_log := {}              # 槽 -> [[时刻, 位置（UE）], ...]：最近 6 秒的车辆记录（后悔药的 q 核对用）
+var prank_at := {}             # 槽 -> 房主最近一次对他发恶作剧的时刻（恶作剧的竞态，prank_race_ok）
 
 func _init(n: Net) -> void:
 	net = n
@@ -37,6 +39,7 @@ func reset() -> void:
 	box_cd.clear()
 	events.clear()
 	pos_log.clear()
+	prank_at.clear()
 
 # ------------------------------------------------------------------ 核对（_item_check 调）
 # 新字段：返回 "" = 没问题
@@ -85,8 +88,9 @@ func check_use(s: int, it: String, j: Dictionary, rec: Dictionary) -> String:
 			if rec.is_empty():
 				return "还没有车辆记录"
 			var rp: Vector3 = rec["pos"]
-			if Vector2(p.x - rp.x, p.y - rp.y).length() >= 15.0:
-				return "后悔药：离车太远"
+			var rv: Vector3 = rec.get("vel", Vector3.ZERO)
+			if Vector2(p.x - rp.x, p.y - rp.y).length() >= 15.0 + 0.15 * Vector2(rv.x, rv.y).length():
+				return "后悔药：离车太远"           # 容差 15 m + 0.15 × 车速（最新记录可能晚一点，三端一致）
 			var tol := float((ItemTable.find("undo").get("p", {}) as Dictionary).get("host_tol", 25.0))
 			var now := Net.now()
 			for e in pos_log.get(s, []):
@@ -105,13 +109,25 @@ func check_use(s: int, it: String, j: Dictionary, rec: Dictionary) -> String:
 				return "滑索太长"
 			var cp := _cp()
 			if cp != null and cp.k >= 2 and cp.route_m > 0.0 and not rec.is_empty():
-				var dist := float(rec.get("dist", -1.0))
-				if dist >= 0.0:
-					var nx := (cp.seg_of(fposmod(dist, cp.route_m)) + 1) % cp.k
-					var g := Net.to_ue(cp.gp[nx])
-					if Vector2(q2.x - g.x, q2.y - g.y).length() < float(zp.get("stop_m", 25.0)) - 5.0:
-						return "滑索的终点离门太近"
+				# 他的下一个门按最新记录的进度算；还没出发（进度 < 0）时下一个门是门 0，照样查
+				var dist := float(rec.get("dist", 0.0))
+				var nx := 0 if dist < 0.0 else (cp.seg_of(fposmod(dist, cp.route_m)) + 1) % cp.k
+				var g := Net.to_ue(cp.gp[nx])
+				if Vector2(q2.x - g.x, q2.y - g.y).length() < float(zp.get("stop_m", 25.0)) - 5.0:
+					return "滑索的终点离门太近"
 	return ""
+
+# 恶作剧的竞态（三端一起修）：房主最近 4 秒内对 s 发过恶作剧，而账本是真道具、他用的是 dud（他那边已经换成哑炮，账本又发了新的），
+# 或者账本是 dud、他用的是真道具（他在收到恶作剧之前就用了）→ 照收，账本记成用掉了（held_clear），不记分
+func prank_race_ok(s: int, it: String, have: String) -> bool:
+	if Net.now() - float(prank_at.get(s, -1e9)) > PRANK_RACE_S:
+		return false
+	if (it == "dud" and have != "" and have != "dud") or (have == "dud" and it != "dud"):
+		graced = "%d/%s/race" % [s, it]
+		events.append(["prank_race", s, it])
+		net.log_line("恶作剧的竞态照收 slot=%d 用了 %s（账本 %s）" % [s, it, have])
+		return true
+	return false
 
 # 宽限：槽 s 账本里拿的不是 it，但 it 是 grace 秒内刚被偷走 / 换成哑炮的那件 → 照收（只放过一次）
 func grace_ok(s: int, it: String) -> bool:
@@ -140,8 +156,8 @@ func held_clear(s: int, it: String) -> void:
 	if graced.begins_with(key):
 		var why := graced.substr(key.length())
 		graced = ""
-		if why == "prank" and String(net.held_by.get(s, "")) == "dud":
-			net.held_by[s] = ""
+		if why == "race" or (why == "prank" and String(net.held_by.get(s, "")) == "dud"):
+			net.held_by[s] = ""             # 竞态照收的：账本记成用掉了
 		return
 	net.held_by[s] = ""
 
@@ -244,6 +260,7 @@ func host_take(s: int, kind: String, to: Array, j2: Dictionary, t: float) -> Arr
 		net.held_by[vs2] = "dud"
 		net.last_give.erase(vs2)
 		_grace_add(vs2, item2, t + gr, "prank")
+		prank_at[vs2] = t
 		events.append(["prank", s, "%d:%s" % [vs2, item2]])
 		net.log_line("prank slot=%d 把 slot=%d 的 %s 换成哑炮" % [s, vs2, item2])
 	return out

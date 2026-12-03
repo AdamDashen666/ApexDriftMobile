@@ -1198,7 +1198,34 @@ static func host(_m) -> String:
 	if not (u_ok and not u_bad and u_pts >= 3.9 and z_ok and not z_bad):
 		bad.append("后悔药 / 滑索的 use 核对不对（后悔药 去过的 %s / 没去过的 %s +%.0f，滑索 200 米 %s / 270 米 %s）" % [u_ok, u_bad, u_pts, z_ok, z_bad])
 	notes.append("后悔药 / 滑索核对 %s" % ("对" if bad.is_empty() else "错"))
-	for nn in [n, n2, n3, n4, n5, n6]:
+	# ---- 恶作剧的竞态（三端一起修）：房主对 1 号发恶作剧（账本：油渍 → dud）之后——
+	# a) 账本又成了真道具（他捡了新箱子、房主发了氮气），他那边先换成哑炮、用了 dud → 4 秒内照收，账本记成用掉了，不记分；
+	# b) 账本是 dud，他用了一个真道具（护盾，不是被换掉的那件油渍，宽限管不到）→ 4 秒内同样照收；
+	# c) 过了 4 秒再这样 → 丢掉、+4
+	var n7 := _host_net()
+	_hold(n7, 0, "prank", 5.0)
+	_hold(n7, 1, "oil", 3.0)
+	_hold(n7, 2, "spikes", 0.5)
+	var pk := _send(n7, 0, "prank")
+	var dud1 := String(n7.held_by.get(1, "")) == "dud"
+	var s7 := n7.ac.get_score(1)
+	_hold(n7, 1, "nitro", 0.2)
+	var ra := _send(n7, 1, "use", {"item": "dud"})
+	var ra_led := String(n7.held_by.get(1, "x")) == ""
+	n7.held_by[1] = "dud"
+	var rb := _send(n7, 1, "use", {"item": "shield"})
+	var rb_led := String(n7.held_by.get(1, "x")) == ""
+	var pts7 := n7.ac.get_score(1) - s7
+	n7.n214.prank_at[1] = Net.now() - 5.0
+	_hold(n7, 1, "nitro", 0.2)
+	var s7b := n7.ac.get_score(1)
+	var rc := _send(n7, 1, "use", {"item": "dud"})
+	var pts7b := n7.ac.get_score(1) - s7b
+	if not (pk and dud1 and ra and ra_led and rb and rb_led and pts7 < 0.1 and not rc and pts7b >= 3.9):
+		bad.append("恶作剧的竞态不对（恶作剧 %s / 账本 dud %s；账本真道具用 dud：收 %s 清账 %s；账本 dud 用真道具：收 %s 清账 %s；记分 %.0f；4 秒后：收 %s +%.0f）" % [
+			pk, dud1, ra, ra_led, rb, rb_led, pts7, rc, pts7b])
+	notes.append("恶作剧的竞态 %s" % ("对" if bad.is_empty() else "错"))
+	for nn in [n, n2, n3, n4, n5, n6, n7]:
 		(nn as Net).free()
 	_msg("房主账本：%s" % "，".join(notes))
 	return "；".join(bad)

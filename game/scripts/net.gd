@@ -1759,11 +1759,10 @@ func _item_check(s: int, j: Dictionary) -> String:
 				# 效果位先到、已经补记过这次 use（_fx_backfill）：补记后 2 秒内晚到的 use 照收
 				if backfilled.has(s) and String(backfilled[s][0]) == it and now() - float(backfilled[s][1]) <= 2.0:
 					backfilled.erase(s)
-					return ""
-				# 顺手牵羊 / 恶作剧的宽限（规格14 §8.1）：他是在收到偷 / 换之前就用掉了
-				if n214.grace_ok(s, it):
-					return ""
-				return "手里没有这个道具"
+				# 顺手牵羊 / 恶作剧的宽限（规格14 §8.1）：他是在收到偷 / 换之前就用掉了；恶作剧的竞态（4 秒内，三端一起修，见 NetItems214.prank_race_ok）
+				elif not n214.grace_ok(s, it) and not n214.prank_race_ok(s, it, have):
+					return "手里没有这个道具"
+			# 按宽限 / 竞态照收的也照常核对：已冲线、后悔药的落点、滑索的终点（三端一致）
 			if (it == "warp" or it in NetItems214.RACE_USE) and (int(_player(s).get("finish_ms", -1)) >= 0 or (not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0)):
 				return "已经冲线"
 			return n214.check_use(s, it, j, rec)          # 规格14 §8.3：后悔药的 q、滑索的终点
@@ -1780,7 +1779,7 @@ func _item_check(s: int, j: Dictionary) -> String:
 				return "离道具太远"
 			return ""
 	# 放在地上的 / 打人的 / 范围的 / 沿赛道跑的（顺手牵羊 / 恶作剧的宽限里的原道具照收，规格14 §8.1）
-	if have != kind and not n214.grace_ok(s, kind):
+	if have != kind and not n214.grace_ok(s, kind) and not n214.prank_race_ok(s, kind, have):
 		return "手里没有这个道具"
 	var pp := _vec(j.get("p"))
 	if not pp.is_finite():

@@ -1315,6 +1315,10 @@ func _sweep_tick(now: float) -> void:
 			continue
 		if (rel - b * along).length() >= _f("hit_w", 1.6) or now - _sw_cd[i] < _f("cooldown", 1.5):
 			continue
+		if car.star_t > 0.0 or car.ghost_t > 0.0 or car.cx_immune or car.iframe_t > 0.0:
+			# 免疫的穿过去（规格14 §8.1 的免疫表：子弹头 = bit5 / 幽灵道具、无敌星、地狱火、侧闪的无敌）：不被杆子打、不推、不算冷却
+			_st("bar_immune")
+			continue
 		_sw_cd[i] = now
 		_bar_hit(b, along, _sw_w[i])
 
