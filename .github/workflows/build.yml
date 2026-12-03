@@ -60,6 +60,10 @@ jobs:
           ~/godot/godot --headless --path game --import > "$OUT/import.log" 2>&1 || true
           grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/import.log" | head -60 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/import.log"; then echo "::error::脚本编译不过"; exit 1; fi
+          # --import 不编脚本：脚本错误要到运行时加载 main.gd 才报，那时后面每个测试都卡到各自超时（白等半小时）。先只编一遍 main.gd 和它用到的脚本
+          timeout 120 ~/godot/godot --headless --path game --check-only -s res://scripts/main.gd > "$OUT/check.log" 2>&1 || true
+          grep -E -A1 "SCRIPT ERROR|Parse Error|Compile Error" "$OUT/check.log" | head -60 || true
+          if grep -q -E "Parse Error|Compile Error|Failed to load script" "$OUT/check.log"; then echo "::error::脚本编译不过（见 check.log）"; exit 1; fi
 
       # --autotest：逻辑 / 物理 / 道具 / 联机单元测试；--chaostest：50 个随机效果逐个加到本机车上量（chaos.gd 的 run_test，
       # 时长和轮盘按真实时间算，所以不加 --fixed-fps；最后一行 CHAOSTEST PASS|FAIL fails=N）；--itemtest：25 个道具离线逐个量（item_test.gd，

@@ -3196,6 +3196,15 @@ static func _lan_ev_field(evs: Array, ev: String, k: String, filt := {}) -> Arra
 			out.append(e.get(k))
 	return out
 
+# 测试里原地停着：车往前动才刹车，快停住了就松开。不能一直按着刹车：停住后再按刹车会挂倒挡往后开（倒车最快 13 m/s），
+# CI 第三轮本机就这样倒了 200 多米，保龄球 / 小旋风 / 电磁脉冲都没打到，名次也掉到 Python 后面。不给油也不刹车时车会自己停稳
+func _park_step() -> void:
+	var vf := car.linear_velocity.dot(car.global_transform.basis.x)
+	car.in_throttle = 0.0
+	car.in_steer = 0.0
+	car.in_hand = false
+	car.in_brake = 1.0 if vf > 1.0 else 0.0
+
 # 每帧记一下：owner 放在地上的 / 沿赛道跑的道具种类，本机车上出现过的道具效果，最大竖直速度
 func _items_seen(sn: Dictionary, owner: int) -> void:
 	for h in items.hazards:
@@ -3275,9 +3284,7 @@ func _lantest_items_host(peer: String, plog: String) -> void:
 	# 本机摆到 Python 前面 20 m（带 3 秒幽灵：房主自查和 Python 的本机检查都不算瞬移 / 进度跳）
 	ghost_until = Net.now() + 3.0
 	car.teleport(me_p + Vector3(0, 0.06, 0), me_yaw)
-	car.in_throttle = 0.0
-	car.in_brake = 1.0
-	car.in_steer = 0.0
+	_park_step()
 	await ticks(2)
 	_ck(net.items_on() and items.on and net.item_boxes.size() == 12, "竞速道具开着，房主核对 pick 用 12 个箱子")
 	# Python 开跑 5 秒起每 1.5 秒捡一个（第 20 个在 33.5 秒）：每帧看本机这边的效果，瞬移（最后一个）到了再等 2 秒
@@ -3290,6 +3297,7 @@ func _lantest_items_host(peer: String, plog: String) -> void:
 	var warp_t := -1.0
 	while Net.now() - t_go < 44.0:
 		await get_tree().process_frame
+		_park_step()
 		_items_seen(sn, 1)
 		if puppets.has(1):
 			var pz: Puppet = puppets[1]
@@ -3387,9 +3395,7 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 		return
 	ghost_until = Net.now() + 3.0
 	car.teleport(me_p + Vector3(0, 0.06, 0), me_yaw)
-	car.in_throttle = 0.0
-	car.in_brake = 1.0
-	car.in_steer = 0.0
+	_park_step()
 	await ticks(2)
 	_ck(net.items_on() and items.on and net.slot == 1, "竞速道具开着，本机槽 %d" % net.slot)
 	# 幽灵结束、房主手里那条车辆记录也不带幽灵位了再捡（带着会判“幽灵状态”，不给道具）
@@ -3409,15 +3415,17 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 		await _lan_wait_sec(0.3)
 		var p0 := score.progress_m(tr)
 		_on_action("item")
+		if it == "warp":
+			warp_d = score.progress_m(tr) - p0        # 瞬移当场换位置（Score 的进度跟着改）
 		if items.held != "":
 			_ck(false, "用不掉 %s" % items.held)
 			break
-		while Net.now() - t0 < 1.7:
+		# 牵引光束 / 超级氮气用完再拿下一个：两个叠在一起（+11 和 +14 m/s²）会顶过刹车把车开走
+		while Net.now() - t0 < 1.7 or car.tow_t > 0.0 or car.mega_t > 0.0:
 			await get_tree().process_frame
+			_park_step()
 			_items_seen(sn, net.slot)
 			flag_max = maxi(flag_max, int(net._player(net.slot).get("flag", 0)))
-		if it == "warp":
-			warp_d = score.progress_m(tr) - p0
 	await _lan_wait_sec(2.0)
 	print("  [道具] 本机：%s 统计 %s" % [str(sn), str(items.stats)])
 	_ck(got == ITEM_SEQ20, "房主按 --item-seq 的顺序发：%s" % str(got))

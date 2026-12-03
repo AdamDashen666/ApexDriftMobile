@@ -621,7 +621,7 @@ func _fx_line(text: String, col: Color, x: float, y: float) -> float:
 func _draw_boost(c: Vector2, car: Car) -> void:
 	# 道具：断电（电磁脉冲）/ 冻住（冰冻弹）时 HUD 闪
 	if car.emp_t > 0.0:
-		_txt(f_zh, "断电", c + Vector2(0, -4), 24, Color(0.4, 0.7, 1.0, 0.45 + 0.55 * step(0.5, fmod(t * 6.0, 1.0))), HORIZONTAL_ALIGNMENT_CENTER)
+		_txt(f_zh, "断电", c + Vector2(0, -4), 24, Color(0.4, 0.7, 1.0, 1.0 if fmod(t * 6.0, 1.0) >= 0.5 else 0.45), HORIZONTAL_ALIGNMENT_CENTER)
 		return
 	if car.ice_t > 0.0:
 		_txt(f_zh, "冻住了", c + Vector2(0, -4), 24, Color(0.6, 0.9, 1.0, 0.7 + 0.3 * sin(t * 10.0)), HORIZONTAL_ALIGNMENT_CENTER)
