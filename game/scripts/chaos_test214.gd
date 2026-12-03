@@ -229,6 +229,7 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var gy := float(_p(id)["green_s"]) + float(_p(id)["yellow_s"])
 			var v_pre := 0.0
 			var caught_at := -1.0
+			var stun0 := 0.0
 			var holo := false
 			while c2._age() < gy + 1.6:
 				var ag := c2._age()
@@ -240,12 +241,13 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 				holo = holo or c2._light.visible
 				if caught_at < 0.0 and int(c2.stat.get("caught", 0)) > 0:
 					caught_at = float(c2.stat.get("caught_at", ag))
+					stun0 = car.stun_t          # 被抓那一刻的“不能给油”（no_throttle 秒；循环结束时已经过了 0.8 秒）
 			await Chaos._frames(m, 3)
 			var v_post := car.kmh
-			var stun := car.stun_t
-			_msg("红灯亮了以后滑行没被抓、亮了 0.8 秒后踩油门在 %.2f 秒被抓（红灯从 %.0f 秒起），%.0f → %.0f km/h（× %.2f），不能给油 %.1f 秒，红绿灯全息 %s，抓到 %d 次" % [
-				caught_at, gy, v_pre, v_post, float(_p(id)["speed_mul"]), stun, holo, int(c2.stat.get("caught", 0))])
-			if not (caught_at >= gy + 0.8 and caught_at < gy + 1.4 and v_post < v_pre * 0.5 and stun > 1.0 and holo and int(c2.stat.get("caught", 0)) == 1):
+			var no_thr := float(_p(id)["no_throttle"])
+			_msg("红灯亮了以后滑行没被抓、亮了 0.8 秒后踩油门在 %.2f 秒被抓（红灯从 %.0f 秒起），%.0f → %.0f km/h（× %.2f），被抓时不能给油 %.2f 秒（要 %.1f）、现在还剩 %.2f 秒，红绿灯全息 %s，抓到 %d 次" % [
+				caught_at, gy, v_pre, v_post, float(_p(id)["speed_mul"]), stun0, no_thr, car.stun_t, holo, int(c2.stat.get("caught", 0))])
+			if not (caught_at >= gy + 0.8 and caught_at < gy + 1.4 and v_post < v_pre * 0.5 and stun0 > no_thr - 0.25 and car.stun_t > 0.0 and holo and int(c2.stat.get("caught", 0)) == 1):
 				return "一二三木头人不对"
 		"copter":
 			# 停着按住手刹 3 秒 → 升到 8–10 米悬停；接着空中全油门 2 秒 → 水平速度 +≥ 10 m/s

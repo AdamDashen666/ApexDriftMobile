@@ -2379,7 +2379,9 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			if not (absf(moved - want) < 6.0 and absf(car.kmh - v0 * vk) < 10.0 and absf(lat) < 1.0 and gate_ok):
 				return "位置 / 车速 / 门的状态不对"
 			if id == "tp_fwd" and sc.race.on:
-				# 不跨门 0：离门 0 还有 50 米时只往前 20 米（最远门 0 前 30 米），圈数不变、下一个门还是门 0
+				# 不跨门 0：车放在门 0 前 50 米，往前最远挪到门 0 前 30 米，圈数不变、下一个门还是门 0。
+				# 挪车从“进度换成的样条位置”算（§1.11）；§1.5 反推 b_ref 的分母按 0.05 托底，段尾的进度最多 R_k + 0.95 × seg_k，
+				# v2.14 正式数据只有两个门、最后一段很长，进度换成的位置可能在门 0 前 50 米之外（UE 的 race 测试同样按 0.95 算）
 				var g0 := sc.race.cp.gs[0]
 				var q := tr.point(g0 - 50.0, 0.0)
 				var yaw := tr.yaw_s(g0 - 50.0)
@@ -2392,9 +2394,11 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 				await _frames(m, 3)
 				tr.query(car.global_position, -1)
 				var d2 := tr.ds(tr.q_s, s2)
+				var to_g0 := tr.ds(g0, s2)
+				var want2 := clampf(to_g0 - RaceGates.EDGE_M, 0.0, 60.0)
 				var lap_ok := sc.lap == lap0 and sc.race.next == 0
-				_msg += "；离门 0 还有 %.0f 米时只往前 %.1f m（最远门 0 前 30 米），圈数不变、下一个门还是门 0 %s" % [tr.ds(g0, s2), d2, lap_ok]
-				if not (d2 > 15.0 and d2 < 25.0 and lap_ok):
+				_msg += "；进度换成的位置离门 0 还有 %.0f 米时往前 %.1f m（要 %.1f，最远门 0 前 30 米，停在门 0 前 %.1f 米），圈数不变、下一个门还是门 0 %s" % [to_g0, d2, want2, tr.ds(g0, tr.q_s), lap_ok]
+				if not (absf(d2 - want2) < 5.0 and tr.ds(g0, tr.q_s) > RaceGates.EDGE_M - 5.0 and lap_ok):
 					return "过了门 0 前 30 米"
 		"swap":
 			# 两人都在第 1 圈、离起终点线远的地方（线前后 SWAP_LINE_M 米内会取消）
@@ -2581,13 +2585,17 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 
 # 到时（把结束时刻拨到现在：和真到时走同一条路）→ 等画面过渡 → 查还原；再 clear_all → 再查
 static func _restore(m, c: Chaos) -> String:
+	# 画面过渡一般 RAMP 秒；岩浆按 fade_s 褪（chaos214._view_frame）
+	var ramp := RAMP
+	if c._c2 != null and c._c2._vid == "lava_floor":
+		ramp = maxf(ramp, float(ChaosTable.find("lava_floor").get("p", {}).get("fade_s", 1.5)))
 	if c.cur_id != "":
 		await _park(m)
 		c.cur_end = Time.get_ticks_msec()
 		await _frames(m, 3)
 		if c.cur_id != "":
 			return "到时没有结束"
-	await _sec(m, RAMP + 0.25)
+	await _sec(m, ramp + 0.25)
 	# 到时后：瞬间效果的余波（人间大炮的制导和尾焰、道具雨的箱子、等 bomb_boom 的炸弹）还可以在走，其余都要还原
 	var e1 := _neutral(m, c, false)
 	if e1 != "":

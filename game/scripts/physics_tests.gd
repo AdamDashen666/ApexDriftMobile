@@ -80,8 +80,10 @@ static func wall_hug(m) -> bool:
 		m._ck(false, "贴墙过弯：%s 不是竞速图" % map_name)
 		return false
 	car.wall_lat = wall
-	# 真实的护栏碰撞带（§2.3，危险路段才有）临时关掉：这组测的是虚拟护墙上的撞墙结算，车不能先撞上真实碰撞带（撞真实碰撞带在 --racetest 测）
+	# 真实的护栏碰撞带（§2.3，危险路段才有）临时关掉：这组测的是虚拟护墙上的撞墙结算，车不能先撞上真实碰撞带（撞真实碰撞带在 --racetest 测）；
+	# 可撞障碍也关掉（黑潮最急的发夹弯里有两只集装箱压在路上，场景数据的问题，race_test._obst_on_road 报成 warning）
 	m._real_walls(false)
+	m._obstacles_on(false)
 	# 最急的弯：60 米（20 个采样）窗口里曲率和的绝对值最大
 	var best := 0
 	var bk := 0.0
@@ -145,6 +147,7 @@ static func wall_hug(m) -> bool:
 		all_ok = all_ok and ok2
 	car.wall_lat = 0.0
 	m._real_walls(true)
+	m._obstacles_on(true)
 	return all_ok
 
 # 从 s0（横偏 lat0）以 v0（m/s）沿赛道出发，按 mode（NORMAL / HUG / RIDE）开 meas 米（最多 CAP_S 秒），返回那时的车速、用时等

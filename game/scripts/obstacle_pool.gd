@@ -29,6 +29,13 @@ var _free_b: Array = []
 var _last := Vector3.INF
 var _t := 0.0
 var active_n := 0                   # 现在开着的碰撞体数（测试看）
+var enabled := true                 # 测试临时关掉（自动一圈 / 贴墙过弯只测走线和车，不受障碍数据影响；障碍压在路上另查，见 race_test._obst_on_road）
+
+func set_enabled(on: bool) -> void:
+	enabled = on
+	_last = Vector3.INF
+	if not on:
+		_release_all()
 
 func setup(id: String) -> void:
 	map_id = id
@@ -123,7 +130,7 @@ func _release_all() -> void:
 
 # 每个物理帧（main）：车移动了 MOVE_M 米或过了 EVERY_S 秒就重新挑 RANGE 米内的障碍
 func tick(p: Vector3) -> void:
-	if not ok:
+	if not ok or not enabled:
 		return
 	_t += get_physics_process_delta_time()
 	if _last.is_finite() and _last.distance_to(p) < MOVE_M and _t < EVERY_S:

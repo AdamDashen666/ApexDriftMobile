@@ -250,7 +250,10 @@ func lava_view(k: float) -> void:
 	RenderingServer.global_shader_parameter_set(&"lava", k)
 	var w: World = c2._world()
 	if w != null:
-		w.chaos_view(420.0, 0.35 * k, lerpf(1.0, 0.9, k), 0.0, LAVA_FOG)
+		if k > 0.0:
+			w.chaos_view(420.0, 0.35 * k, lerpf(1.0, 0.9, k), 0.0, LAVA_FOG)
+		else:
+			w.chaos_view(0.0, 0.0, 1.0, 0.0)      # 褪完：雾的颜色也回到平时（同水下世界的还原）
 
 func _lava_frame(dt: float) -> void:
 	var cam: Camera3D = c2.ch.cam

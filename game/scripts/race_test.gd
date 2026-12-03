@@ -138,7 +138,8 @@ static func _unit_gates() -> void:
 
 static func _unit_progress() -> void:
 	var cp := _fake_cp()
-	var lap := [_g(-20, 0), _g(20, 0), _g(400, 60), _g(400, 140), _g(300, 400), _g(-100, 240), _g(-100, 160), _g(-60, 0), _g(20, 0)]
+	# 起点和 _fresh 的位置一样（-30, 0）：原来从 (-20, 0) 走，第一步把 10.5 m 的位移按 0.5 m 算，增长比成了 21 倍
+	var lap := [_g(-30, 0), _g(20, 0), _g(400, 60), _g(400, 140), _g(300, 400), _g(-100, 240), _g(-100, 160), _g(-60, 0), _g(20, 0)]
 	var rg := _fresh(cp, _g(-30, 0))
 	_ck(absf(rg.progress(1) + 30.0) < 0.01, "还没出发：进度 = −到门 0 线段的距离（%.2f）" % rg.progress(1))
 	# 沿一圈走：过门时进度连续（跳 < 1.5 m）、每一步进度增长 ≤ 1.18 × 走的水平距离（§1.2 的几何要求）
@@ -280,6 +281,7 @@ static func _data_check() -> void:
 			tr.query(bp[0], -1)
 			bx_ok = absf(tr.ds(tr.q_s, tr.length * 0.2)) < 3.0
 		_ck(bx_ok, "%s：12 个道具箱（%s）" % [id, "item_gates 的门上" if cp.item_gates.size() >= 3 else "样条 20 / 50 / 80%"])
+		_obst_on_road(id, tr)
 	# 游乐场：没有门，有区域 / 水面 / 掉落高度；联机里只开自由驾驶
 	var pk := GameData.map_index("TrainingPark")
 	var cpk := Checkpoints.for_map("TrainingPark", null)
@@ -289,6 +291,78 @@ static func _data_check() -> void:
 	await _frames(2)
 	var pc: Car = m.car
 	_ck(pc.wall_lat == 0.0 and pc.bounds.size.x <= 0.0, "去掉空气墙：竞速图 wall_lat = 0、游乐场 bounds 清空（%.2f / %s）" % [pc.wall_lat, str(pc.bounds)])
+
+# 障碍数据（obstacles.json，三端同一份，规格14 §2.2）有没有压在路面上：横向范围伸进离中线 路面半宽 − 1 m 以内、竖直方向和路面上 0.2–1.5 m 有重叠的
+# 圆柱 / 长方体（桥上 / 隧道顶上的东西不算）。这是场景数据的问题，不是移动版的：打印成 CI 的 warning（::warning::），不算失败
+static func _obst_on_road(id: String, tr: Track) -> void:
+	var pool: ObstaclePool = m.obstacles
+	if pool == null or not pool.ok or pool.map_id != id or tr == null or tr.n < 3:
+		return
+	# 样条采样点按 32 m 的格子登记：障碍只和附近有样条的格子比（福士樱有两万多棵树）
+	var cell := 32.0
+	var grid := {}
+	for i in tr.n:
+		var key := Vector2i(floori(tr.p[i].x / cell), floori(tr.p[i].z / cell))
+		if not grid.has(key):
+			grid[key] = i
+	var lim := Track.ROAD_HW - 1.0
+	var nc := pool.cyl.size() / 6
+	var nb := pool.box.size() / 8
+	var hits := PackedStringArray()
+	for j in nc + nb:
+		var x := 0.0
+		var z := 0.0
+		var y0 := 0.0
+		var h := 0.0
+		var r := 0.0
+		var ax := Vector3.ZERO
+		var az := Vector3.ZERO
+		if j < nc:
+			var o := j * 6
+			x = pool.cyl[o]
+			z = pool.cyl[o + 1]
+			y0 = pool.cyl[o + 2]
+			r = pool.cyl[o + 3]
+			h = pool.cyl[o + 4]
+		else:
+			var o2 := (j - nc) * 8
+			x = pool.box[o2]
+			z = pool.box[o2 + 1]
+			y0 = pool.box[o2 + 2]
+			h = pool.box[o2 + 5] * 2.0
+			var bs := Basis(Vector3.UP, pool.box[o2 + 6])          # 同 ObstaclePool.refresh 的变换
+			ax = bs.x * pool.box[o2 + 3]
+			az = bs.z * pool.box[o2 + 4]
+			r = Vector2(pool.box[o2 + 3], pool.box[o2 + 4]).length()
+		var c := Vector2i(floori(x / cell), floori(z / cell))
+		var hint := -1
+		for gx in range(c.x - 1, c.x + 2):
+			for gz in range(c.y - 1, c.y + 2):
+				if grid.has(Vector2i(gx, gz)):
+					hint = int(grid[Vector2i(gx, gz)])
+		if hint < 0:
+			continue
+		tr.query(Vector3(x, y0 + h * 0.5, z), hint)
+		if tr.q_dist > lim + r + 2.0:
+			continue
+		# 竖直：和路面上 0.2–1.5 m（车身）有重叠
+		if y0 > tr.q_y + 1.5 or y0 + h < tr.q_y + 0.2:
+			continue
+		# 横向范围（直路近似；r̂ = (−dir.z, dir.x)，同 Track.query 的 q_lat）
+		var rv := Vector3(-tr.q_dir.y, 0.0, tr.q_dir.x)
+		var lo := tr.q_lat - r
+		var hi := tr.q_lat + r
+		if j >= nc:
+			var ex := absf(ax.dot(rv)) + absf(az.dot(rv))
+			lo = tr.q_lat - ex
+			hi = tr.q_lat + ex
+		if hi <= -lim or lo >= lim:
+			continue
+		var kind := ("cyl#%d r %.2f" % [j, r]) if j < nc else ("box#%d %.1f×%.1f m" % [j - nc, pool.box[(j - nc) * 8 + 3] * 2.0, pool.box[(j - nc) * 8 + 4] * 2.0])
+		hits.append("%s 样条 %.0f m、横向 %+.1f…%+.1f m、高 %.1f m（底比路面 %+.1f m）" % [kind, tr.q_s, lo, hi, h, y0 - tr.q_y])
+	for k in mini(hits.size(), 12):
+		print("::warning::[OBST] 数据问题：%s 障碍压在路面上：%s" % [id, hits[k]])
+	print("[OBST] %s：障碍压在路面上 %d 个（离中线 %.2f m 以内、路面上 0.2–1.5 m；数据问题只报 warning）" % [id, hits.size(), lim])
 
 # 黑潮：自动驾驶（运动学，沿规划的走线）跑 3 圈多一点：计圈对、冲线后进度 = 3 × L_route，进度连续、增长不超过车速，房主的车辆检查（30Hz）违规 0
 static func _auto_laps() -> void:

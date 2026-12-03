@@ -493,6 +493,21 @@ static func _bumper(m) -> String:
 		return "没被弹回去"
 	return ""
 
+# 牛群里挑一头 dt 秒后离路中线最近的（横向按规格14 §8.2 42 的三角波算）
+static func _cow_pick(h: Dictionary, dt: float) -> int:
+	var best := 0
+	var bl := 1e9
+	for k in (h["cows"] as Array).size():
+		var lat := absf(_cow_lat_now(h, k, dt))
+		if lat < bl:
+			bl = lat
+			best = k
+	return best
+
+static func _cow_lat_now(h: Dictionary, k: int, dt: float) -> float:
+	var c: Dictionary = (h["cows"] as Array)[k]
+	return Items214.cow_lat(float(c["s0"]), float(c["ph"]), float(h["age"]) + dt, Items214.ROAD_HW + Items.pf("cows", "edge", 6.0), Items.pf("cows", "walk_v", 2.5))
+
 # 牛群：seed 123456 的摆法和规格的对照一样；撞牛后车速 × 0.6
 static func _cows(m) -> String:
 	var items: Items = m.items
@@ -517,8 +532,11 @@ static func _cows(m) -> String:
 	items.on_event(_ev_at("cows", p, d, {"seed": 123456}))
 	await ItemTest._frames(m, 2)
 	var h: Dictionary = items.hazards[items.hazards.size() - 1]
-	# 0 号牛 0.4 秒后在哪：车放到它后面 15 × 0.4 米、沿赛道 15 m/s 开过去
-	var q := x.cow_pos(h, 0, float(h["age"]) + 0.4)
+	# 挑一头 0.4 秒后走在路上的牛（路肩外有护栏碰撞带 / 树，车开不过去；UE 的测试同样挑路上的那头）：
+	# 车放到它后面 15 × 0.4 米、沿赛道 15 m/s 开过去
+	var ci := _cow_pick(h, 0.4)
+	var ci_lat := _cow_lat_now(h, ci, 0.4)
+	var q := x.cow_pos(h, ci, float(h["age"]) + 0.4)
 	var yaw := atan2(d.z, d.x)
 	var cp := q - d * (15.0 * 0.4)
 	car.teleport(Vector3(cp.x, ItemTest._gy(car, cp) + 0.1, cp.z), yaw, d * 15.0)
@@ -535,9 +553,9 @@ static func _cows(m) -> String:
 			vb = v_before
 		if hit_at >= 0 and i == hit_at + 3:
 			va = Vector2(car.linear_velocity.x, car.linear_velocity.z).length()
-	var knocked := bool(((h["cows"] as Array)[0] as Dictionary)["knock"])
+	var knocked := bool(((h["cows"] as Array)[ci] as Dictionary)["knock"])
 	var k := va / maxf(vb, 0.01)
-	_msg("seed 123456 摆法和规格对照 %s；撞上 0 号牛：中招 %d、牛飞了 %s、车速 × %.2f（0.6）" % ["一样" if lay_bad.is_empty() else "不一样 %s" % str(lay_bad), _hit(items, "cows") - h0, knocked, k])
+	_msg("seed 123456 摆法和规格对照 %s；撞上 %d 号牛（横向 %+.1f m）：中招 %d、牛飞了 %s、车速 × %.2f（0.6）" % ["一样" if lay_bad.is_empty() else "不一样 %s" % str(lay_bad), ci, ci_lat, _hit(items, "cows") - h0, knocked, k])
 	if not lay_bad.is_empty():
 		return "牛群摆法和规格对照不一样"
 	if not (_hit(items, "cows") - h0 == 1 and knocked and k > 0.5 and k < 0.7):
@@ -991,7 +1009,7 @@ static func _trigger(m, k: String) -> void:
 			items.on_event(_ev_at(k, p, d, {"seed": 123456}))
 			await ItemTest._frames(m, 2)
 			var h: Dictionary = items.hazards[items.hazards.size() - 1]
-			var q := x.cow_pos(h, 0, float(h["age"]) + 0.4)
+			var q := x.cow_pos(h, _cow_pick(h, 0.4), float(h["age"]) + 0.4)
 			var cp := q - d * 6.0
 			car.teleport(Vector3(cp.x, ItemTest._gy(car, cp) + 0.1, cp.z), atan2(d.z, d.x), d * 15.0)
 			await ItemTest._sec(m, 0.6)

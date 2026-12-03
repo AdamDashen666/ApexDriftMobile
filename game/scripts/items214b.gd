@@ -340,16 +340,20 @@ func _bullet() -> bool:
 	bul_until = t + dur
 	bul_exit = 0.0
 	bul_v0 = Vector2(car.linear_velocity.x, car.linear_velocity.z).length()
-	# bit5（和幽灵道具同一位、同一个语义，规格14 §8.1）：不和任何车碰撞、免疫一切中招、不捡道具箱
-	car.ghost_t = maxf(car.ghost_t, dur)
+	# bit5（和幽灵道具同一位、同一个语义，规格14 §8.1）：不和任何车碰撞、免疫一切中招、不捡道具箱。
+	# 多给 0.25 秒、到期时 _bullet_end 灭掉：幽灵计时和 bul_until 各按各的时钟，不多给的话最后一帧 bit5 会比子弹头先灭
+	car.ghost_t = maxf(car.ghost_t, dur + 0.25)
 	car.it_auto = 1
 	_used("bullet")
 	it._send_use("bullet", {})
 	it.message.emit("子弹头！", 1)
 	return true
 
-# 自动驾驶：瞄准样条前方 look 米的点（横向偏移以 lat_v m/s 往中线收），水平车速 ramp_s 秒内升到极速 × speed_k，
-# 方向和车头每个物理步直接锁过去（Car._lock_step），竖直照物理。到 dur、或最后一圈离终点线（按进度）< finish_margin 就交还
+# 自动驾驶：水平车速 ramp_s 秒内升到极速 × speed_k，方向和车头每个物理步直接锁过去（Car._lock_step），竖直照物理。
+# 在路附近：方向 = 本车样条位置的切线 + 往中线收的横向速度（最多 lat_v，离中线 0.5 秒收完的那个速度封顶）；
+# 不直接瞄“前方 look 米的点”：弯里沿弦走会切进去 R(1 − cos(look / R))（R 100 米切 6 米），规格14 §8.5 的“4 秒内离样条横向 < 2 米”做不到（同 UE）。
+# 路外（进度换算的样条位置）：瞄准样条前方 look 米的点、横向偏移以 lat_v 往中线收，把车带回路上。
+# 到 dur、或最后一圈离终点线（按进度）< finish_margin 就交还
 func _tick_bullet(t: float) -> void:
 	var car := it.car
 	if bul_until > 0.0:
@@ -367,10 +371,18 @@ func _tick_bullet(t: float) -> void:
 			var k := clampf((t - bul_t0) / maxf(_pf("bullet", "ramp_s", 0.6), 0.05), 0.0, 1.0)
 			var v := lerpf(bul_v0, top, k)
 			var look := _pf("bullet", "look", 35.0)
-			var lat2 := move_toward(tr.q_lat, 0.0, _pf("bullet", "lat_v", 6.0) * look / maxf(v, 5.0))
-			var aim := tr.point(s_me + look, lat2)
-			var d := Vector3(aim.x - car.global_position.x, 0.0, aim.z - car.global_position.z)
-			car.it_lock_dir = d.normalized() if d.length() > 0.5 else Items214._flat(car.global_transform.basis.x)
+			var lat_v := _pf("bullet", "lat_v", 6.0)
+			if absf(tr.q_lat) <= RaceGates.NEAR_ROAD_M:
+				# 在路附近（同 _race_s：样条位置就是最近点）：切线 + 横向速度 vlat（q_lat 为正在切线右边，右 = (−dir.z, dir.x)）
+				var tg := Vector3(tr.q_dir.x, 0.0, tr.q_dir.y)
+				var vlat := clampf(-tr.q_lat / 0.5, -lat_v, lat_v)
+				var dv := tg * sqrt(maxf(v * v - vlat * vlat, 0.0)) + Vector3(-tg.z, 0.0, tg.x) * vlat
+				car.it_lock_dir = dv.normalized() if dv.length() > 0.01 else Items214._flat(car.global_transform.basis.x)
+			else:
+				var lat2 := move_toward(tr.q_lat, 0.0, lat_v * look / maxf(v, 5.0))
+				var aim := tr.point(s_me + look, lat2)
+				var d := Vector3(aim.x - car.global_position.x, 0.0, aim.z - car.global_position.z)
+				car.it_lock_dir = d.normalized() if d.length() > 0.5 else Items214._flat(car.global_transform.basis.x)
 			car.it_lock_v = v
 			stats["bul_v"] = v
 			return

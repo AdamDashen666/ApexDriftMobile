@@ -342,7 +342,8 @@ static func _case(m, id: String) -> String:
 			if not (absf(moved - want) < 5.0 and absf(car.kmh - v0) < 12.0 and absf(lat - 2.5) < 1.0 and gate_ok):
 				return "位置 / 车速 / 门的状态不对"
 			if sc.race.on:
-				# 不跨门 0：离门 0 还有 50 米时只往前 20 米（最远门 0 前 30 米），圈数不变、下一个门还是门 0
+				# 不跨门 0：车放在门 0 前 50 米，往前最远挪到门 0 前 30 米，圈数不变、下一个门还是门 0。
+				# 挪车从“进度换成的样条位置”算；§1.5 的分母按 0.05 托底，段尾进度最多 R_k + 0.95 × seg_k（两门数据最后一段很长）
 				var g0 := sc.race.cp.gs[0]
 				var q := tr.point(g0 - 50.0, 0.0)
 				var yaw := tr.yaw_s(g0 - 50.0)
@@ -356,9 +357,11 @@ static func _case(m, id: String) -> String:
 				await _frames(m, 3)
 				tr.query(car.global_position, -1)
 				var d2 := tr.ds(tr.q_s, s2)
+				var to_g0 := tr.ds(g0, s2)
+				var want2 := clampf(to_g0 - RaceGates.EDGE_M, 0.0, 70.0)
 				var lap_ok := sc.lap == lap0 and sc.race.next == 0
-				_msg += "；离门 0 还有 %.0f 米时只往前 %.1f m（最远门 0 前 30 米），圈数不变、下一个门还是门 0 %s" % [tr.ds(g0, s2), d2, lap_ok]
-				if not (d2 > 15.0 and d2 < 25.0 and lap_ok):
+				_msg += "；进度换成的位置离门 0 还有 %.0f 米时往前 %.1f m（要 %.1f，最远门 0 前 30 米，停在门 0 前 %.1f 米），圈数不变、下一个门还是门 0 %s" % [to_g0, d2, want2, tr.ds(g0, tr.q_s), lap_ok]
+				if not (absf(d2 - want2) < 5.0 and tr.ds(g0, tr.q_s) > RaceGates.EDGE_M - 5.0 and lap_ok):
 					return "过了门 0 前 30 米"
 		"tow":
 			# 没有前车：不能用，道具留在手里

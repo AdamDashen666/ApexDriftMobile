@@ -2214,8 +2214,15 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 		wall_touch_t = 0.12
 		_w_dvn += hit
 		_w_away += away * hit
-		# 和虚拟护墙一样车头顺着墙拧（不然车头一直朝墙里，每步的朝墙速度都算墙摩擦，比虚拟护墙罚得重）
 		if away != Vector3.ZERO:
+			# 同虚拟护墙（_wall_response）：这一步朝墙的速度去掉（× 1.08 稍微弹开），引擎不用再顶一大下。不去掉的话车头还朝着墙时
+			# _drive 每步把速度转回朝墙，下一步的朝墙速度（_v_prev）和接触冲量又算一遍墙摩擦，100 km/h 斜 18° 擦 1 m 高的护栏带会被磨到停
+			#（v214-int 第一轮 CI 的 racetest：碰撞带 0 km/h、同位置虚拟边界 57 km/h）
+			var vb := st.linear_velocity
+			var vn := vb.dot(away)
+			if vn < 0.0:
+				st.linear_velocity = vb - away * vn * 1.08
+			# 和虚拟护墙一样车头顺着墙拧（不然车头一直朝墙里，每步的朝墙速度都算墙摩擦，比虚拟护墙罚得重）
 			_wall_turn(st, away, hit)
 
 # 一个接触是不是撞墙：0 不是；1 墙面但只碰到车底那一层；2 车身侧面碰到的墙。条件（v2.12 §1）：

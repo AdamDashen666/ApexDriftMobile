@@ -633,6 +633,11 @@ func _race_reset() -> void:
 	car.teleport(p + Vector3(0, 0.1, 0), cp.gate_yaw(rg.last))
 	rg.put(rg.last, true, car.global_position, car.teleports)
 
+# 测试：临时关掉 / 打开可撞障碍的碰撞池（规格14 §2.2）。自动一圈、贴墙过弯测的是走线和撞墙结算，障碍数据压在路上的问题另查（race_test._obst_on_road）
+func _obstacles_on(on: bool) -> void:
+	if obstacles != null:
+		obstacles.set_enabled(on)
+
 # 测试：临时关掉 / 打开真实的护栏碰撞带（规格14 §2.3；素材那一路的 world.set_walls_enabled，老 world.gd 没有这个方法时什么都不做）。
 # 立虚拟护墙测贴墙 / 拿墙当刹车 / 弹球护墙时关掉，免得车先撞上危险路段的真实碰撞带
 func _real_walls(on: bool) -> void:
@@ -2135,7 +2140,9 @@ func _autotest() -> void:
 		world.track.query(car.global_position, -1)
 		_ck(car.grounded == 4 and absf(car.global_position.y - world.track.q_y) < 0.25 and car.speed < 0.3, "静置：着地 %d 高差 %.3f 车速 %.2f" % [car.grounded, car.global_position.y - world.track.q_y, car.speed])
 		car.locked = false
-		# 自动漂移整圈
+		# 自动漂移整圈（运动学走线，往下打射线贴地）：可撞障碍先关掉——黑潮发夹弯有两只集装箱压在路上（场景数据的问题，
+		# race_test._obst_on_road 报成 warning），走线会被抬上集装箱顶；这一项只测走线和贴地
+		_obstacles_on(false)
 		var ta := Time.get_ticks_msec()
 		score.reset()
 		begin_auto()
@@ -2157,6 +2164,7 @@ func _autotest() -> void:
 				gap = maxf(gap, absf(a.xf.origin.y - world.track.q_y))
 				if not a.xf.origin.is_finite() or not a.xf.basis.is_finite():
 					bad = true
+		_obstacles_on(true)
 		_ck(not bad and a.done and maxlat < 6.5 and gap < 0.6, "自动一圈：完成=%s 用时 %.1fs 最高 %.0fkm/h 漂移占比 %d%% 360=%d/%d 最大横偏 %.1fm 高差 %.2f 规划 %dms 得分 %d" % [a.done, a.t, a.vmax * 3.6, int(a.drift_frac * 100), a.spins_done, a.spins.size(), maxlat, gap, plan_ms, score.total + int(score.current)])
 		_ck(a.spins.size() >= 2, "自动 360 次数 %d" % a.spins.size())
 		await ticks(30)
@@ -2185,6 +2193,12 @@ func _autotest() -> void:
 			await _wall_test()
 		car.wall_lat = 0.0
 		_real_walls(true)
+	# 后面的操控 / 坡道 / 游乐场 / 撞箱墙都在训练场上测：v2.14 起地图表里训练场后面还有两张新图（顺序同 UE），上面的循环最后载的不再是训练场
+	load_map(GameData.map_index("TrainingPark"))
+	st = St.PLAY
+	car.locked = false
+	place_at_start()
+	await ticks(30)
 	# ---- 操控（训练场平地）
 	for asst in 3:
 		for ci in [0, 2, 6]:
@@ -4680,7 +4694,8 @@ func _relay_room_index(nm: String) -> int:
 
 # ------------------------------------------------------------------ 联机 v2 离线单元测试（--autotest 里调用）
 # MAC 和 Python 参考实现逐字节一致、反作弊判定（伪造的车辆记录序列）、存档纪录签名、本机自检（内存影子、时钟）
-func _ac_rec(t_send: float, pos: Vector3, vel: Vector3, flags := 0, dist := 0.0, fx := 0) -> Dictionary:
+# flags 默认带着地位（规格14 §1.12：车在空中 / 落地 0.5 秒内不查加速，测试里的车默认在地上）
+func _ac_rec(t_send: float, pos: Vector3, vel: Vector3, flags := Net.F_GROUNDED, dist := 0.0, fx := 0) -> Dictionary:
 	return {"slot": 1, "flags": flags, "seq": 0, "time": int(round(t_send * 1000.0)) & 0xFFFFFFFF, "pos": pos, "vel": vel, "dist": dist, "fx": fx}
 
 # 喂一串记录（recs[i] 在 recv[i] 时刻收到），返回 {原因: 次数}
@@ -4701,7 +4716,7 @@ func _ac_line(secs: float, v: float, k := 1.0, vrep := -1.0) -> Array:
 	for i in n:
 		var t := i / 30.0
 		var rv := v if vrep < 0.0 else vrep
-		recs.append(_ac_rec(100.0 + t * k, Vector3(t * v, 0, 0), Vector3(rv, 0, 0), 0, t * v))
+		recs.append(_ac_rec(100.0 + t * k, Vector3(t * v, 0, 0), Vector3(rv, 0, 0), Net.F_GROUNDED, t * v))
 		recv.append(50.0 + t + rng.randf() * 0.04)
 	return [recs, recv]
 
@@ -4878,12 +4893,13 @@ func _net_v2_tests() -> void:
 	a2.add(3, 2.0, "车速异常", 1.2)
 	a2.decay(2.0)
 	_ck(is_equal_approx(a2.get_score(3), 5.0) and a2.top_reason(3, 1.3) == "车速异常", "违规分每秒减 1、原因取分数最多的（%.1f %s）" % [a2.get_score(3), a2.top_reason(3, 1.3)])
-	# 按名次抽道具的权重（items.json，规格13 §1.1）：第一名抽不到权重为 0 的无敌星 / 牵引光束 / 铁砧 / 万雷；值和 Python 参考端算的一样
+	# 按名次抽道具的权重（items.json，规格13 §1.1）：第一名抽不到权重为 0 的无敌星 / 牵引光束 / 铁砧 / 万雷 / 子弹头 / 哑炮；
+	# 值和 Python 参考端（tools/net/apex_lan_peer.py roll_item，v2.14 的 45 个道具 + dud）算的一样
 	var never := true
 	for ui in 1000:
-		if Items.roll_item(1, 8, ui / 1000.0) in ["star", "tow", "anvil", "thunder"]:
+		if Items.roll_item(1, 8, ui / 1000.0) in ["star", "tow", "anvil", "thunder", "bullet", "dud"]:
 			never = false
-	_ck(Items.roll_item(1, 1, 0.0) == "nitro" and Items.roll_item(8, 8, 0.999) == "twister" and Items.roll_item(1, 8, 0.2) == "mine" and Items.roll_item(1, 8, 0.5) == "spikes" and Items.roll_item(8, 8, 0.5) == "warp" and never,
+	_ck(Items.roll_item(1, 1, 0.0) == "nitro" and Items.roll_item(8, 8, 0.999) == "prank" and Items.roll_item(1, 8, 0.2) == "shield" and Items.roll_item(1, 8, 0.5) == "missile" and Items.roll_item(8, 8, 0.5) == "thunder" and never,
 		"按名次抽道具的权重表（%s %s %s %s %s，第一名抽不到权重 0 的 %s）" % [Items.roll_item(1, 1, 0.0), Items.roll_item(8, 8, 0.999), Items.roll_item(1, 8, 0.2), Items.roll_item(1, 8, 0.5), Items.roll_item(8, 8, 0.5), never])
 	# ---- 存档纪录签名：被改能发现、对得上照收、旧存档（没签名）照收
 	var keep_best: Dictionary = Save.best.duplicate()
