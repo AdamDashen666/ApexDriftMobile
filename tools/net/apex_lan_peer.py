@@ -1283,7 +1283,10 @@ class Peer:
         rl, pp = e.get("relax", {}), e.get("p", {})
         t1 = act + max(float(e.get("dur", 0)) + CHAOS.get("relax_pad_s", 3), float(rl.get("window_s", 0)))
         fx = (1 if (rl.get("nitro") or pp.get("flame")) else 0) | (2 if "shield" in pp else 0)
-        tp = act + CHAOS.get("teleport_grace_s", 2) if rl.get("teleport") else -1.0
+        # 传送：瞬间效果生效后 TELEPORT_GRACE 秒；持续效果里随时可能触发的传送（黑洞吞噬）整个窗口都算（规格13 §2.1，同 UE / Godot）
+        tp = -1.0
+        if rl.get("teleport"):
+            tp = t1 if float(e.get("dur", 0)) > 0 else act + CHAOS.get("teleport_grace_s", 2)
         w = (act - 0.2, t1, float(rl.get("speed", 1.0)), bool(rl.get("air")), tp, fx)
         t = now()
         for sl in slots:
@@ -1435,6 +1438,9 @@ class Peer:
     def fx_end(self, car):
         if self.fx_cur and self.fx_cur["id"] == "rocket":
             car.acc = 24.0
+            # 游戏里加速类效果结束后按 exp(−2t) 收回到极速 × 1.08（UE ChaosBleedTop / Godot cx_bleed），放宽的 3 秒余量内就收完；
+            # 假车没有这一步的话会一直超速，被自己或房主判“车速 / 进度异常”
+            car.spd = min(car.spd, top_ms(self.car_id) * 1.08)
         self.fx_cur = None
 
     def internal_apply(self, j, my_slot, t):
