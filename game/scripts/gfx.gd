@@ -6,11 +6,25 @@ extends RefCounted
 
 static var on := true
 
-# G4 调色（AgX 还是调过的 ACES：待用户看前后截图选，见 notes_v214_gfx.md）
+# G4 调色（AgX 还是调过的 ACES：合并后统一测试时出前后截图给用户选，见 notes_v214_gfx.md）。
+# 三版都在，随时能切：代码里改这个默认值，或者命令行 --gfxtone=v213|agx|aces（统一测试时整套截图换着出）；
+# --gfxshots 一次出 v2.13 / AgX / 调过的 ACES 三张
 const TONE_V213 := 0     # v2.13：ACES、white 6，手机不做色彩调整
 const TONE_AGX := 1      # AgX（用它自带的对比度参数）+ 按天气的饱和度
 const TONE_ACES := 2     # ACES + 按天气的饱和度 / 对比度
-static var tone := TONE_AGX
+static var tone := _arg_tone(TONE_AGX)
+
+static func _arg_tone(dflt: int) -> int:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--gfxtone="):
+			var v := a.substr(10)
+			if v == "v213":
+				return TONE_V213
+			if v == "agx":
+				return TONE_AGX
+			if v == "aces":
+				return TONE_ACES
+	return dflt
 
 # G7 iOS MetalFX 空间超分：设置项，默认关。存档和设置页那一行归界面（Save 存、设置页只在 metalfx_ok() 为真时显示），
 # 切换后调 perf.apply()。CI 的 macOS 虚拟显卡跑不到，只能用户真机试
@@ -87,16 +101,17 @@ static func look(map_id: String, idx: int) -> Dictionary:
 					l.merge({"sat": 1.08, "agx_sat": 1.16}, true)
 	return l
 
-# 天空辐射度图在水平方向（最模糊几层）的平均色，sky_gain = 1 时（scripts/gfx_sky_ap.py 从 assets/sky/*.hdr 算出；换天空图后重跑替换）
+# 天空辐射度图在水平方向（最模糊几层）的平均色，sky_gain = 1 时。scripts/gfx_sky_ap.py 从 assets/sky/<天空>_rad.png
+# （assets-godot 的 1024×512 RGBE；旧的 256×128 .hdr 算出来差 1% 以内）算出；换天空图、加新图的天空后重跑替换
 const SKY_AVG := {
-	"FujiClear": Color(0.380, 0.451, 0.600),
-	"FujiCloudy": Color(0.368, 0.395, 0.414),
-	"FujiSunset": Color(0.436, 0.349, 0.386),
-	"KuroNight": Color(0.081, 0.098, 0.125),
-	"KuroSunset": Color(0.380, 0.437, 0.467),
-	"MomijiClear": Color(0.451, 0.475, 0.442),
-	"MomijiMist": Color(0.438, 0.434, 0.440),
-	"MomijiSunset": Color(0.339, 0.352, 0.397),
+	"FujiClear": Color(0.384, 0.454, 0.603),
+	"FujiCloudy": Color(0.370, 0.397, 0.416),
+	"FujiSunset": Color(0.438, 0.351, 0.389),
+	"KuroNight": Color(0.082, 0.099, 0.126),
+	"KuroSunset": Color(0.383, 0.439, 0.470),
+	"MomijiClear": Color(0.453, 0.477, 0.445),
+	"MomijiMist": Color(0.440, 0.436, 0.442),
+	"MomijiSunset": Color(0.342, 0.354, 0.399),
 }
 
 # 打开空气透视后的雾色：辐射度图地平线以下是照片里的地面，平均比可见的地平线暗一半；不补偿的话远山整体变暗、按方向忽明忽暗。
@@ -105,7 +120,8 @@ static func fog_base(wx: Dictionary, ap: float) -> Color:
 	var f: Color = wx["fog"]
 	if ap <= 0.0:
 		return f
-	var r: Color = SKY_AVG.get(String(wx.get("sky", "")), f)
+	# 表里没有的天空（新图）：按现有几张的典型比例（平均色约为雾色的 0.6）估；新天空应该用脚本算好加进表
+	var r: Color = SKY_AVG.get(String(wx.get("sky", "")), f * 0.6)
 	var g := float(wx.get("sky_gain", 1.0))
 	var k := 1.0 / (1.0 - ap)
 	return Color(clampf((f.r - ap * r.r * g) * k, 0.0, 1.8), clampf((f.g - ap * r.g * g) * k, 0.0, 1.8), clampf((f.b - ap * r.b * g) * k, 0.0, 1.8))

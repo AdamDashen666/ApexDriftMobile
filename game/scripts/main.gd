@@ -42,10 +42,10 @@ func _ready() -> void:
 	var test_mode := false
 	for a in args:
 		if a == "--autotest" or a == "--desktest" or a == "--chaostest" or a == "--itemtest" or a == "--bench" or a == "--relaysmoke" or a.begins_with("--lantest=") or a.begins_with("--shots=") \
-				or a.begins_with("--guardtest=") or a == "--cartest" or a.begins_with("--gfxshots=") or a == "--gfxbench":
+				or a.begins_with("--guardtest=") or a == "--cartest":
 			test_mode = true
 		# 这些测试在 CI 里用 --fixed-fps 跑（每帧固定步长，和真实时间对不上）：不比物理步数和真实时间（规格13 §3.2，测试模式本来就不写纪录）
-		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--guardtest=") or a == "--cartest" or a.begins_with("--gfxshots="):
+		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--guardtest=") or a == "--cartest":
 			Referee.ratio_on = false
 	for a in args:
 		if a.begins_with("--relay-url="):
@@ -126,6 +126,13 @@ func _ready() -> void:
 		if Desk.active:
 			perf.setup(Save.quality))
 	for a in args:
+		# 规格14 §4.2 画质 A/B（gfx_test.gd）：同一机位 v2.13 / 新画面截图；同一进程里交替跑分
+		if a.begins_with("--gfxshots="):
+			GfxTest.shots(self, a.substr(11))
+			return
+		if a == "--gfxbench":
+			GfxTest.bench(self)
+			return
 		if a == "--autotest":
 			_autotest()
 			return
@@ -137,13 +144,6 @@ func _ready() -> void:
 			return
 		if a.begins_with("--shots="):
 			_shots(a.substr(8))
-			return
-		# 规格14 §4.2 画质 A/B（gfx_test.gd）：同一机位 v2.13 / 新画面截图；同一进程里交替跑分
-		if a.begins_with("--gfxshots="):
-			GfxTest.shots(self, a.substr(11))
-			return
-		if a == "--gfxbench":
-			GfxTest.bench(self)
 			return
 		if a.begins_with("--lantest="):
 			_lantest(a.substr(10), args)

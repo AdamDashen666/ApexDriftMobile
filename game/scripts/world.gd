@@ -80,7 +80,6 @@ func load_map(id: String) -> void:
 	_props()
 	if meta.has("dyn"):
 		_dynamic(dir)
-	_scatter_setup(dir)
 
 func _make_mats(dir: String) -> void:
 	var det: Texture2D = Mats.tex("asphalt.jpg")
@@ -633,6 +632,8 @@ func set_weather(idx: int) -> void:
 	env.ambient_light_energy = 0.78 * float(wx["ambient"])
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	_env_look()
+	if scatter == null:
+		_scatter_setup()    # 地表散布（§2.5）在第一次设天气时建（载图后 main 马上设天气）
 	for nm in ["Road"]:
 		mats[nm].set_shader_parameter("wet", float(wx["wet"]))
 	mats["Prop"].set_shader_parameter("emit", 2.2 if wx["night"] else 0.35)
@@ -827,11 +828,11 @@ func set_quality(q: int) -> void:
 		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][q]
 	for g in grass_nodes:
 		g.visible = q >= 1
-	if scatter != null:
-		scatter.set_quality(q)
 	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
 	for tnode in tree_lod0:
 		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if scatter != null:
+		scatter.set_quality(q)
 	if not wx.is_empty():
 		_post()
 
@@ -850,6 +851,7 @@ var look: Dictionary = {}    # 当前天气的画质参数（Gfx.look；Gfx.on =
 var lod_k := 1.0             # 掉帧兜底（perf.trim，G8）：树的低模距离、地表散布半径的倍数；< 1 时手机夜里也不开泛光
 var scatter: Scatter = null  # 地表散布（规格14 §2.5，scatter.gd）
 var _hf_cam := 0.0           # > 0：高度雾的雾顶 = 相机高度 − 这么多米（红枫晨雾，每帧跟）
+var _car_y := NAN            # 车的高度（_fog_follow 每帧从 main 的 car 取）：俯视之类的高机位时雾顶按车算，不把脚下的路埋进雾里
 
 func _radiance_size() -> Sky.RadianceSize:
 	if not Gfx.on:
@@ -899,7 +901,15 @@ func _fog_follow(force: bool) -> void:
 	var c: Camera3D = get_viewport().get_camera_3d()
 	if c == null:
 		return
-	var h := c.global_position.y - _hf_cam
+	# main 的 car（按名字取，不依赖 main 的代码）
+	var car: Node3D = null
+	if get_parent() != null:
+		car = get_parent().get(&"car") as Node3D
+	_car_y = car.global_position.y if car != null and car.is_inside_tree() else NAN
+	var y := c.global_position.y
+	if not is_nan(_car_y):
+		y = minf(y, _car_y + 3.0)
+	var h := y - _hf_cam
 	if force or absf(env.fog_height - h) > 0.5:
 		env.fog_height = h
 
@@ -934,10 +944,10 @@ func lod_trim(level: int) -> void:
 	if not wx.is_empty():
 		_post()
 
-func _scatter_setup(dir: String) -> void:
-	if not Gfx.on:
+func _scatter_setup() -> void:
+	if not Gfx.on or map_id == "":
 		return
 	scatter = Scatter.new()
 	scatter.name = "Scatter"
 	add_child(scatter)
-	scatter.setup(self, dir)
+	scatter.setup(self, "res://assets/maps/%s/" % map_id)

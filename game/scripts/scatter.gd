@@ -43,7 +43,9 @@ var _inner2 := 12.5                  # 花和碎石
 var _water := -1.0e9
 var _pad := Rect2()
 var _seed := 0
-var _h5 := PackedByteArray()
+var _h5 := PackedByteArray()        # 自己读的 height5.bin（float16）
+var _hf := PackedFloat32Array()      # 或者 world 已经解好的高度（assets-godot 的 world.hdata，Godot y）
+var _has_h := false                  # 有高度表（_hf 或 _h5）
 var _hx0 := 0.0
 var _hz0 := 0.0
 var _hdx := 5.0
@@ -126,9 +128,20 @@ func setup(w: World, dir: String) -> void:
 		var b: Array = w.meta.get("bounds", [])
 		if b.size() == 4:
 			_pad = Rect2(float(b[0]) - 2.0, float(b[2]) - 2.0, float(b[1]) - float(b[0]) + 4.0, float(b[3]) - float(b[2]) + 4.0)
-	# 高度表（规格14 §2.1）：UE (x0 + dx·i, y0 + dx·j) = Godot (x, z)，第 j 行第 i 列
+	# 高度表（规格14 §2.1）：UE (x0 + dx·i, y0 + dx·j) = Godot (x, z)，第 j 行第 i 列。
+	# world 已经把 height5.bin 解成 float 了（assets-godot 的 hdata / hg_nx / hg_ny / hg_x0 / hg_z0，按名字读）就直接用，不再读一遍文件
 	var hg: Variant = w.meta.get("hgrid", null)
-	if hg is Dictionary:
+	var hd: Variant = w.get(&"hdata")
+	if hd is PackedFloat32Array and hd.size() > 0:
+		_hf = hd
+		_hnx = int(w.get(&"hg_nx"))
+		_hnz = int(w.get(&"hg_ny"))
+		_hx0 = float(w.get(&"hg_x0"))
+		_hz0 = float(w.get(&"hg_z0"))
+		_hdx = float(hg.get("dx", 5.0)) if hg is Dictionary else 5.0
+		if _hnx < 2 or _hnz < 2 or _hf.size() < _hnx * _hnz:
+			_hf = PackedFloat32Array()
+	if _hf.is_empty() and hg is Dictionary:
 		var f := dir + String(hg.get("file", "height5.bin"))
 		if FileAccess.file_exists(f):
 			_hnx = int(hg.get("nx", 0))
@@ -140,6 +153,7 @@ func setup(w: World, dir: String) -> void:
 			if _hnx < 2 or _hnz < 2 or _hdx <= 0.0 or _h5.size() < _hnx * _hnz * 2:
 				push_warning("散布：高度表大小不对，改用射线")
 				_h5 = PackedByteArray()
+	_has_h = not _hf.is_empty() or not _h5.is_empty()
 	# 赛道中线点（3 m 一个）按 64 m 分桶；生成每个格子时再挑出够得着的（_begin_cell）
 	var tr: Track = w.track
 	for i in tr.n:
@@ -373,7 +387,7 @@ func _begin_cell() -> void:
 	_cz0 = czi * CELL
 	_cseed = _mix(_mix(cxi * 73856093) ^ (czi * 19349663) ^ _seed)
 	_step = 0
-	if not _h5.is_empty():
+	if _has_h:
 		# 对齐高度表的格点：格点上的高度就是表里的值，双线性插值和地形网格一致
 		_sx = _hx0 + _hdx * floorf((_cx0 - _hx0) / _hdx)
 		_sz = _hz0 + _hdx * floorf((_cz0 - _hz0) / _hdx)
@@ -424,11 +438,13 @@ func _sample_row(j: int) -> void:
 		var q := j * NS + i
 		var hy := NAN
 		var ok := 1.0
-		if not _h5.is_empty():
+		if _has_h:
 			var gi := roundi((x - _hx0) / _hdx)
 			var gj := roundi((z - _hz0) / _hdx)
 			if gi >= 0 and gj >= 0 and gi < _hnx and gj < _hnz:
-				hy = _h5.decode_half((gj * _hnx + gi) * 2)
+				hy = _hf[gj * _hnx + gi] if not _hf.is_empty() else _h5.decode_half((gj * _hnx + gi) * 2)
+				if hy < -400.0:      # 表里没数据的格点（约定写 -500 或更低）
+					hy = NAN
 		# 射线：没有高度表时高度从这里来；打到地形组以外的碰撞体（路、平台、桥、房子）而且不低于地面 1 m 的不放
 		_ray.from = Vector3(x, _cam_y + 120.0, z)
 		_ray.to = Vector3(x, _cam_y - 220.0, z)
@@ -436,7 +452,7 @@ func _sample_row(j: int) -> void:
 		if not hit.is_empty():
 			var hp: Vector3 = hit["position"]
 			if _is_ground(hit):
-				if _h5.is_empty():
+				if not _has_h:
 					hy = hp.y
 			elif is_nan(hy) or hp.y > hy - 1.0:
 				ok = 0.0

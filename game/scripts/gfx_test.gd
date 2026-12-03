@@ -115,7 +115,7 @@ static func _vista(w: World) -> Array:
 			if drop > best:
 				best = drop
 				var c := tr.point(s, side * 12.0) + Vector3(0, 6.0, 0)
-				res = [c, Vector3(q.x, h + drop * 0.35, q.z)]
+				res = [c, Vector3(q.x, h + drop * 0.35, q.z), s]
 		s += 60.0
 	return res
 
@@ -139,7 +139,7 @@ static func _field(w: World) -> Array:
 			if score < best:
 				best = score
 				var t := tr.point(s + 25.0, side * 6.0)
-				res = [Vector3(a.x, ha + 1.3, a.z), t + Vector3(0, 0.8, 0)]
+				res = [Vector3(a.x, ha + 1.3, a.z), t + Vector3(0, 0.8, 0), s + 25.0]
 		s += 80.0
 	return res
 
@@ -168,10 +168,15 @@ static func _chase(m, mi: int) -> void:
 	m.cam.snap()
 	m.cam.make_current()
 
+# 固定机位；车停在机位旁边的路上（v[2] = 赛道上的位置，米），画面里的雾顶等按车算的东西和正常开车时一样
 static func _fixed(m, cam: Camera3D, v: Array) -> void:
 	if m.car.auto != null:
 		m.car.stop_auto(false)
 	m.goto_menu()
+	var tr: Track = m.world.track
+	var p := tr.point(float(v[2]), 0.0)
+	tr.query(p, -1)
+	m.car.teleport(p + Vector3(0, 0.06, 0), atan2(tr.q_dir.y, tr.q_dir.x))
 	cam.global_position = v[0]
 	cam.look_at(v[1], Vector3.UP)
 	cam.make_current()
@@ -184,6 +189,7 @@ static func _menu(m) -> void:
 	m.cam.make_current()
 
 static func shots(m, dir: String) -> void:
+	Referee.ratio_on = false     # --fixed-fps 跑：不比物理步数和真实时间（和 --shots 一样）
 	m.external = true
 	m.sfx.enabled = false
 	Save.sound = false
@@ -197,6 +203,7 @@ static func shots(m, dir: String) -> void:
 	m.add_child(cam)
 	await m.get_tree().process_frame
 	_unit()
+	var tone0 := Gfx.tone
 	# --gfxlite（CI 的软件 Vulkan，慢）：只出第一种天气的追车和路外草地两个机位
 	var lite := OS.get_cmdline_user_args().has("--gfxlite")
 	var names := ["fuji", "momiji", "kuro", "park"]
@@ -243,7 +250,7 @@ static func shots(m, dir: String) -> void:
 						_check_env(m, w, mi, wi)
 			if m.car.auto != null:
 				m.car.stop_auto(false)
-	Gfx.tone = Gfx.TONE_AGX
+	Gfx.tone = tone0
 	set_mode(true)
 	m.cam.make_current()
 	m.ui.visible = true
@@ -270,7 +277,10 @@ static func _check_env(m, w: World, mi: int, wi: int) -> void:
 	var hf := e.fog_height_density > 0.0
 	if GameData.MAPS[mi]["id"] == "MomijiTouge" and wi == 1:
 		var c: Camera3D = m.get_viewport().get_camera_3d()
-		ok = ok and hf and absf(e.fog_height - (c.global_position.y - 14.0)) < 1.0
+		var y0 := c.global_position.y
+		if not is_nan(w._car_y):
+			y0 = minf(y0, w._car_y + 3.0)
+		ok = ok and hf and absf(e.fog_height - (y0 - 14.0)) < 1.0
 	_ck(ok, "%s 天气 %d：空气透视 %.2f 太阳散射 %.2f 高度雾 %.3f@%.1f 雾密度 %.5f（天气原值）调色 %s 泛光 %s" % [GameData.MAPS[mi]["id"], wi,
 		e.fog_aerial_perspective, e.fog_sun_scatter, e.fog_height_density, e.fog_height, e.fog_density, e.adjustment_enabled, e.glow_enabled])
 
@@ -288,7 +298,7 @@ static func _check_scatter(w: World) -> void:
 	var wat: Variant = w.meta.get("water", null)
 	var pts: Array = []
 	for k in 3:
-		var ps := sc.sample_positions(k, 600)
+		var ps := sc.sample_positions(k, 100000)
 		for p in ps:
 			w.track.query(p, -1)
 			if k == 0:
@@ -299,15 +309,14 @@ static func _check_scatter(w: World) -> void:
 				low += 1
 			if sc._pad.size.x > 0.0 and sc._pad.has_point(Vector2(p.x, p.z)):
 				pad += 1
-			if pts.size() < 300:
-				pts.append(p)
+			pts.append(p)
+	# 全部回收、在同一个相机位置重新生成：位置集合要一模一样（确定性）
 	sc.clear()
 	sc.fill_now()
 	var pts2: Array = []
 	for k in 3:
-		for p in sc.sample_positions(k, 600):
-			if pts2.size() < 300:
-				pts2.append(p)
+		for p in sc.sample_positions(k, 100000):
+			pts2.append(p)
 	var same := pts.size() == pts2.size()
 	if same:
 		var a := pts.map(func(v: Vector3) -> String: return "%.2f,%.2f,%.2f" % [v.x, v.y, v.z])
@@ -316,12 +325,62 @@ static func _check_scatter(w: World) -> void:
 		b.sort()
 		same = a == b
 	var per_cell := float(sc.st_us) / maxf(1.0, float(sc.st_cells)) / 1000.0
-	var min_g := sc._inner - 0.75
-	var min_d := sc._inner2 - 0.75
+	# 能不能放是 5 m 采样点上的概率双线性插值出来的，斜着过路边时会比起点稍微靠里一点（中线点 3 m 一个也有一点误差）
+	var min_g := sc._inner - 2.0
+	var min_d := sc._inner2 - 2.0
 	_ck(n[0] > 40 and near_g >= min_g and near_d >= min_d and low == 0 and pad == 0 and same,
 		"%s 散布：草 %d 花 %d 碎石 %d，块 %d（池 %d），离中线最近 草 %.1f m（≥ %.1f）/ 花石 %.1f m（≥ %.1f），水下 %d，平台上 %d，重新生成一样 %s，平均每格 %.2f ms，单帧最多 %.2f ms，高度来源 %s" % [
 			w.map_id, n[0], n[1], n[2], sc.active_blocks(), sc.slot_count(), near_g, min_g, near_d, min_d, low, pad, same, per_cell,
-			sc.st_max_us / 1000.0, "height5.bin" if not sc._h5.is_empty() else "射线"])
+			sc.st_max_us / 1000.0, "高度表" if sc._has_h else "射线"])
+	if not sc._has_h:
+		_check_h5(w)
+
+# height5.bin 的路子（assets-godot 的数据还没有）：在相机周围 ±100 m 用临时地形碰撞造一张 5 m 的 float16 高度表塞给散布，
+# 重新生成，看实例的高度和地面对得上（只埋进去一点）、离路和水的规则照样生效；查完换回射线
+static func _check_h5(w: World) -> void:
+	var sc := w.scatter
+	var cp: Vector3 = w.get_viewport().get_camera_3d().global_position
+	var n := 41
+	var x0 := snappedf(cp.x, 5.0) - 100.0
+	var z0 := snappedf(cp.z, 5.0) - 100.0
+	var bytes := PackedByteArray()
+	bytes.resize(n * n * 2)
+	for j in n:
+		for i in n:
+			var h := _ground(w, x0 + 5.0 * i, z0 + 5.0 * j)
+			bytes.encode_half((j * n + i) * 2, h if not is_nan(h) else -500.0)
+	sc._h5 = bytes
+	sc._hf = PackedFloat32Array()
+	sc._has_h = true
+	sc._hx0 = x0
+	sc._hz0 = z0
+	sc._hdx = 5.0
+	sc._hnx = n
+	sc._hnz = n
+	sc.clear()
+	sc.fill_now()
+	var cnt := 0
+	var sum := 0.0
+	var worst := 0.0
+	var near := 1.0e9
+	for k in 3:
+		for p in sc.sample_positions(k, 100000):
+			var g := _ground(w, p.x, p.z)
+			if is_nan(g):
+				continue
+			var d := g - p.y
+			sum += d
+			worst = maxf(worst, absf(d - 0.1))
+			cnt += 1
+			w.track.query(p, -1)
+			near = minf(near, w.track.q_dist)
+	var mean := sum / maxf(1.0, float(cnt))
+	_ck(cnt > 40 and mean > -0.1 and mean < 0.35 and worst < 0.9 and near >= sc._inner2 - 2.0,
+		"%s height5 路子：%d 个实例，比地面平均低 %.2f m、最差偏 %.2f m，离中线最近 %.1f m" % [w.map_id, cnt, mean, worst, near])
+	sc._h5 = PackedByteArray()
+	sc._has_h = false
+	sc.clear()
+	sc.fill_now()
 
 # ---------------------------------------------------------------- 跑分
 static func bench(m) -> void:
