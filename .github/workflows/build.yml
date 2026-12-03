@@ -2,8 +2,8 @@ name: Build
 
 on:
   push:
-    # v213-*：v2.13 的工作分支（并进 main 前在自己的分支上跑 CI）
-    branches: [main, 'v213-*']
+    # v214-*：v2.14 的工作分支（并进 main 前在自己的分支上跑 CI）
+    branches: [main, 'v214-*']
   workflow_dispatch:
 
 concurrency:
