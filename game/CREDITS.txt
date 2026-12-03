@@ -21,11 +21,14 @@ OGRE：改自 “A Land Explorer (Free)” by Danila Davydov（XYZ School 毕业
 
 地形高程
 AWS Terrain Tiles（Mapzen / Tilezen），数据含 SRTM、JAXA、GSI 等公开来源
+「標高タイル（基盤地図情報数値標高モデル）」（国土地理院）https://maps.gsi.go.jp/development/ichiran.html を加工して作成（银岭峠的远景山体；公共データ利用規約 第1.0版 PDL1.0）
 
 天空、地表与木石贴图
 Poly Haven、ambientCG，CC0
 
 字体（SIL Open Font License 1.1）
 Barlow Condensed、Noto Sans SC、Smiley Sans（得意黑）
+星汐湾、银岭峠的招牌和路牌贴图：Noto Sans JP、Dela Gothic One、Mochiy Pop One、Shippori Mincho、Monoton、Yusei Magic（Google Fonts）
+星汐湾的广告画面为原创插画（不含任何真实品牌）
 
 其余模型、音效、界面与地图均为原创或程序生成，车牌、地名为虚构，不指代任何真实厂商或赛事。

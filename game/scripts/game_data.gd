@@ -9,7 +9,7 @@ static var sky_info: Dictionary = {}
 const TREE_ORDER := ["SM_Sakura_01", "SM_Sakura_02", "SM_Sakura_03", "SM_Sakura_04", "SM_Maple_01", "SM_Maple_02", "SM_Maple_03", "SM_Cedar_01", "SM_Cedar_02", "SM_Pine_01", "SM_Pine_02", "SM_Bamboo_Clump_01", "SM_Bamboo_Clump_02"]
 
 # 文案、难度、主题色、印章字、地区、天气说明和图标都以 UE 的 Core/ApexMapRegistry.cpp、UI/ApexUIStyle.cpp 为准（规格14 §3）；
-# 全长按 UE 样条实测（规格14 §3 更正：富士 4047.5 m → 4.0、红枫 4.3、黑潮 2784.9 m → 2.8，UE 地图表的 4.1 / 2.9 是错的）
+# 全长按 UE 样条实测（规格14 §3 更正：富士 4047.5 m → 4.0、红枫 4.3、黑潮 2784.9 m → 2.8，UE 地图表的 4.1 / 2.9 是错的；银岭峠 6528.7 m → 6.5、星汐湾 6208.2 m → 6.2）
 const MAPS := [
 	{"id": "FujiSakura", "name": "富士樱湖", "en": "FUJI SAKURA LAKE", "region": "日本 · 富士五湖", "seal": "樱", "tag": "满开樱花大道、朱红鸟居与湖面倒映的富士山", "km": "4.0", "diff": 2, "accent": Color(1.0, 0.56, 0.69),
 		"weathers": ["春日晴空", "金色黄昏", "雨后初霁"], "wdesc": ["能见度极佳，花瓣随风飘落", "低斜暖阳，富士山染成粉金", "路面水光倒影，抓地不受影响"], "wicon": ["sun", "sunset", "rain"]},
@@ -19,6 +19,12 @@ const MAPS := [
 		"weathers": ["黄金日落", "午夜霓虹", "海岸晴日"], "wdesc": ["海面与路面的金色反光", "雨夜灯火，抓地不受影响", "蓝天白云与干燥路面"], "wicon": ["sunset", "moon", "sun"]},
 	{"id": "TrainingPark", "name": "湖畔游乐场", "en": "LAKESIDE PLAYGROUND", "region": "日本 · 富士湖畔", "seal": "练", "tag": "六平方公里游乐场：倾角椭圆、巨型跳台、翻滚环、墙骑弯、越野区和上千个能撞飞的道具", "km": "3.5", "diff": 1, "accent": Color(0.47, 0.88, 0.35),
 		"weathers": ["晴空万里", "湖畔日落", "夜间灯光"], "wdesc": ["视野开阔，能看到富士山", "低斜暖阳，场地拉出长影", "灯塔照亮全场"], "wicon": ["sun", "sunset", "moon"]},
+	# v2.14 两张新图（规格14 §5，名字暂定、待用户确认）。必须排在最后、顺序和 UE ApexMapRegistry 一样：Save.map 存的是这张表的下标（老存档的下标不能变），
+	# 天气序号（Save.weather、联机 ROOM 的 weather）三端按同一个下标对应同一种天气；联机协议里的地图是 id，不受顺序影响
+	{"id": "GinreiPass", "name": "银岭峠", "en": "GINREI PASS", "region": "日本 · 北阿尔卑斯雪山", "seal": "嶺", "tag": "五连发夹爬上雪墙回廊，绕冰湖、穿隧道、走螺旋桥下山", "km": "6.5", "diff": 4, "accent": Color(0.62, 0.83, 1.0),
+		"weathers": ["晴空雪原", "雪山黄昏", "飘雪阴天"], "wdesc": ["阿尔卑斯式晴空，雪峰通透", "粉紫晚霞把雪坡染红", "细雪纷飞，抓地不受影响"], "wicon": ["sun", "sunset", "cloud"]},
+	{"id": "HoshishioBay", "name": "星汐湾", "en": "HOSHISHIO BAY", "region": "日本 · 太平洋港湾城市", "seal": "港", "tag": "霓虹街区、环形匝道上高架、跨海斜拉桥与海底隧道", "km": "6.2", "diff": 3, "accent": Color(1.0, 0.25, 0.64),
+		"weathers": ["星夜霓虹", "雨夜", "蓝调黄昏"], "wdesc": ["晴夜银河与满城灯火", "湿路倒映霓虹，抓地不受影响", "天色深蓝，楼灯初上"], "wicon": ["moon", "rain", "sunset"]},
 ]
 
 # 名称, 线性颜色, 金属感, 粗糙度, 色块
@@ -100,8 +106,12 @@ static func map_index(id: String) -> int:
 	return 0
 
 static func weather(map_id: String, idx: int) -> Dictionary:
-	# pitch/yaw：太阳光行进方向（度）
-	var w := {"pitch": -47.0, "yaw": -80.0, "color": Color(1, 0.955, 0.885), "energy": 1.55, "sky": "FujiClear", "sky_gain": 1.0, "ambient": 1.0, "fog": Color(0.62, 0.78, 1.0), "fog_d": 0.00006, "exposure": 1.0, "wet": 0.0, "night": false, "petals": 1.0, "sat": 1.08, "haze": 0.10, "warm": 0.0}
+	# pitch/yaw：太阳光行进方向（度）。snow：降雪量 0–1（world 的雪花；UE Petals 在银岭峠就是降雪量）；
+	# spots：星汐湾路面 / 人行道里烘焙的路灯光斑亮度 0–1（素材那一路的着色器 uniform spots，world.set_weather 设）。
+	# 可选（不写按缺省）：glow = false 夜里也不开泛光（G10，缺省跟 night）；emit = 道具发光强度（缺省夜里 2.2、白天 0.35）
+	# 新图从 UE 的表换算（ApexWeatherGinrei.cpp、ApexWeatherManager.cpp 的 HoshishioBay 段）：pitch / yaw / 光色 = UE 的太阳，
+	# energy ≈ 1.6·√(UE 强度 / 10)，ambient 白天 1.0、黄昏 1.15、夜里 1.7–2.2（手机没有城市的两千盏点光，靠环境光托底），雾和曝光照老图的同类天气
+	var w := {"pitch": -47.0, "yaw": -80.0, "color": Color(1, 0.955, 0.885), "energy": 1.55, "sky": "FujiClear", "sky_gain": 1.0, "ambient": 1.0, "fog": Color(0.62, 0.78, 1.0), "fog_d": 0.00006, "exposure": 1.0, "wet": 0.0, "night": false, "petals": 1.0, "sat": 1.08, "haze": 0.10, "warm": 0.0, "snow": 0.0, "spots": 0.0}
 	match map_id:
 		"MomijiTouge":
 			match idx:
@@ -119,6 +129,26 @@ static func weather(map_id: String, idx: int) -> Dictionary:
 					w.merge({"pitch": -40.0, "yaw": -110.0, "color": Color(1.0, 0.96, 0.90), "energy": 1.6, "sky": "FujiClear", "fog": Color(0.50, 0.66, 0.88), "fog_d": 0.00008, "petals": 0.0}, true)
 				_:
 					w.merge({"pitch": -16.0, "yaw": -135.0, "color": Color(1.0, 0.76, 0.50), "energy": 1.5, "sky": "KuroSunset", "fog": Color(0.66, 0.56, 0.54), "fog_d": 0.00009, "ambient": 1.15, "wet": 0.5, "petals": 0.0, "warm": 1.0, "sky_gain": 0.85}, true)
+		"GinreiPass":
+			# 银岭峠（UE Track/ApexWeatherGinrei.cpp）：0 晴空雪原 / 1 雪山黄昏 / 2 飘雪阴天。只有飘雪阴天下雪（UE Petals 1.0）；没有夜景（不开泛光、不放夜间点光）
+			match idx:
+				1:   # UE 太阳 (-11.4, 80)、(1, .60, .44)、5.5，天光 1.25，雾 (.50, .42, .58) + 朝太阳 (1, .55, .40)，曝光 +.45；村子和隧道的灯亮起来（UE 路灯 0.65 档）→ 道具发光 0.9
+					w.merge({"pitch": -13.0, "yaw": 80.0, "color": Color(1.0, 0.61, 0.45), "energy": 1.25, "sky": "GinreiDusk", "fog": Color(0.68, 0.53, 0.63), "fog_d": 0.00010, "exposure": 1.15, "ambient": 1.15, "petals": 0.0, "sat": 1.05, "warm": 0.5, "emit": 0.9}, true)
+				2:   # UE 太阳 (-42, 20)、(.90, .93, 1)、1.8，天光 1.55，雾 (.72, .76, .83) 0.0048（远处被雪雾吞掉），湿 .35，曝光 +.35，饱和 .92
+					w.merge({"pitch": -42.0, "yaw": 20.0, "color": Color(0.90, 0.93, 1.0), "energy": 0.6, "sky": "GinreiSnowfall", "fog": Color(0.72, 0.76, 0.82), "fog_d": 0.0009, "exposure": 1.05, "ambient": 1.3, "wet": 0.35, "petals": 0.0, "sat": 0.94, "haze": 0.45, "snow": 1.0}, true)
+				_:   # UE 太阳 (-53.3, 35)、(1, .965, .92)、10，天光 1.05，雾 (.60, .74, .96) 0.0011
+					w.merge({"pitch": -53.0, "yaw": 35.0, "color": Color(1.0, 0.965, 0.92), "energy": 1.55, "sky": "GinreiClear", "fog": Color(0.62, 0.77, 1.0), "fog_d": 0.00006, "petals": 0.0, "sat": 1.04}, true)
+		"HoshishioBay":
+			# 星汐湾（UE ApexWeatherManager.cpp 的 HoshishioBay 段）：0 星夜霓虹 / 1 雨夜 / 2 蓝调黄昏，UE 三档都是 bNight（车灯、路灯、楼灯亮）。
+			# 泛光（G10）只给真正的夜里：蓝调黄昏 glow = false；楼灯按 UE EmissiveBoost 1.2 / 1.8 减到 emit 1.5。spots：两档夜里 1.0（雨夜湿路反光更多由着色器的 wet 管），黄昏 0.45
+			match idx:
+				1:   # UE 太阳 (-40, 150)、(.55, .62, .78)、0.06，天空 .35、天光 .45，雾 (.055, .06, .075) 0.0035（雨雾让远处的灯晕开），湿 .95
+					w.merge({"pitch": -40.0, "yaw": 150.0, "color": Color(0.55, 0.62, 0.78), "energy": 0.15, "sky": "HoshiRain", "sky_gain": 0.9, "ambient": 1.8, "fog": Color(0.06, 0.065, 0.08), "fog_d": 0.0012, "exposure": 1.3, "wet": 0.9, "night": true, "petals": 0.0, "sat": 1.0, "haze": 0.2, "spots": 1.0}, true)
+				2:   # UE 太阳 (-3, -70)（刚落山；手机的单级阴影太斜会拉出很长的影子，压到 -8）、(1, .55, .32)、0.25，天空 .7、天光 .6，雾 (.16, .22, .38) + 朝太阳 (.85, .48, .28)，湿 .15
+					w.merge({"pitch": -8.0, "yaw": -70.0, "color": Color(1.0, 0.55, 0.32), "energy": 0.3, "sky": "HoshiDusk", "ambient": 1.0, "fog": Color(0.20, 0.26, 0.42), "fog_d": 0.00025, "exposure": 1.05, "wet": 0.15, "night": true, "glow": false, "emit": 1.5, "petals": 0.0, "sat": 1.05, "warm": 0.4, "spots": 0.45}, true)
+				_:   # UE 太阳（月光）(-34, 0)、(.55, .68, 1)、0.25，天空 .18、天光 .35，雾 (.035, .05, .09) 0.0015，湿 .25；
+					# 雾按晴夜放淡（手机的雾不随高度变薄，太浓会把远处发光的天际线吞掉），雾色不低于 0.4 × 天空地平线平均色（Gfx.fog_base 才不出负数）
+					w.merge({"pitch": -34.0, "yaw": 0.0, "color": Color(0.55, 0.68, 1.0), "energy": 0.28, "sky": "HoshiNight", "sky_gain": 0.85, "ambient": 1.7, "fog": Color(0.06, 0.07, 0.10), "fog_d": 0.0005, "exposure": 1.3, "wet": 0.3, "night": true, "petals": 0.0, "sat": 1.04, "spots": 1.0}, true)
 		_:
 			match idx:
 				1:

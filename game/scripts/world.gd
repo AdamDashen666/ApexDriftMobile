@@ -78,7 +78,10 @@ func load_map(id: String) -> void:
 	var root := scn.instantiate()
 	var road_faces := PackedVector3Array()
 	var wall_faces := PackedVector3Array()
+	var ice_faces := PackedVector3Array()
 	var solids: Array = []
+	var hl_kids: Array = []
+	var hl_far := {}
 	for node in root.find_children("*", "MeshInstance3D", true, false):
 		var mi: MeshInstance3D = node
 		var nm := String(mi.name)
@@ -93,6 +96,12 @@ func load_map(id: String) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if nm.begins_with("Road_"):
 			road_faces.append_array(mi.mesh.get_faces())
+		elif nm.begins_with("Ice_"):
+			# v2.14 银岭峠冰湖：画 + 越野碰撞（单独一个 body，不进 terrain 组：地表散布不往冰面上撒）
+			ice_faces.append_array(mi.mesh.get_faces())
+		elif nm.begins_with("Refl_"):
+			# 海面灯光倒影：顶点都缩在灯下方的根部，着色器才把它拉向镜头 —— 包围盒放大，免得被视锥剔掉
+			mi.custom_aabb = mi.mesh.get_aabb().grow(45.0)
 		elif nm.begins_with("Solid_"):
 			solids.append(mi)
 			# 越野土路是地面，不投影
@@ -106,12 +115,25 @@ func load_map(id: String) -> void:
 			mi.visibility_range_end = 650.0 * minf(dist_mul, 1.4)
 			mi.visibility_range_end_margin = 60.0
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED   # 渐隐要走透明管线，手机上不划算
+		_name_ranges(mi, nm)
 		mi.owner = null
 		mi.get_parent().remove_child(mi)
 		add_child(mi)
+		if nm.begins_with("HF_"):
+			hl_far[nm.get_slice("__", 0)] = mi
+		if nm.contains("__in_"):
+			hl_kids.append(mi)
 	root.free()
+	# HLOD：名字带 __in_HF_<键> 的近处网格挂到远处合并网格 HF_<键> 下面（visibility_parent）：远处那块因为离得近而不画时才画近处的
+	for k in hl_kids:
+		var kmi: MeshInstance3D = k
+		var kn := String(kmi.name)
+		var pk := kn.substr(kn.find("__in_") + 5).get_slice("__", 0)
+		if hl_far.has(pk):
+			kmi.visibility_parent = kmi.get_path_to(hl_far[pk])
 	_collision(road_faces, solids)
 	_walls(wall_faces)
+	_ice(ice_faces)
 	_terrain(dir)
 	_trees(dir)
 	_clutter(dir)
@@ -132,7 +154,8 @@ func _make_mats(_dir: String) -> void:
 		tint = Color(0.42, 0.46, 0.24)
 	# Mac（Apple GPU）路面、路肩、平场用各向异性过滤：远处路面不糊（手机不能开，见 important.md）
 	var an := Desk.aniso()
-	mats["Road"] = Mats.make("road_a" if an else "road", Mats.aniso(Mats.ROAD) if an else Mats.ROAD, {"detail": det, "macro_t": mac, "center_dash": 0.0 if map_id == "MomijiTouge" else 1.0})
+	# 路面中线：红枫、银岭峠是黄色实线（UE 的 M_GinreiRoad 同红枫），其余白色虚线
+	mats["Road"] = Mats.make("road_a" if an else "road", Mats.aniso(Mats.ROAD) if an else Mats.ROAD, {"detail": det, "macro_t": mac, "center_dash": 0.0 if map_id in ["MomijiTouge", "GinreiPass"] else 1.0})
 	mats["Shoulder"] = Mats.make("shoulder_a" if an else "shoulder", Mats.aniso(Mats.SHOULDER) if an else Mats.SHOULDER, {"detail": gr, "tint": tint})
 	mats["Pad"] = Mats.make("pad_a" if an else "pad", Mats.aniso(Mats.PAD) if an else Mats.PAD, {"detail": det, "macro_t": mac})
 	mats["Paint"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.5, "spec": 0.45})
@@ -141,6 +164,35 @@ func _make_mats(_dir: String) -> void:
 	mats["Far"] = Mats.make("vcolf", Mats.VCOL_FLAT)
 	mats["Rail"] = Mats.make("rail", Mats.RAIL)
 	mats["Water"] = Mats.make("water", Mats.WATER)
+	# ---- v2.14 两张新图（规格14 §5、MAPS_v2.14_plan §6.6）用的材质；老图的 map.glb 里没有这些键，建了也不用
+	# 路灯光斑（星汐湾 spots.png，map.json spot_box）：路面、街道、铺砖、港区混凝土夜里按天气的 spots 加上去（set_weather 推 spots）
+	var sp_tex: Texture2D = load(_dir + "spots.png") if ResourceLoader.exists(_dir + "spots.png") else null
+	var sb: Array = meta.get("spot_box", [0.0, 0.0, 0.0, 0.0])
+	var spot := {"spot_box": Vector4(float(sb[0]), float(sb[1]), float(sb[2]), float(sb[3]))}
+	if sp_tex != null:
+		spot["spot_tex"] = sp_tex
+		for k in spot:
+			mats["Road"].set_shader_parameter(k, spot[k])
+	var pv := Mats.aniso(Mats.PAVED) if an else Mats.PAVED
+	for kk in [["Street", 0.0], ["Pavers", 1.0], ["Port", 2.0]]:
+		var prm := {"detail": det, "macro_t": mac, "kind": kk[1]}
+		prm.merge(spot)
+		mats[kk[0]] = Mats.make("paved_a" if an else "paved", pv, prm)
+	mats["Snow"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.75, "spec": 0.3})
+	mats["Unlit"] = Mats.make("unlit", Mats.UNLIT)
+	mats["Glow"] = Mats.make("glow", Mats.GLOW)
+	mats["Facade"] = Mats.make("facade", Mats.FACADE)
+	mats["Ice"] = Mats.make("ice", Mats.ICE, {"detail": det})
+	mats["Refl"] = Mats.make("refl", Mats.REFL)
+	if ResourceLoader.exists(_dir + "signs.png"):
+		mats["Sign"] = Mats.make("sign", Mats.SIGN, {"tex": load(_dir + "signs.png"), "glow_k": 1.8 if map_id == "HoshishioBay" else 0.15})
+	else:
+		mats.erase("Sign")
+	if ResourceLoader.exists(_dir + "ads.png"):
+		var ad: Dictionary = meta.get("ads", {})
+		mats["Screen"] = Mats.make("screen", Mats.SCREEN, {"tex": load(_dir + "ads.png"), "grid": Vector3(float(ad.get("cols", 4)), float(ad.get("rows", 3)), float(ad.get("n", 12)))})
+	else:
+		mats.erase("Screen")
 
 func _collision(road: PackedVector3Array, solids: Array) -> void:
 	var body := StaticBody3D.new()
@@ -207,6 +259,52 @@ func set_walls_enabled(on: bool) -> void:
 	if wall_body != null:
 		wall_body.collision_layer = 1 if on else 0
 
+# v2.14 银岭峠冰湖（Ice_ 节点）：越野碰撞（没有 road 元数据 = 越野抓地，规格14 §1.8 / MAPS_v2.14_plan §5.3 第 8 条），不进 terrain 组
+var ice_body: StaticBody3D
+
+func _ice(faces: PackedVector3Array) -> void:
+	if faces.is_empty():
+		return
+	ice_body = StaticBody3D.new()
+	ice_body.name = "Ice"
+	ice_body.collision_layer = 1
+	ice_body.collision_mask = 0
+	ice_body.set_meta("offroad", true)
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.15
+	ice_body.physics_material_override = pm
+	add_child(ice_body)
+	var cs := CollisionShape3D.new()
+	var sh := ConcavePolygonShape3D.new()
+	sh.set_faces(faces)
+	cs.shape = sh
+	ice_body.add_child(cs)
+
+# map.glb 节点名里的可见距离（v2.14 新图）：__v<米> = 多远以外不画，__b<米> = 多近以内不画（都乘 dist_mul，不渐隐）
+func _name_ranges(mi: GeometryInstance3D, nm: String) -> void:
+	var v := _name_num(nm, "__v")
+	var b := _name_num(nm, "__b")
+	if v <= 0.0 and b <= 0.0:
+		return
+	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	if v > 0.0:
+		mi.visibility_range_end = v * dist_mul
+	if b > 0.0:
+		mi.visibility_range_begin = b * dist_mul
+
+# 名字里 tag 后面紧跟的整数（没有返回 0）
+static func _name_num(nm: String, tag: String) -> float:
+	var at := nm.find(tag)
+	while at >= 0:
+		var t := nm.substr(at + tag.length())
+		var k := 0
+		while k < t.length() and t.unicode_at(k) >= 48 and t.unicode_at(k) <= 57:
+			k += 1
+		if k > 0:
+			return float(t.substr(0, k).to_int())
+		at = nm.find(tag, at + 1)
+	return 0.0
+
 # ------------------------------------------------------------------ 地形（规格14 §2.1、§2.7）
 # height5.bin → ① 地形碰撞（HeightMapShape3D）② CPU 一份高度（terrain_height）③ 近处 5 m 可见网格的高度图；
 # terrain_lod.bin → 远处 10 / 25 / 50 m 三级的高度图（路下额外压低）。可见地形 250 m 一块（5 / 10 m 两级）+ 500 m 中块 + 1000 m 大块，
@@ -228,7 +326,12 @@ func _terrain(dir: String) -> void:
 	var imf := Image.create_from_data(hg_nx, hg_ny, false, Image.FORMAT_RH, raw)
 	imf.convert(Image.FORMAT_RF)
 	hdata = imf.get_data().to_float32_array()
-	_terrain_collision(img)
+	# 地形洞（v2.14 新图的隧道 / 地堑口；hgrid.holes = 格点下标 j × nx + i，height5 里这些点是 -10000）：
+	# 地形高度给 NAN，碰撞给 NaN（Godot 的 Jolt 高度场把 NaN 当洞），可见网格在着色器里按 -10000 判洞
+	var holes: Array = hg.get("holes", [])
+	for hk in holes:
+		hdata[int(hk)] = NAN
+	_terrain_collision(img, holes)
 	# 各级高度图：第 0 级就是 height5；其余从 terrain_lod.bin 切
 	var texs: Array = [ImageTexture.create_from_image(img)]
 	var sizes: Array = [Vector2(hg_nx, hg_ny)]
@@ -250,7 +353,7 @@ func _terrain(dir: String) -> void:
 		var cm := 5.0 * float(fs[k])
 		lmats.append(Mats.make("terrain", Mats.TERRAIN, {"ground": gtex, "detail": gr, "hmap": texs[k], "org": Vector2(hg_x0, hg_z0), "cell": cm, "fstep": float(fs[k]),
 			"csize": sizes[k], "fmax": Vector2(hg_nx - 1, hg_ny - 1), "skirt": 1.0 + 0.32 * cm,
-			"gbox": Vector4(float(gb[0]), float(gb[1]), 1.0 / float(gb[2]), 1.0 / float(gb[2]))}))
+			"gbox": Vector4(float(gb[0]), float(gb[1]), 1.0 / float(gb[2]), 1.0 / float(gb[2])), "detail_k": float(meta.get("terrain_detail", 0.85))}))
 	mats["Terrain"] = lmats[0]
 	# 三层（HLOD，visibility_parent）：250 m 小块出 5 m / 10 m 两级；2×2 小块合成 500 m 的中块（25 m 网格），4×4 合成 1000 m 的大块（50 m 网格）。
 	# 大块中心离镜头 ≥ 大块距离时画大块；近了画它的中块（中块中心 ≥ 中块距离时）；再近画小块。远处一块一次 draw，比全用 250 m 块少一半多
@@ -370,7 +473,7 @@ static func _tri_out(idx: PackedInt32Array, v: PackedVector3Array, a: int, b: in
 # 地形碰撞：一整张 HeightMapShape3D。Godot 4.7 的 Jolt 只要正方形（宽 = 深 ≥ 4）就建真正的高度场（不要求 2 的幂，
 # 不是块大小 2 的倍数时 Jolt 自己补一排“无碰撞”的点），不是正方形就退回网格形状 —— 所以长方形的图补成正方形（补的地方远在比赛区域外）。
 # 高度场的格距固定 1，靠节点缩放到 5 m：存 1/5 的高度、三个方向一起缩放 5 倍，Jolt 在形状自己的坐标里判有效边，等比缩放角度才对
-func _terrain_collision(img: Image) -> void:
+func _terrain_collision(img: Image, holes: Array = []) -> void:
 	terrain_body = StaticBody3D.new()
 	terrain_body.name = "Terrain"
 	terrain_body.collision_layer = 1
@@ -389,6 +492,12 @@ func _terrain_collision(img: Image) -> void:
 		sq.blit_rect(img, Rect2i(0, 0, hg_nx, hg_ny), Vector2i.ZERO)
 	var hs := HeightMapShape3D.new()
 	hs.update_map_data_from_image(sq, 0.0, 0.2)
+	if not holes.is_empty():
+		var md := hs.map_data
+		for hk in holes:
+			var k := int(hk)
+			md[(k / hg_nx) * n + (k % hg_nx)] = NAN
+		hs.map_data = md
 	var cs := CollisionShape3D.new()
 	cs.shape = hs
 	cs.scale = Vector3(5.0, 5.0, 5.0)
@@ -494,7 +603,7 @@ func _tree_mesh(sp: String) -> Mesh:
 			sm.metallic_specular = 0.1
 			m.surface_set_material(s, sm)
 		else:
-			m.surface_set_material(s, Mats.make("leaf", Mats.LEAF, {"tex": Mats.tex(_leaf_tex(sp))}))
+			m.surface_set_material(s, Mats.make("leaf", Mats.LEAF, {"tex": Mats.tex(_leaf_tex(sp)), "frost": float(meta.get("frost", 0.0))}))
 	_qm[sp] = m
 	return m
 
@@ -514,8 +623,9 @@ func _trees(dir: String) -> void:
 	tree_root.name = "Trees"
 	add_child(tree_root)
 	var atlas: Texture2D = Mats.tex("trees_atlas.png")
-	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas})
-	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r})
+	var fr := float(meta.get("frost", 0.0))    # 银岭峠：树上有雪
+	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas, "frost": fr})
+	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr})
 	mats["Impostor"] = imp_mid
 	var cross := _cross_mesh()
 	var rect: Array = []
@@ -785,6 +895,10 @@ func _multi(mesh: Mesh, xfs: Array, cell: float, end: float, shadow := false, co
 
 func _props() -> void:
 	var pr: Dictionary = meta.get("props", {})
+	# v2.14 新图可以在 map.json 里改：prop_cell / prop_end（成批的小道具：星汐湾两千多盏路灯，格子大一点 draw 少）、big_end（房子这类大件多远不画）
+	var pcell := float(meta.get("prop_cell", 220.0))
+	var pend := float(meta.get("prop_end", 260.0))
+	var bend := float(meta.get("big_end", 2500.0))
 	for name in pr:
 		var m := _prop_mesh(name)
 		if m == null:
@@ -793,7 +907,7 @@ func _props() -> void:
 		for r in pr[name]:
 			xfs.append(Transform3D(Basis(Vector3.UP, -float(r[3])).scaled(Vector3.ONE * float(r[4])), Vector3(r[0], r[1], r[2])))
 		var big: bool = name.contains("Pagoda") or name.contains("Torii_L") or name.contains("StartArch") or name.contains("Minka") or name.contains("Shrine") or name.contains("Grandstand")
-		_multi(m, xfs, 4000.0 if pr[name].size() < 3 else 220.0, 2500.0 if big else 260.0, big)
+		_multi(m, xfs, 4000.0 if pr[name].size() < 3 else pcell, bend if big else pend, big)
 	# 弯道导向牌
 	var sg: Array = meta.get("signs", [])
 	if sg.size() > 0:
@@ -866,7 +980,8 @@ func _obs_vis() -> void:
 		if xfs2.size() > 0:
 			_multi(bm, xfs2, 220.0, 900.0, true, cols2)
 		if xfr.size() > 0:
-			_multi(_rock_mesh(), xfr, 220.0, 1200.0, false, colr)
+			# 石头网格很省（银岭峠 1171 块），格子放大到 400 m，远处少几次 draw
+			_multi(_rock_mesh(), xfr, 400.0, 1200.0, false, colr)
 	# 集装箱（黑潮）：按障碍表的位置、朝向、尺寸画（UE 的 40 尺箱子 12.2 m 长），颜色按位置挑
 	var cont: Array = ov.get("cont", [])
 	if cont.size() > 0:
@@ -1120,11 +1235,16 @@ func set_weather(idx: int) -> void:
 	_env_look()
 	if scatter == null:
 		_scatter_setup()    # 地表散布（§2.5）在第一次设天气时建（载图后 main 马上设天气）
-	for nm in ["Road"]:
-		mats[nm].set_shader_parameter("wet", float(wx["wet"]))
-	mats["Prop"].set_shader_parameter("emit", 2.2 if wx["night"] else 0.35)
+	# 按天气的 uniform：wet 路面湿、snow 降雪量、spots 星汐湾烘焙的路灯光斑亮度（GameData.weather）。
+	# world.mats 里哪个材质的着色器声明了就设给哪个，没声明的不设（老图只有路面声明了 wet，和以前一样）
+	for key in ["wet", "snow", "spots"]:
+		_mat_param(StringName(key), float(wx.get(key, 0.0)))
+	mats["Prop"].set_shader_parameter("emit", float(wx.get("emit", 2.2 if wx["night"] else 0.35)))
+	# v2.14 新图的楼窗、招牌、大屏、发光件、海面倒影：按同一个“灯多亮”（白天 0.35、黄昏 0.9–1.5、夜里 2.2）
+	_mat_param(&"lights_on", float(wx.get("emit", 2.2 if wx["night"] else 0.35)))
 	_lamps()
 	_petals()
+	_snow()
 	_post()
 	# 随机效果开着的时候换了天气：照样叠加
 	if cx_fog_k > 0.0 or cx_light != 1.0:
@@ -1132,12 +1252,26 @@ func set_weather(idx: int) -> void:
 	if cx_ice > 0.0:
 		chaos_ice(cx_ice)
 
+# 给 mats 里声明了 uniform `param` 的着色器材质设值（换天气时调，每种材质查一次 uniform 表）
+func _mat_param(param: StringName, v: float) -> void:
+	for key in mats:
+		var sm := mats[key] as ShaderMaterial
+		if sm == null or sm.shader == null:
+			continue
+		for u in sm.shader.get_shader_uniform_list():
+			if StringName(String((u as Dictionary).get("name", ""))) == param:
+				sm.set_shader_parameter(param, v)
+				break
+
 # 后期。Mac 好画质档：柔和泛光（夜里的灯、霓虹、车灯）+ 色彩调整。
-# 手机（规格14 §4.2 G10）：只在夜图开泛光（流畅档、掉帧兜底 lod_k < 1 时不开）；G4：手机也按天气调饱和度 / 对比度（Gfx.tone）。
-# 随机效果“黑白电影”开着时（cx_gray > 0）照样打开色彩调整去色
+# 手机（规格14 §4.2 G10）：只在夜图开泛光（流畅档、掉帧兜底 lod_k < 1 时不开；夜里天气写了 glow = false 的——星汐湾蓝调黄昏——也不开）；
+# G4：手机也按天气调饱和度 / 对比度（Gfx.tone）。随机效果“黑白电影”开着时（cx_gray > 0）照样打开色彩调整去色。
+# 换天气、换画质、掉帧兜底（lod_trim）都会调到这里：顺便按画质和 lod_k 定降雪画多少片（_snow_count）
 func _post() -> void:
+	_snow_count()
 	var on := Desk.hq(quality)
-	var night: bool = wx.get("night", false)
+	# 按夜景算泛光：night 且没写 glow = false（蓝调黄昏灯亮了但天还亮，Mac 好画质档也按白天的泛光参数）
+	var night: bool = wx.get("night", false) and wx.get("glow", true)
 	var phone_glow := Gfx.on and night and not Desk.active and quality >= 1 and lod_k >= 1.0
 	env.glow_enabled = (on and not cheap) or phone_glow      # Mac 掉帧兜底（cheap_shadows）关泛光，色彩调整照旧
 	env.adjustment_enabled = adjust_base() or cx_gray > 0.0
@@ -1183,7 +1317,7 @@ var cx_light := 1.0          # 黑夜：太阳 / 环境光 / 天空亮度倍率
 var cx_gray := 0.0           # 黑白电影：去色程度
 var cx_ice := 0.0            # 冰面：路面泛蓝白、变亮滑
 var cx_fog_col := Color(0.70, 0.72, 0.75)   # 雾的颜色（大雾灰白；v2.13 暴风雪更白）
-const _ICE_MATS := ["Road", "Pad"]
+const _ICE_MATS := ["Road", "Pad", "Street", "Pavers", "Port"]
 const FOG_GRAY := Color(0.70, 0.72, 0.75)
 
 func chaos_view(fog_m: float, fog_k: float, light: float, gray: float, fog_col := FOG_GRAY) -> void:
@@ -1292,9 +1426,115 @@ func _petals() -> void:
 	petals.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(petals)
 
+# ------------------------------------------------------------------ 降雪（银岭峠“飘雪阴天”：wx["snow"] = 降雪量 0–1；UE 在这张图把 ApplyPetals 的飘落体积换成雪花）
+# 和随机效果“暴风雪”一个做法（chaos_world.gd 的 SNOW_SHADER，v2.13 起在用）：一个 MultiMesh，每片雪的基准位置在一个盒子里，
+# 顶点着色器按风和时间平移、绕镜头取模（车开多快雪都一样密、往后掠过镜头；花瓣那种跟着车的粒子发射盒，车速一快就把雪甩在后面），再朝向镜头。
+# CPU 每帧只设镜头位置；一次绘制，最多 SNOW_MAX 片。画多少片 = 降雪量 × 画质（流畅 0.4 / 均衡 0.7 / 精致 1.0：雪是这个天气的主角，
+# 流畅档也留一点，花瓣在流畅档不放）× 掉帧兜底（lod_k < 1 时 0.6），改 visible_instance_count。镜头进了干区（隧道，Track.cp.dry）淡出。
+# 雪花不受光（unshaded），颜色按阴天白天定；要在黄昏 / 夜里下雪得按天气改 tint
+const SNOW_MAX := 2000
+const SNOW_BOX := Vector3(40.0, 18.0, 40.0)
+const SNOW_A := 0.8
+const SNOW_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled, blend_mix;
+uniform vec3 center = vec3(0.0);
+uniform vec3 wind = vec3(0.6, -1.2, 0.25);
+uniform vec3 box = vec3(40.0, 18.0, 40.0);
+uniform vec3 tint : source_color = vec3(0.9, 0.92, 0.95);
+uniform float a = 0.8;
+varying float fade;
+void vertex() {
+	vec3 base = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float r = INSTANCE_CUSTOM.r;
+	// 每片下落快慢不同（0.7–1.3 倍），再左右飘一点
+	vec3 p = base + vec3(wind.x, wind.y * (0.7 + 0.6 * r), wind.z) * TIME;
+	p.x += sin(TIME * (0.7 + 0.8 * r) + base.y * 1.3) * 0.5;
+	p.z += cos(TIME * (0.5 + 0.7 * r) + base.x * 0.9) * 0.5;
+	p = mod(p - center + box * 0.5, box) - box * 0.5;
+	// 盒子边上淡出（取模换到对面时不跳），贴着镜头的也淡出（不糊在镜头上）
+	vec3 q = abs(p) / (box * 0.5);
+	fade = 1.0 - smoothstep(0.6, 1.0, max(max(q.x, q.y), q.z));
+	vec3 v = (VIEW_MATRIX * vec4(p + center, 1.0)).xyz;
+	fade *= smoothstep(0.6, 2.2, -v.z);
+	v += vec3(VERTEX.xy * (0.07 + 0.05 * r), 0.0);
+	POSITION = PROJECTION_MATRIX * vec4(v, 1.0);
+}
+void fragment() {
+	float d = length(UV - 0.5) * 2.0;
+	ALBEDO = tint;
+	ALPHA = smoothstep(1.0, 0.15, d) * a * fade;
+}
+"""
+var snow: MultiMeshInstance3D
+var _snow_mat: ShaderMaterial
+var _snow_n := -1            # 现在画几片（visible_instance_count）
+var _snow_k := 1.0           # 隧道里淡出（0–1）
+
+# 换天气时：要下雪就建（每张图第一次用到时建一次，之后反复用）、按降雪量定片数；不下雪就藏起来
+func _snow() -> void:
+	if float(wx.get("snow", 0.0)) <= 0.0:
+		if snow != null:
+			snow.visible = false
+			_snow_n = 0
+		return
+	if snow == null:
+		var quad := QuadMesh.new()
+		quad.size = Vector2(1.0, 1.0)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = quad
+		mm.instance_count = SNOW_MAX
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 7151
+		for i in SNOW_MAX:
+			mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(rng.randf() * SNOW_BOX.x, rng.randf() * SNOW_BOX.y, rng.randf() * SNOW_BOX.z)))
+			mm.set_instance_custom_data(i, Color(rng.randf(), 0.0, 0.0, 0.0))
+		_snow_mat = Mats.make("weather_snow", SNOW_SHADER, {"box": SNOW_BOX, "a": SNOW_A})
+		snow = MultiMeshInstance3D.new()
+		snow.name = "Snowfall"
+		snow.multimesh = mm
+		snow.material_override = _snow_mat
+		snow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# 位置全在顶点着色器里算（节点留在原点）：包围盒给大，不被剔除（同随机效果的暴风雪）
+		snow.custom_aabb = AABB(Vector3(-20000, -2000, -20000), Vector3(40000, 4000, 40000))
+		snow.top_level = true
+		add_child(snow)
+		_snow_n = -1
+		_snow_k = 1.0
+	_snow_count()
+	_snow_follow()
+
+# 片数 = 降雪量 × 画质 × 掉帧兜底（_post 里调：换天气 / 画质 / lod_trim 都会到）
+func _snow_count() -> void:
+	if snow == null:
+		return
+	var tier: float = [0.4, 0.7, 1.0][clampi(quality, 0, 2)]
+	var n := clampi(int(float(SNOW_MAX) * float(wx.get("snow", 0.0)) * tier * (1.0 if lod_k >= 1.0 else 0.6)), 0, SNOW_MAX)
+	if n != _snow_n:
+		_snow_n = n
+		snow.multimesh.visible_instance_count = n
+	snow.visible = n > 0
+
+# 每帧（follow）：雪的盒子跟着镜头（中心比镜头高 4 m：镜头下 5 m 到上 13 m，地面以下的被地面挡住）；镜头在隧道里慢慢淡出
+func _snow_follow() -> void:
+	if snow == null or not snow.visible or not is_inside_tree():
+		return
+	var c := get_viewport().get_camera_3d()
+	if c == null:
+		return
+	var cp := c.global_position
+	var dry := track.cp != null and track.cp.in_dry(cp)
+	_snow_k = move_toward(_snow_k, 0.0 if dry else 1.0, get_process_delta_time() * 1.5)
+	_snow_mat.set_shader_parameter(&"center", cp + Vector3(0.0, 4.0, 0.0))
+	_snow_mat.set_shader_parameter(&"a", SNOW_A * _snow_k)
+
 func follow(pos: Vector3) -> void:
 	if petals:
 		petals.global_position = pos + Vector3(0, 5, 0)
+	if snow != null:
+		_snow_follow()
 	# 规格14 §2.7：树的近处低模按镜头位置重选（main 每帧调 follow；World 的 _process 只给画质的雾顶跟随用）
 	if not tree_data.is_empty():
 		var cam := get_viewport().get_camera_3d()

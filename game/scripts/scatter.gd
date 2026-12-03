@@ -179,6 +179,18 @@ func _palette(id: String) -> void:
 			_pal_f = PackedColorArray([Color(0.98, 0.86, 0.28), Color(0.94, 0.94, 0.90), Color(0.72, 0.62, 0.92), Color(0.98, 0.86, 0.28)])
 			_pal_p = Color(0.60, 0.58, 0.54)
 			_dk = PackedFloat32Array([0.60, 0.30, 0.50])
+		"GinreiPass":
+			# 雪山（UE 交接 notes_v214_snow：雪地只放少量枯草 / 碎石，不放花草）：稀疏的枯黄草、没有野花、深灰的岩屑
+			_gb = Color(0.34, 0.29, 0.18)
+			_gt = Color(0.70, 0.62, 0.42)
+			_pal_f = PackedColorArray([Color(0.92, 0.92, 0.90), Color(0.92, 0.92, 0.90), Color(0.92, 0.92, 0.90), Color(0.92, 0.92, 0.90)])   # 野花密度 0，不会用到
+			_pal_p = Color(0.40, 0.40, 0.42)
+			_dk = PackedFloat32Array([0.30, 0.0, 0.45])
+		"HoshishioBay":
+			# 港湾城市（公园、山坡、岬角）：草照常，野花少（修剪过的草地），碎石偏灰
+			_pal_f = PackedColorArray([Color(0.95, 0.95, 0.92), Color(0.95, 0.60, 0.72), Color(0.98, 0.84, 0.25), Color(0.95, 0.95, 0.92)])
+			_pal_p = Color(0.52, 0.52, 0.52)
+			_dk = PackedFloat32Array([0.70, 0.12, 0.25])
 		_:
 			_pal_f = PackedColorArray([Color(0.95, 0.95, 0.92), Color(0.95, 0.60, 0.72), Color(0.98, 0.84, 0.25), Color(0.74, 0.62, 0.94)])
 			_pal_p = Color(0.54, 0.52, 0.49)

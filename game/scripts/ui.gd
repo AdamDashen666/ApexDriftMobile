@@ -1429,6 +1429,11 @@ func _icon(k: String, c: Vector2, col: Color, sz := 18.0) -> void:
 			draw_rect(Rect2(c.x - 9 * s, c.y - 3 * s, 17 * s, 4 * s), col)
 			for i in 3:
 				draw_line(c + Vector2(-6 + i * 5, 4) * s, c + Vector2(-8 + i * 5, 9) * s, col, 1.8 * s)
+		"cloud":
+			# 阴天（UE ApexUIArt 的 Cloud：银岭峠“飘雪阴天”）：和“雨”同一朵云，不带雨丝，往下挪到正中
+			draw_circle(c + Vector2(-4, 0) * s, 5 * s, col)
+			draw_circle(c + Vector2(3, -1) * s, 6.5 * s, col)
+			draw_rect(Rect2(c.x - 9.5 * s, c.y, 18 * s, 5 * s), col)
 		"moon":
 			draw_arc(c, 8 * s, PI * 0.35, PI * 1.65, 18, col, 3.2 * s, true)
 			draw_arc(c + Vector2(3, -1) * s, 6 * s, PI * 0.45, PI * 1.55, 14, col, 1.2 * s, true)
@@ -1982,11 +1987,15 @@ func _draw_menu() -> void:
 	# ---- 底部：选项条（02 比赛模式 / 03 时段天气）+ 地图卡（01 选择赛道）
 	var hint_h := 24.0 if hints else 0.0
 	var card_h := 112.0 - hint_h * 0.5
-	var cw := minf(178.0, (w - safe_l - safe_r - 330.0 - 36.0) / 4.0)
+	# 地图卡一行排下全部地图（v2.14 起 6 张；同 UE 菜单：这一行的宽度不变、按张数均分，右边留给车库和开始按钮）。
+	# 上面的选项条（比赛模式 / 时段天气）宽度照旧按 4 张卡算，不跟着卡变窄；4 张图时和以前一模一样
+	var nmap := GameData.MAPS.size()
+	var row_w := w - safe_l - safe_r - 330.0
+	var cw := minf(178.0, (row_w - 12.0 * (nmap - 1)) / nmap)
 	var cy := h - 16.0 - safe_b - hint_h - card_h
-	for i in GameData.MAPS.size():
+	for i in nmap:
 		_map_card(i, Rect2(x + i * (cw + 12), cy, cw, card_h))
-	var ow := 4 * cw + 36
+	var ow := minf(4.0 * 178.0 + 36.0, row_w)
 	var oy := cy - 82
 	draw_rect(Rect2(x - 12, oy - 32, ow + 30, cy - oy + 32), Color(INK, 0.45))
 	var mw := ow * 0.54
@@ -3146,8 +3155,10 @@ func _draw_lan_modal() -> void:
 				_txt(f_body, "道具（自由驾驶没有）", Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.45))
 				_skew(Rect2(x0 + 450, pr3.position.y + 96, 220, 42), Color(1, 1, 1, 0.05), 0.16)
 			_txt(f_body, "地图（游乐场只能自由驾驶）", Vector2(x0, pr3.position.y + 168), 14, Color(PAPER, 0.75))
-			var cw := (840.0 - 36.0) / 4.0
-			for i in GameData.MAPS.size():
+			# 一行排下全部地图（v2.14 起 6 张，卡按张数变窄）
+			var nmap := GameData.MAPS.size()
+			var cw := (840.0 - 12.0 * (nmap - 1)) / nmap
+			for i in nmap:
 				var q := Rect2(x0 + i * (cw + 12), pr3.position.y + 178, cw, 120)
 				var ok: bool = lan_c["free"] or GameData.MAPS[i]["id"] != "TrainingPark"
 				var dn := _b("lan_c_map:%d" % i, q)
@@ -3157,7 +3168,7 @@ func _draw_lan_modal() -> void:
 					var sw := ts.y * q.size.x / q.size.y
 					draw_texture_rect_region(tx, q, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y), Color(1, 1, 1, 1.0 if ok else 0.35))
 				draw_rect(Rect2(q.position.x, q.end.y - 36, q.size.x, 36), Color(INK, 0.8))
-				_txt(f_zh, GameData.MAPS[i]["name"], Vector2(q.position.x + 10, q.end.y - 10), 20, Color(PAPER, 1.0 if ok else 0.5))
+				_txt_fit(f_zh, GameData.MAPS[i]["name"], Vector2(q.position.x + 10, q.end.y - 10), 20, q.size.x - 16.0, Color(PAPER, 1.0 if ok else 0.5))
 				var sel := int(lan_c["map"]) == i
 				draw_rect(q, GameData.MAPS[i]["accent"] if sel else Color(1, 1, 1, 0.3 if dn else 0.12), false, 3.5 if sel else 1.5)
 			_txt(f_body, "天气", Vector2(x0, pr3.position.y + 330), 14, Color(PAPER, 0.75))

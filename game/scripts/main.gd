@@ -41,6 +41,7 @@ func _ready() -> void:
 	testing = args.size() > 0
 	Save.persist = not testing
 	Save.paints = GameData.default_paints()
+	Save.fit_weather()      # 测试不读档：天气表也要按地图数（v2.14 起 6 张）
 	if not testing:
 		Save.load_cfg()
 	Keys.load_saved(Save.keys)
@@ -2443,7 +2444,8 @@ func _autotest() -> void:
 	Save.paints = []
 	for i in GameData.cars.size():
 		Save.paints.append(0)
-	Save.weather = [0, 0, 0, 0]
+	Save.weather = []
+	Save.fit_weather()
 	Save.best = {}
 	Save.steer_sens = 1.0
 	Save.load_cfg()
@@ -2457,6 +2459,13 @@ func _autotest() -> void:
 	var dp := GameData.default_paints()
 	_ck(Save.paints.size() == GameData.cars.size() and int(Save.paints[6]) == 1 and (GameData.cars.size() <= 7 or int(Save.paints[GameData.cars.size() - 1]) == int(dp[GameData.cars.size() - 1])),
 		"老存档 7 辆的漆色补到 %d 辆：%s" % [Save.paints.size(), str(Save.paints)])
+	# 老存档（v2.13 只有 4 张图的天气）：前 4 张照收，新图补 0；两张新图排在最后，存的地图下标（这里 3 = 游乐场）不变
+	old_cfg.set_value("g", "weather", [2, 1, 0, 1])
+	old_cfg.set_value("g", "map", 3)
+	old_cfg.save(Save.path)
+	Save.load_cfg()
+	_ck(Save.weather.size() == GameData.MAPS.size() and Save.weather.slice(0, 4) == [2, 1, 0, 1] and int(Save.weather[GameData.MAPS.size() - 1]) == 0 and Save.map == 3 and String(GameData.MAPS[Save.map]["id"]) == "TrainingPark",
+		"老存档 4 张图的天气补到 %d 张：%s，选的图还是 %s" % [Save.weather.size(), str(Save.weather), String(GameData.MAPS[Save.map]["id"])])
 	Save.persist = false
 	Save.map = keep[0]
 	Save.car = keep[1]
@@ -2469,9 +2478,9 @@ func _autotest() -> void:
 	for sid in ["help", "back", "settings", "credits", "back2", "set_steer:1", "set_steer:2", "set_steer:0", "set_gas:1", "set_gas:0", "set_q:0", "set_q:2", "set_q:1", "set_fps:0", "set_fps:1", "set_hap:0", "set_hap:1", "back", "car:1", "car:-1", "paint:3", "mode:1", "mode:0", "assist:2", "assist:0", "weather:1", "weather:2", "weather:0"]:
 		_on_action(sid)
 		await ticks(2)
-	# 主菜单地图卡片：用真实触摸逐张点（Windows 版 v2.6 修过第 4 张卡片点不了），点开始确认进的是训练场
+	# 主菜单地图卡片：用真实触摸逐张点（Windows 版 v2.6 修过第 4 张卡片点不了；v2.14 六张卡挤在同一行，最后一张也要点得到），点开始确认进的是训练场
 	goto_menu()
-	for mi in [0, 3]:
+	for mi in [0, GameData.MAPS.size() - 1, GameData.map_index("TrainingPark")]:
 		await _tap("map:%d" % mi)
 		await ticks(20)
 		_ck(st == St.MENU and loaded_map == mi and Save.map == mi and ui.screen == "menu", "点地图卡 %d：载入 %d" % [mi + 1, loaded_map])
@@ -4978,7 +4987,8 @@ func _bench() -> void:
 	perf.apply()
 	var rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
-	for mi in 4:
+	# 全部地图（规格14 §0：新图的帧数不低于老图平均，两张新图也要跑）
+	for mi in GameData.MAPS.size():
 		load_map(mi)
 		goto_menu()
 		st = St.PLAY
@@ -5191,11 +5201,14 @@ func _shots(dir: String) -> void:
 	perf.fixed_scale = 1.0
 	perf.apply()
 	await get_tree().process_frame
-	var plan := [[0, 0, [9.0, 22.0, 40.0]], [1, 0, [8.0, 30.0]], [2, 0, [12.0, 34.0]], [3, 0, [3.0, 20.0]]]
+	# v2.14 两张新图（下标 4 银岭峠、5 星汐湾）接在后面：自动漂移的机位秒数是估的（发夹、隧道、高架各一张），出来不好看再调
+	var plan := [[0, 0, [9.0, 22.0, 40.0]], [1, 0, [8.0, 30.0]], [2, 0, [12.0, 34.0]], [3, 0, [3.0, 20.0]], [4, 0, [10.0, 45.0, 110.0]], [5, 0, [10.0, 50.0, 120.0]]]
 	for pl in plan:
 		var mi: int = pl[0]
+		if mi >= GameData.MAPS.size():
+			continue
 		var t0 := Time.get_ticks_msec()
-		Save.car = [0, 5, 4, 1][mi]
+		Save.car = [0, 5, 4, 1, 7, 8][mi]
 		car.set_car(Save.car, int(Save.paints[Save.car]))
 		load_map(mi)
 		print("[APEX] load ", GameData.MAPS[mi]["id"], " ", Time.get_ticks_msec() - t0, "ms")
@@ -5220,7 +5233,8 @@ func _shots(dir: String) -> void:
 			k += 1
 		car.stop_auto(false)
 		await _shots_offroad(dir, mi)
-		if mi == 3:
+		var park := String(GameData.MAPS[mi]["id"]) == "TrainingPark"
+		if park:
 			# 坡道与道具
 			car.assist = 2
 			for c in [[-100.0, 270.0, 0.0, 40.0], [-110.0, -265.0, 0.0, 45.0], [125.0, -10.0, 0.0, 34.0], [-60.0, 402.0, 0.0, 10.0]]:
@@ -5268,7 +5282,7 @@ func _shots(dir: String) -> void:
 			car.drift_charge = 1.8
 			await _cap(dir, "hud_items", 2)
 			items.stop()
-		if mi < 3:
+		if not park:
 			for wi in [1, 2]:
 				Save.weather[mi] = wi
 				world.set_weather(wi)
