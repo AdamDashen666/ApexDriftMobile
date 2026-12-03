@@ -11,7 +11,6 @@ extends Node3D
 
 const IDS := ["tilt", "lava_floor", "underwater", "tsunami", "sweepers", "red_light", "ducks", "copter", "backwards", "bumper_cars",
 	"car_swap", "tv_cam", "orbit_cam", "pixel", "dolly_zoom", "slipstream", "static_shock", "box_leader", "leader_ghost", "overtake"]
-const B_IDS := ["lava_floor", "tsunami", "ducks"]
 const HUD_IDS := ["red_light", "tilt", "tv_cam", "slipstream", "box_leader", "leader_ghost", "overtake"]
 const FAR := 400.0
 const SLOTS := 8
@@ -204,6 +203,7 @@ class Hud extends Control:
 			c2._hud_draw(self)
 
 var ch                            # Chaos（不写类型：两个脚本互相引用）
+var b: Chaos214B                  # B 段：地板是岩浆、大海啸、小黄鸭（chaos214b.gd）
 var id := ""                      # 当前效果（"" = 没有）
 var p: Dictionary = {}            # 表里的数值（效果结束后留着，淡出时还要用）
 var ev: Dictionary = {}
@@ -325,6 +325,10 @@ var _bub_t := 0.0
 
 func _ready() -> void:
 	_build()
+	b = Chaos214B.new()
+	b.name = "Chaos214B"
+	b.c2 = self
+	add_child(b)
 
 # ------------------------------------------------------------------ 小工具
 func _car() -> Car:
@@ -549,6 +553,29 @@ static func sweep_layout(sd: int, L: float, pp: Dictionary, gate0 := 0.0) -> Arr
 		k += 1
 	return out
 
+# 本端真正摆的风车阵（规格14 §1.11 / §8.7 85）：sweep_layout 的每一根先按 no_place 顺延（落进不许摆的区间就挪到区间末端 + 5 m），
+# 再看离门 0（本端样条位置 g0）前后 gate0_m 米内的不摆；顺延后和前一根摆了的相距不到 spacing / 2 的也不摆（长区间把几根挤到一处）。
+# 取数顺序不变（每根照样取 3 个数），所以 ω / φ 和对照表一样
+static func sweep_rows(sd: int, tr: Track, pp: Dictionary, g0: float) -> Array:
+	var L := tr.length
+	var rows := sweep_layout(sd, L, pp, g0)
+	if tr.cp == null or tr.cp.no_place.is_empty():
+		return rows
+	var g := float(pp["gate0_m"])
+	var sp := float(pp["spacing"])
+	var last := -INF
+	for row in rows:
+		var rw: Array = row
+		var s0 := float(rw[0])
+		var s1 := fposmod(tr.cp.place_s(s0), L)
+		if not is_equal_approx(s1, s0):
+			rw[0] = s1
+			var dg := absf(fposmod(s1 - g0 + L * 0.5, L) - L * 0.5)
+			rw[3] = dg >= g and (not is_finite(last) or absf(fposmod(s1 - last + L * 0.5, L) - L * 0.5) >= sp * 0.5)
+		if bool(rw[3]):
+			last = float(rw[0])
+	return rows
+
 # 倾斜世界：rng(seed) 第 1 个数定起始方向（< 0.5 往右 +1，否则往左 −1），第 2 个数 × 2π = 自由驾驶时的固定方向 φ
 static func tilt_init(sd: int) -> Array:
 	var r := ChaosWorld.Lcg.new(sd)
@@ -646,7 +673,9 @@ func begin(eid: String, e: Dictionary) -> void:
 			_ghost_reset(-1)
 			_gh_cd = 0.0
 		"lava_floor", "tsunami", "ducks":
-			stat["b_segment"] = 1                # B 段：等 v2.14 比赛逻辑（越野判断、水面、进度换算）合进来再做，现在只有横幅
+			b.begin(id, e)                       # B 段（chaos214b.gd）
+			if id == "lava_floor" and mine:
+				_view_begin(id)                  # 岩浆的画面按 fade_s 渐变（全局着色器参数 lava + 暖色的雾）
 
 # 当前效果结束（到时 / 被新效果顶掉）。immediate：画面马上复原；否则镜头 / 画面按 0.4 秒淡出
 func end(immediate: bool) -> void:
@@ -665,6 +694,7 @@ func end(immediate: bool) -> void:
 func clear() -> void:
 	end(true)
 	view_reset()
+	b.clear()
 	for e in _icons:
 		var nd: Node3D = (e as Dictionary)["n"]
 		nd.visible = false
@@ -690,9 +720,11 @@ func view_reset() -> void:
 		var w := _world()
 		if w != null:
 			w.chaos_view(0.0, 0.0, 1.0, 0.0)
+	elif was == "lava_floor":
+		b.lava_view(0.0)
 
 # 每个物理帧（Chaos.tick）：只判自己的车
-func tick(_dt: float) -> void:
+func tick(dt: float) -> void:
 	var car := _car()
 	if car == null:
 		return
@@ -701,10 +733,17 @@ func tick(_dt: float) -> void:
 		return
 	var now := _now()
 	var lock: bool = car.locked
+	var auto := car.it_auto != 0              # 滑索、子弹头期间倾斜世界 / 尾流 / 碰碰车 / 海啸 / 静电都不作用到本车（规格14 §8.1）
 	match id:
 		"tilt":
 			if mine:
-				_tilt_tick(lock)
+				_tilt_tick(lock or auto)
+		"lava_floor":
+			if mine and not lock:
+				b.lava_tick(dt)
+		"tsunami":
+			if mine and not lock:
+				b.ts_tick(dt)
 		"sweepers":
 			if mine and not lock:
 				_sweep_tick(now)
@@ -715,13 +754,13 @@ func tick(_dt: float) -> void:
 			if mine:
 				_copter_tick(lock)
 		"bumper_cars":
-			if mine and not lock:
+			if mine and not lock and not auto:
 				_bump_tick(now)
 		"slipstream":
 			if mine:
-				_slip_tick(lock)
+				_slip_tick(lock or auto)
 		"static_shock":
-			if mine and not lock:
+			if mine and not lock and not auto:
 				_static_tick(now)
 		"leader_ghost":
 			_ghost_record(now)
@@ -735,6 +774,7 @@ func tick(_dt: float) -> void:
 func frame(dt: float) -> void:
 	var now := _now()
 	_view_frame(dt)
+	b.frame(dt)
 	_icons_frame(now)
 	var wt := 1.0 if (id == "slipstream" and _slip_in) else 0.0
 	_wind = move_toward(_wind, wt, dt * 3.0)
@@ -802,7 +842,7 @@ func hint_text() -> String:
 		return "红灯！松开油门"
 	if id == "box_leader" and mine and not to.is_empty() and int(to[0]) == _me():
 		return "你是活体道具箱！别被追上"
-	return ""
+	return b.hint()
 
 # 预热（Chaos._warm_on）：池子里每种材质在镜头前很小地画几帧，第一次出效果时不编着色器
 func warm(on: bool, at: Vector3) -> void:
@@ -823,6 +863,7 @@ func warm(on: bool, at: Vector3) -> void:
 			m3.visible_instance_count = 0
 	_pmat.set_shader_parameter(&"k", 0.0)
 	_pix.visible = on
+	b.warm(on, at)
 	if on:
 		_omat.set_shader_parameter(&"water", 0.0)
 		_omat.set_shader_parameter(&"wind", 0.0)
@@ -869,6 +910,9 @@ func idle(strict := true) -> String:
 			break
 	if _hud.visible:
 		bad.append("v2.14 HUD 还开着")
+	var be := b.idle()
+	if be != "":
+		bad.append(be)
 	return ", ".join(bad)
 
 # 这一个效果的节点全部收起、借来的车模还回去、车 / 傀儡的外观还原（倍率由 Chaos 的 car.chaos_clear 还原）
@@ -905,6 +949,8 @@ func _hide_effect() -> void:
 	_over_apply()
 	if _hud != null:
 		_hud.visible = false
+	if b != null:
+		b.end()
 
 func _restore_vis() -> void:
 	var car := _car()
@@ -953,7 +999,11 @@ func _view_begin(vid: String) -> void:
 func _view_frame(dt: float) -> void:
 	if _vid == "":
 		return
-	var rp := _f("ramp_s", RAMP) if _vid == "orbit_cam" else RAMP
+	var rp := RAMP
+	if _vid == "orbit_cam":
+		rp = _f("ramp_s", RAMP)
+	elif _vid == "lava_floor":
+		rp = float(ChaosTable.find("lava_floor").get("p", {}).get("fade_s", 1.5))   # 岩浆按 fade_s 渐变（效果结束后 p 换了也按它褪）
 	_vk = move_toward(_vk, 1.0 if _von else 0.0, dt / maxf(rp, 0.05))
 	_vt += dt
 	var k := _vk * _vk * (3.0 - 2.0 * _vk)
@@ -974,6 +1024,8 @@ func _view_frame(dt: float) -> void:
 			_orbit_frame(k)
 		"dolly_zoom":
 			_dolly_frame(k)
+		"lava_floor":
+			b.lava_view(k)
 	if _vk <= 0.0 and not _von:
 		view_reset()
 
@@ -990,11 +1042,12 @@ func _fov_set(h_deg: float, k: float) -> void:
 func _over_apply() -> void:
 	if _over == null:
 		return
-	var on := _water > 0.001 or _wind > 0.001 or _zap > 0.001
+	var wv := maxf(_water, b.splash() if b != null else 0.0)    # 海啸卷入时屏幕被水糊一下（和水下世界共用）
+	var on := wv > 0.001 or _wind > 0.001 or _zap > 0.001
 	if _over.visible != on:
 		_over.visible = on
 	if on:
-		_omat.set_shader_parameter(&"water", _water)
+		_omat.set_shader_parameter(&"water", wv)
 		_omat.set_shader_parameter(&"wind", _wind)
 		_omat.set_shader_parameter(&"zap", _zap)
 
@@ -1193,7 +1246,7 @@ func _bub_clear() -> void:
 		_bub_age[k] = 99.0
 	_bub_mm.visible_instance_count = 0
 
-# ------------------------------------------------------------------ 85 风车阵（规格14 §8.7 85；这一阶段按本端样条、门 0 = 起终点线摆，no_place 等 B 段）
+# ------------------------------------------------------------------ 85 风车阵（规格14 §8.7 85；按本端样条、门 0 的样条位置、no_place 摆，见 sweep_rows）
 func _sweep_begin() -> void:
 	_sw_s.clear()
 	_sw_w.clear()
@@ -1205,7 +1258,8 @@ func _sweep_begin() -> void:
 	var tr := _track()
 	if tr == null:
 		return
-	for row in sweep_layout(seed_, tr.length, p):
+	var g0 := tr.cp.gs[0] if (tr.cp != null and tr.cp.k > 0) else 0.0
+	for row in sweep_rows(seed_, tr, p, g0):
 		var rw: Array = row
 		_sw_s.append(float(rw[0]))
 		_sw_w.append(float(rw[1]))

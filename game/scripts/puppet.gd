@@ -44,6 +44,8 @@ var cx_hide_tag := false        # 分身术：名牌藏起来（ui.gd 不画）�
 var cx_dark := false            # 大脚怪：车漆调深了（cx_paint_reset 还原）
 var _piv_y: Array = []          # 四个轮子的原始高度（大脚怪放大轮子时轮心跟着抬）
 # ---- 道具（ItemFx 每帧设，只在变了的时候改节点）：别人中了铁砧（压扁 y）/ 万雷（缩小）、带幽灵道具位（bit5，半透明）
+var it_wheel_k := 1.0            # 道具全地形的粗齿胎（it_wheels 设）
+var _cx_wk := 1.0                # 随机效果给的轮子放大（cx_shape 记下）
 var it_scale := Vector3.ONE:
 	set(v):
 		if v != it_scale:
@@ -198,6 +200,7 @@ func cx_look(sc: float, gone: bool, alpha: float) -> void:
 # wheel_k 轮子放大（轮心跟着抬，轮底贴地）、flat 轮子横过来（悬浮）、look_v 按轴缩放（纸片车）。碰撞盒、名牌不变
 func cx_shape(lift: float, body_lift: float, wheel_k: float, flat: bool, look_v: Vector3) -> void:
 	_cx_v = look_v
+	_cx_wk = wheel_k
 	vis.position = Vector3(0.0, lift, 0.0)
 	vis.scale = Vector3.ONE * _cx_sc * it_scale * _cx_v
 	if body_mesh != null:
@@ -207,9 +210,24 @@ func cx_shape(lift: float, body_lift: float, wheel_k: float, flat: bool, look_v:
 	for i in pivots.size():
 		var pv := pivots[i] as Node3D
 		var y0: float = _piv_y[i] if i < _piv_y.size() else pv.position.y
-		pv.position.y = y0 + (wheel_k - 1.0) * (rf if i < 2 else rr)
-		pv.scale = Vector3.ONE * wheel_k
+		var wk := wheel_k * it_wheel_k
+		pv.position.y = y0 + (wk - 1.0) * (rf if i < 2 else rr)
+		pv.scale = Vector3.ONE * wk
 		pv.rotation.x = PI * 0.5 if flat else 0.0
+
+# 道具全地形（规格14 §8.2 38）：轮子外观再 × k（乘在随机效果的 wheel_k 上，轮心跟着抬、轮底贴地）。ItemFx 在他 use allterrain 时设、到时还原
+func it_wheels(k: float) -> void:
+	if k == it_wheel_k:
+		return
+	it_wheel_k = k
+	var rf: float = info.get("rf", 0.32)
+	var rr: float = info.get("rr", 0.34)
+	for i in pivots.size():
+		var pv := pivots[i] as Node3D
+		var y0: float = _piv_y[i] if i < _piv_y.size() else pv.position.y
+		var wk := _cx_wk * k
+		pv.position.y = y0 + (wk - 1.0) * (rf if i < 2 else rr)
+		pv.scale = Vector3.ONE * wk
 
 # 半透明：随机效果的和道具幽灵的取大的
 func _alpha_apply() -> void:

@@ -9,6 +9,11 @@ extends RefCounted
 # - 粘弹的引爆 det：只认那颗粘弹的使用者、转发后 fuse + det_late 秒内、to 不为空、没引爆过的，转发给除发送者以外的所有人。
 # - 新字段：glove / fan 的 side 只能是 ±1，boomerang 的 v 有限且 0 ≤ v < 200，cows 的 seed 是整数。
 # - 活体道具箱（随机效果 98，规格14 §8.7）：每 check_s 秒用最新车辆记录查谁摸到了第一名，按他的名次抽一个道具（give，box −3）、发内部效果 box_tag。
+# - 后悔药 / 滑索的 use（§8.3）：后悔药的 q 要是他 0.4–5.5 秒前到过的地方（房主给每个人留最近 6 秒的车辆记录位置），
+#   滑索 |q − p| ≤ max_m + 5、q 离他下一个门中心（按他最新记录的进度算）水平 ≥ stop_m − 5。
+
+const RACE_USE := ["undo", "bullet", "zipline"]   # 另要在比赛中、没冲线（同 warp）
+const POS_KEEP := 6.0
 
 var net: Net
 var grace := {}                # 槽 -> [[道具, 到期时刻, "steal" / "prank"], ...]
@@ -18,6 +23,7 @@ var graced := ""               # _item_check 刚按宽限放过的 "槽/道具/�
 var box := {}                  # 活体道具箱 {target, act, end, next, cancel}；空 = 没有
 var box_cd := {}               # 槽 -> 上次摸到的时刻
 var events: Array = []         # 测试看：[种类, 槽, 详情]
+var pos_log := {}              # 槽 -> [[时刻, 位置（UE）], ...]：最近 6 秒的车辆记录（后悔药的 q 核对用）
 
 func _init(n: Net) -> void:
 	net = n
@@ -30,6 +36,7 @@ func reset() -> void:
 	box = {}
 	box_cd.clear()
 	events.clear()
+	pos_log.clear()
 
 # ------------------------------------------------------------------ 核对（_item_check 调）
 # 新字段：返回 "" = 没问题
@@ -47,6 +54,63 @@ func check_fields(kind: String, j: Dictionary) -> String:
 			var dv: Variant = j.get("seed")
 			if not (dv is int or (dv is float and is_finite(float(dv)) and float(dv) == floorf(float(dv)))):
 				return "种子不对"
+	return ""
+
+# 房主每收到一条车辆记录（含自查自己的，_check_car）记一下位置（UE 坐标），留最近 6 秒
+func log_pos(s: int, pos: Vector3, t: float) -> void:
+	var arr: Array = pos_log.get(s, [])
+	arr.append([t, pos])
+	while not arr.is_empty() and t - float((arr[0] as Array)[0]) > POS_KEEP:
+		arr.pop_front()
+	pos_log[s] = arr
+
+# 房主读得到的门表（main.world.track.cp）；读不到返回 null
+func _cp() -> Checkpoints:
+	var m := net.get_parent()
+	if m == null:
+		return null
+	var w: Variant = m.get("world")
+	if w is World and (w as World).track != null:
+		return (w as World).track.cp
+	return null
+
+# use 的新字段（规格14 §8.3）：返回 "" = 没问题；不合格丢掉、+4、不开放宽
+func check_use(s: int, it: String, j: Dictionary, rec: Dictionary) -> String:
+	match it:
+		"undo":
+			var p := Net._vec(j.get("p"))
+			var q := Net._vec(j.get("q"))
+			if not (p.is_finite() and q.is_finite()):
+				return "后悔药的位置不对"
+			if rec.is_empty():
+				return "还没有车辆记录"
+			var rp: Vector3 = rec["pos"]
+			if Vector2(p.x - rp.x, p.y - rp.y).length() >= 15.0:
+				return "后悔药：离车太远"
+			var tol := float((ItemTable.find("undo").get("p", {}) as Dictionary).get("host_tol", 25.0))
+			var now := Net.now()
+			for e in pos_log.get(s, []):
+				var ea: Array = e
+				var age := now - float(ea[0])
+				if age >= 0.4 and age <= 5.5 and (ea[1] as Vector3).distance_to(q) < tol:
+					return ""
+			return "后悔药：他没到过那里"
+		"zipline":
+			var p2 := Net._vec(j.get("p"))
+			var q2 := Net._vec(j.get("q"))
+			if not (p2.is_finite() and q2.is_finite()):
+				return "滑索的位置不对"
+			var zp: Dictionary = ItemTable.find("zipline").get("p", {})
+			if p2.distance_to(q2) > float(zp.get("max_m", 220.0)) + 5.0:
+				return "滑索太长"
+			var cp := _cp()
+			if cp != null and cp.k >= 2 and cp.route_m > 0.0 and not rec.is_empty():
+				var dist := float(rec.get("dist", -1.0))
+				if dist >= 0.0:
+					var nx := (cp.seg_of(fposmod(dist, cp.route_m)) + 1) % cp.k
+					var g := Net.to_ue(cp.gp[nx])
+					if Vector2(q2.x - g.x, q2.y - g.y).length() < float(zp.get("stop_m", 25.0)) - 5.0:
+						return "滑索的终点离门太近"
 	return ""
 
 # 宽限：槽 s 账本里拿的不是 it，但 it 是 grace 秒内刚被偷走 / 换成哑炮的那件 → 照收（只放过一次）

@@ -6,11 +6,10 @@ extends Node3D
 #   放在地上的新道具（哨戒炮 / 大风扇 / 弹力蘑菇 / 牛群）和老的一起放在 Items.hazards 里（每人合计最多 3 个、清障波一起清），判定在这里。
 # 各端只判自己的车，别人的车只画（ItemFx214，子节点 fx）。中招一律走 Car.strike（bit2）；挡不挡：免疫（无敌星 / 幽灵道具 / 地狱火 / 侧闪的无敌）
 #   → 反弹镜（只管指定目标的）→ 护盾（Car.hit_guard）。
-# B 段（后悔药、子弹头、滑索、全地形）要 v2.14 的比赛逻辑（检查点、进度换算、水面），这一版先不让用（道具留在手里）。
+# B 段（后悔药、子弹头、滑索、全地形，要 v2.14 的比赛逻辑：门的状态、进度换算、水面）在 items214b.gd（Items214B，子节点 b）。
 
 const OWN := ["laser", "boomerang", "glove", "sticky", "harpoon", "sentry", "reflector", "undo", "cleanse", "airbag", "bullet", "zipline",
 	"allterrain", "dash", "fan", "bumper", "cows", "remote", "steal", "prank", "dud", "det"]
-const LATER := ["undo", "bullet", "zipline", "allterrain"]
 # 反弹镜能弹回的（规格14 §8.2 32：to 里有自己的指定目标道具）
 const REFLECTABLE := ["missile", "ice_shot", "rewind", "anvil", "thunder", "ink_bomb", "sticky", "harpoon", "remote"]
 const DROPS := ["sentry", "fan", "bumper", "cows"]
@@ -19,6 +18,7 @@ const BULLET_N := 24
 
 var it: Items
 var fx: ItemFx214
+var b: Items214B                   # B 段：后悔药、子弹头、滑索、全地形
 var P := {}                        # 道具 id -> 表里的 p（ItemTable，开局前就固定）
 # ---- 飞着的 / 正在起作用的（每个都带画面节点 node，池子在 fx 里）
 var beams: Array = []              # 激光 {owner, id, t0, a, b, len, n, last, node}
@@ -58,6 +58,11 @@ func _ready() -> void:
 	fx.name = "ItemFx214"
 	fx.x = self
 	add_child(fx)
+	b = Items214B.new()
+	b.name = "Items214B"
+	b.x = self
+	b.it = it
+	add_child(b)
 
 # ------------------------------------------------------------------ 小工具
 func _pf(id: String, k: String, d := 0.0) -> float:
@@ -185,6 +190,8 @@ func stop() -> void:
 	Items.NAMES["det"] = "引爆"
 	if fx != null:
 		fx.clear()
+	if b != null:
+		b.stop()
 	if it != null and it.car != null:
 		it.car.it_steer_lock = false
 		it.car.it_yaw_deg = 0.0
@@ -204,15 +211,17 @@ func idle() -> String:
 	var fe := fx.idle()
 	if fe != "":
 		bad.append(fe)
+	var be := b.idle()
+	if be != "":
+		bad.append(be)
 	return ", ".join(bad)
 
 # ------------------------------------------------------------------ 使用（Items.use 转过来；k = 手里的，或 "det"）
 func use(k: String) -> bool:
 	if k == "det":
 		return _detonate()
-	if LATER.has(k):
-		it.message.emit("%s要等检查点那一版做好才能用" % String(Items.NAMES.get(k, k)), 0)
-		return false
+	if Items214B.KINDS.has(k):
+		return b.use(k)                   # 后悔药 / 子弹头 / 滑索 / 全地形：条件不满足时道具留在手里
 	var car := it.car
 	var xf := car.global_transform
 	var f := _flat(xf.basis.x)
@@ -406,6 +415,8 @@ func on_use(j: Dictionary) -> void:
 			fx.afterimage(owner, _flat(Net.to_g(Items._vec(j.get("d")))))
 		"dud":
 			fx.confetti(owner)
+		"undo", "bullet", "zipline", "allterrain":
+			b.on_use(j)
 
 # ------------------------------------------------------------------ 每个物理帧（Items.tick 末尾调）
 func tick(dt: float, t: float) -> void:
@@ -422,7 +433,8 @@ func tick(dt: float, t: float) -> void:
 	_tick_remote(t)
 	acc += _tick_drops(dt, t, ghost)
 	_tick_bullets(dt, t, ghost)
-	car.it_acc_v = Vector3.ZERO if ghost else acc
+	car.it_acc_v = Vector3.ZERO if (ghost or car.it_auto != 0) else acc    # 滑索、子弹头期间风扇 / 鱼叉拽都不作用（规格14 §8.1）
+	b.tick(dt, t)
 	for s in refl_by.keys():
 		if t > float(refl_by[s]):
 			refl_by.erase(s)
@@ -1170,7 +1182,7 @@ func ram(i: int, h: Dictionary, hit: float, away: Vector3) -> void:
 # 不是中招：护盾挡不住；无敌星、地狱火不受影响（幽灵道具前面已经整个跳过）；侧闪的无敌照样吹
 func _fan(h: Dictionary, dt: float) -> Vector3:
 	var car := it.car
-	if car.star_t > 0.0 or car.cx_immune:
+	if car.star_t > 0.0 or car.cx_immune or car.it_auto != 0:
 		return Vector3.ZERO
 	var hp: Vector3 = h["pos"]
 	var d: Vector3 = h["dir"]

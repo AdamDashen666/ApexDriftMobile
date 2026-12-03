@@ -1718,7 +1718,7 @@ static func _names_build() -> void:
 const SHOT_IDS := ["rocket", "ice", "drunk", "freeze", "ghost_all", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow",
 	"boost_pads", "traffic", "narrow", "tornado", "black_hole", "meteor", "police", "ufo", "bomb", "monster", "hover", "decoys", "inferno", "sidecam", "seasick", "ink", "blizzard", "paper",
 	"tilt", "underwater", "sweepers", "red_light", "copter", "backwards", "bumper_cars", "car_swap", "tv_cam", "orbit_cam", "pixel", "dolly_zoom", "slipstream", "static_shock",
-	"box_leader", "leader_ghost", "overtake"]
+	"box_leader", "leader_ghost", "overtake", "lava_floor", "tsunami", "ducks"]
 static var test_fails := 0
 static var _s0 := 0.0             # 测试路段（最直的一段）起点 s
 static var _slen := 300.0

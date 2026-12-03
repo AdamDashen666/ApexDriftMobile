@@ -4,7 +4,7 @@ extends RefCounted
 # - layout：seed 123456 的风车阵（黑潮，UE 样条长 2784.923）和倾斜世界的起始方向 / 自由驾驶方向，和规格里给的对照逐项比；
 #   Python 参考端（apex_lan_peer.py layout --json）打出这两样时也比（现在还没有：items-ue 那一路补，没有就跳过、不算错）；
 # - 81–100 每个效果：放车、加效果（和联机同一个入口 apply_now）、量（规格14 §8.8 列的那些），到时 / clear_all 后还原由 Chaos._restore 查；
-#   要两辆车的用 Chaos 的假傀儡（槽 1）和假车辆记录（test_recs）；B 段的三个（岩浆、海啸、小黄鸭）现在只出横幅；
+#   要两辆车的用 Chaos 的假傀儡（槽 1）和假车辆记录（test_recs）；B 段的三个（岩浆、海啸、小黄鸭）在 _case3（测试板、临时水面）；
 # - box_internal：活体道具箱的内部效果 box_tag（不改当前效果；第一名是自己时车速 × tag_mul）。
 
 const SEED := 123456
@@ -101,7 +101,10 @@ static func _shot_only(m, c: Chaos, id: String, shots: String) -> String:
 	var who: Array = [0, 1]
 	if id == "box_leader":
 		who = [1]
-	Chaos._apply(c, id, who, {"seed": SEED})
+	var ex := {"seed": SEED}
+	if id == "tsunami":
+		ex["s"] = snappedf(float((m.score as Score).progress_m(m.world.track)) - 25.0, 0.01)   # 浪从车后 25 米起，截图里看得到
+	Chaos._apply(c, id, who, ex)
 	for i in 48:
 		Chaos._inputs(m.car, 0.0 if parked.has(id) else 0.3, 0.0, 0.0, id == "copter")
 		await m.get_tree().physics_frame
@@ -175,7 +178,8 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			var L := tr.length
 			var off := clampf(Chaos._slen * 0.5, 40.0, 120.0)
 			var sd := posmod(int(Chaos._s0 + off) - 40, 280)
-			var lay := Chaos214.sweep_layout(sd, L, _p(id))
+			var g0 := tr.cp.gs[0] if (tr.cp != null and tr.cp.k > 0) else 0.0
+			var lay := Chaos214.sweep_rows(sd, tr, _p(id), g0)      # 和效果里同一个摆法（门 0 的样条位置、no_place）
 			var bi := -1
 			for i in lay.size():
 				var row: Array = lay[i]
@@ -551,13 +555,110 @@ static func _case2(m, c: Chaos, id: String) -> String:
 			if not (ng == 1 and nl == 1 and v_gain > v_before + 25.0 and v_loss < v_loss0 * 0.9 and halo == 2):
 				return "超车抢速不对"
 		"lava_floor", "tsunami", "ducks":
-			await Chaos._place(m, c, 60.0)
+			return await _case3(m, c, id)
+	return ""
+
+# ------------------------------------------------------------------ B 段（规格14 §8.8）：地板是岩浆、大海啸、小黄鸭
+static func _case3(m, c: Chaos, id: String) -> String:
+	var car: Car = m.car
+	var tr: Track = m.world.track
+	var c2: Chaos214 = c._c2
+	var b2: Chaos214B = c2.b
+	match id:
+		"lava_floor":
+			# 路面板 / 越野板（游乐场那种测试板，远在地图上空）上各全油门开 3 秒：越野板上 ≤ 路面板的 60%，着火后一下一下烧（bit2）
+			var road := ItemTest214._plate(m, Vector3(3000.0, 499.0, 0.0), Vector3(9000.0, 2.0, 60.0), true)
+			var off := ItemTest214._plate(m, Vector3(3000.0, 799.0, 0.0), Vector3(9000.0, 2.0, 60.0), false)
+			await Chaos._frames(m, 2)
 			Chaos._apply(c, id, [0])
-			await Chaos._frames(m, 3)
-			var nm := String(ChaosTable.find(id)["name"])
-			_msg("B 段（等 v2.14 比赛逻辑合进来）：现在只出横幅“%s”，不起作用" % c.banner)
-			if not (c.cur_id == id and c.banner.begins_with(nm)):
-				return "横幅不对"
+			var vs: Array = []
+			var bit2 := false
+			var wmax := 0
+			for k in 2:
+				car.teleport(Vector3(-1200.0, 500.1 if k == 0 else 800.1, 0.0), 0.0, Vector3(28.0, 0.0, 0.0))
+				await Chaos._frames(m, 2)
+				for i in 360:
+					Chaos._inputs(car, 1.0, 0.0, 0.0, false)
+					await m.get_tree().physics_frame
+					if k == 1:
+						bit2 = bit2 or (car.fx_bits() & 4) != 0
+						wmax = maxi(wmax, car.lava_wheels)
+				vs.append(car.speed)
+			var lk := b2._lv_k                 # 岩浆画面的过渡（全局着色器参数 lava 就是它；无窗口时渲染服务器读不回来，不读）
+			var ign := int(b2.stat.get("ignite", 0))
+			var burns := int(b2.stat.get("burn", 0))
+			var top_k := car.cx_top
+			road.queue_free()
+			off.queue_free()
+			_msg("路面板 3 秒 %.1f m/s，越野板（岩浆，%d 个轮子）%.1f m/s（要 ≤ 60%%），极速 ×%.2f，着火 %d 次、烧了 %d 下、bit2 亮过 %s，画面过渡 %.2f" % [
+				float(vs[0]), wmax, float(vs[1]), top_k, ign, burns, bit2, lk])
+			if not (float(vs[1]) <= float(vs[0]) * 0.6 and wmax == 4 and absf(top_k - (1.0 - 4.0 * float(_p(id)["top_loss"]))) < 0.01 and ign >= 1 and burns >= 3 and bit2 and lk > 0.9):
+				return "地板是岩浆不对"
+		"tsunami":
+			# 车停着、浪从车后 30 米（路线米）起：浪过时 0.3 秒内车速 ≥ 60 m/s；以 80 m/s 跑的车永远不被卷
+			await Chaos._place(m, c, 0.0, 60.0)
+			var sc: Score = m.score
+			Chaos._apply(c, id, [0], {"s": snappedf(sc.progress_m(tr) - 30.0, 0.01)})
+			var t_c := -1.0
+			var v3 := 0.0
+			for i in 360:
+				Chaos._inputs(car, 0.0, 0.0, 0.0, false)
+				await m.get_tree().physics_frame
+				if t_c < 0.0 and int(b2.stat.get("carry", 0)) > 0:
+					t_c = Net.now()
+				if t_c > 0.0 and Net.now() - t_c >= 0.3:
+					v3 = Vector2(car.linear_velocity.x, car.linear_velocity.z).length()
+					break
+			var hint := String(c.hud_state()["hint"])
+			var drawn := b2._wave.visible
+			# 80 m/s 往前跑（每帧把车速摆成沿赛道 80 m/s），浪同样从后面 30 米起：2 秒都不被卷
+			await Chaos._place(m, c, 0.0, 30.0)
+			Chaos._apply(c, id, [0], {"s": snappedf(sc.progress_m(tr) - 30.0, 0.01)})
+			for i in 240:
+				Chaos._inputs(car, 0.0, 0.0, 0.0, false)
+				tr.query(car.global_position, car.hint)
+				car.linear_velocity = Chaos.dir3(tr, tr.q_s, tr.q_lat) * 80.0
+				await m.get_tree().physics_frame
+			var fast := int(b2.stat.get("carry", 0))
+			_msg("停着的车：浪过后 0.3 秒 %.1f m/s（要 ≥ 60），HUD“%s”，浪画出来 %s；80 m/s 跑 2 秒被卷 %d 次" % [v3, hint, drawn, fast])
+			if not (t_c > 0.0 and v3 >= 60.0 and drawn and hint != "" and fast == 0):
+				return "大海啸不对"
+		"ducks":
+			# 远在地图上空的板当湖底，临时水面在它上面 2 米：从水面上方放下去全油门开 5 秒——浮着、不算落水、车速 ≤ 0.6 × 极速；车模换成鸭子
+			var cp := tr.cp
+			if cp == null:
+				return "这张图没有检查点数据（没有水面）"
+			var bed := ItemTest214._plate(m, Vector3(3000.0, 599.0, 0.0), Vector3(9000.0, 2.0, 60.0), false)
+			var hw0 := cp.has_water
+			var wy0 := cp.water_y
+			cp.has_water = true
+			cp.water_y = 602.0
+			await Chaos._frames(m, 2)
+			Chaos._apply(c, id, [0])
+			car.teleport(Vector3(-1200.0, 603.0, 0.0), 0.0, Vector3(8.0, 0.0, 0.0))
+			var ymin := 1e9
+			var dry := true
+			var n_w := 0
+			for i in 600:
+				Chaos._inputs(car, 1.0, 0.0, 0.0, false)
+				await m.get_tree().physics_frame
+				if i > 60:
+					ymin = minf(ymin, car.global_position.y)
+					dry = dry and not car.in_water
+					if car.water_wheels > 0:
+						n_w += 1
+			var v5 := car.speed
+			var top := float(car.info["top"]) / 3.6
+			var sink := float(m.area.sink_t)
+			var ducks := b2._duck_mm.visible_instance_count
+			var hidden := not car.vis.visible
+			cp.has_water = hw0
+			cp.water_y = wy0
+			bed.queue_free()
+			_msg("湖里开 5 秒：最低 %.2f m（水面 602）、轮子压着水 %d / 540 帧、不算落水 %s、落水计时 %.2f，车速 %.1f m/s（极速 %.1f × 0.6 = %.1f），鸭子 %d 只、车模藏起来 %s" % [
+				ymin, n_w, dry, sink, v5, top, top * 0.6, ducks, hidden])
+			if not (ymin > 601.6 and n_w > 500 and dry and sink <= 0.0 and v5 <= top * float(_p(id)["water_top"]) * 1.08 + 1.0 and ducks >= 1 and hidden):
+				return "小黄鸭不对"
 	return ""
 
 # ------------------------------------------------------------------ 活体道具箱的内部效果 box_tag（规格14 §8.6、§8.7 98）

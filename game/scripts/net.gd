@@ -1502,6 +1502,7 @@ func _top_ms(s: int) -> float:
 
 # 房主：检查一条车辆记录（槽 0 = 自查自己的车，不查时钟），违规记分、到 20 踢人
 func _check_car(s: int, r: Dictionary, t: float) -> void:
+	n214.log_pos(s, r["pos"], t)                  # 后悔药的 q 核对用（规格14 §8.3）
 	var others: Array = []
 	if s != 0 and not host_car.is_empty():
 		others.append(host_car["pos"])
@@ -1763,9 +1764,9 @@ func _item_check(s: int, j: Dictionary) -> String:
 				if n214.grace_ok(s, it):
 					return ""
 				return "手里没有这个道具"
-			if it == "warp" and (int(_player(s).get("finish_ms", -1)) >= 0 or (not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0)):
+			if (it == "warp" or it in NetItems214.RACE_USE) and (int(_player(s).get("finish_ms", -1)) >= 0 or (not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0)):
 				return "已经冲线"
-			return ""
+			return n214.check_use(s, it, j, rec)          # 规格14 §8.3：后悔药的 q、滑索的终点
 		"hit":
 			# 这个油渍 / 雷 / 假道具箱 / 路障墙本局确实放下过（两个人同时吃掉同一个也照收），吃它的人离它不远
 			var hk := "%d/%d" % [int(j.get("owner", -1)), int(j.get("target", 0))]
@@ -2168,6 +2169,13 @@ func _chaos_fire(act: float, t: float) -> void:
 	elif eid == "police":
 		var tl: Array = tg["to"]
 		j["s"] = snappedf(_dist_of(int(tl[0])) - float(ep.get("behind", 0.0)), 0.01)
+	elif eid == "tsunami":
+		# 规格14 §8.6：在赛的人里进度最小的那个的进度 − behind（路线米）
+		var mn := INF
+		for r in racers:
+			mn = minf(mn, _dist_of(int(r)))
+		if is_finite(mn):
+			j["s"] = snappedf(mn - float(ep.get("behind", 150.0)), 0.01)
 	# 烫手山芋：房主记下持有者，生效后每 check_s 秒查一次传递；下一个效果生效时还没爆的就作废（不爆）
 	if not bomb.is_empty():
 		bomb["cancel"] = act

@@ -3,7 +3,7 @@ extends RefCounted
 # --itemtest 的 v2.14 部分（规格14 §8.5，ItemTest.run 调）：道具 26–45 + dud 逐个离线量（同 ItemTest 的做法：单人在最直的一段路上，
 # 打人的把自己当受害者、用假傀儡（槽 1）当使用者，直接调 Items.on_event），护盾 / 无敌逐个挡一遍，
 # 再用一个不联网的房主 Net（没有端口，_send 什么都不发）测房主账本：顺手牵羊 / 恶作剧的宽限和 regive 清理、反弹镜代发和来回打、粘弹引爆、活体道具箱。
-# B 段（后悔药、子弹头、滑索、全地形）要 v2.14 的比赛逻辑，这一版只查“现在不能用、道具留在手里”。
+# B 段（后悔药、子弹头、滑索、全地形）按规格14 §8.5 量（要竞速：测试图有门，ItemTest.run 把 laps_total 设成 3）。
 # 小工具都用 ItemTest 的（_place / _run / _ev / _fake_at …）
 
 const COW_REF := [[3.232, -1.0, 0.0293], [-8.389, -1.0, 0.1785], [9.435, -1.0, 0.9860], [3.363, -1.0, 0.6813], [-10.784, -1.0, 0.1442], [-6.104, 1.0, 0.5128]]
@@ -96,8 +96,14 @@ static func case(m, id: String) -> String:
 			return await _prank(m)
 		"dud":
 			return await _dud(m)
-		"undo", "bullet", "zipline", "allterrain":
-			return await _later(m, id)
+		"undo":
+			return await _undo(m)
+		"bullet":
+			return await _bullet(m)
+		"zipline":
+			return await _zipline(m)
+		"allterrain":
+			return await _allterrain(m)
 	return "没有这个道具的测试"
 
 # 激光：假使用者在车后 30 米对准自己，蓄力 0.25 秒后车速 × 0.65，至少 0.6 秒后第二下；护盾只挡第一下
@@ -638,16 +644,282 @@ static func _dud(m) -> String:
 		return "哑炮不对"
 	return ""
 
-# B 段的四个（后悔药、子弹头、滑索、全地形）：这一版还不能用，道具留在手里
-static func _later(m, id: String) -> String:
+# ------------------------------------------------------------------ B 段（规格14 §8.5）
+# 把车摆到样条 ss 处（横偏 lat、车速 kmh、沿赛道），门的状态按“沿赛道正常开到这里”同步
+static func _put_s(m, ss: float, lat: float, kmh: float) -> void:
+	var car: Car = m.car
+	var tr: Track = m.world.track
+	var q := tr.point(ss, lat)
+	var yaw := tr.yaw_s(ss)
+	ItemTest._inputs(car, 0.0, 0.0, 0.0, false)
+	car.teleport(Vector3(q.x, ItemTest._gy(car, q) + 0.1, q.z), yaw, Chaos.dir3(tr, ss, lat) * (kmh / 3.6))
+	Chaos._race_sync(m, ss)
+	await ItemTest._frames(m, 3)
+
+# 测试用的板（静态碰撞体，层 1；road = 带路面元数据），返回节点（测完 queue_free）
+static func _plate(m, center: Vector3, size: Vector3, road: bool) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var cs := CollisionShape3D.new()
+	var bx := BoxShape3D.new()
+	bx.size = size
+	cs.shape = bx
+	if road:
+		cs.set_meta("road", true)
+	body.add_child(cs)
+	m.add_child(body)
+	body.global_position = center
+	return body
+
+# 33 后悔药：直道开 3 秒后用 → 位置和 3 秒前那份差 < 1 米、车速差 < 1 m/s、门状态 = 那时的；过门 0 后 0.3 秒内用 → 不能用、道具留着
+static func _undo(m) -> String:
 	var items: Items = m.items
-	ItemTest._give(items, id)
+	var car: Car = m.car
+	var sc: Score = m.score
+	var bb := items.x.b
+	if not sc.race.on:
+		return "不在竞速里（测试图没有门？）"
+	await ItemTest._place(m, 80.0, 20.0, 1.5)
+	await ItemTest._run(m, 3.3, 0.5, 0.0, true)
+	var want := bb.undo_pick()
+	if want.is_empty():
+		return "开了 3 秒还没有能回去的存档"
+	var age := Net.now() - float(want["t"])
+	ItemTest._give(items, "undo")
 	var used := items.use()
-	var kept := items.held == id
+	await ItemTest._frames(m, 1)
+	var wp: Vector3 = want["pos"]
+	var wv: Vector3 = want["vel"]
+	var dpos := car.global_position.distance_to(wp)
+	var dv := absf(car.linear_velocity.length() - wv.length())
+	var lp := float(want["prog"]) - float(sc.lap - 1) * sc.race.cp.route_m
+	var gate_ok := sc.race.started and sc.race.last == sc.race.cp.seg_of(lp) and absf(sc.progress_m(m.world.track) - float(want["prog"])) < 3.0
+	var held_ok := items.held == ""
+	# 过门 0：这一圈按满 15 秒算（lap_t），开过门 0 后 0.3 秒内用 → 之前的存档都在上一圈，没有能回去的
+	var g0 := sc.race.cp.gs[0]
+	sc.lap_t = 20.0
+	await _put_s(m, g0 - 25.0, 0.0, 90.0)
+	var lap0 := sc.lap
+	var crossed := -1.0
+	for i in 240:
+		ItemTest._inputs(car, 0.6, 0.0, ItemTest._steer(m), false)
+		await m.get_tree().physics_frame
+		if sc.lap != lap0:
+			crossed = Net.now()
+			break
+	await ItemTest._frames(m, 12)
+	ItemTest._give(items, "undo")
+	var used2 := items.use()
+	var kept := items.held == "undo"
+	var why := String(bb.stats.get("why", ""))
 	items.held = ""
-	_msg("B 段（等 v2.14 比赛逻辑）：现在用不了 %s、道具留着 %s" % [not used, kept])
-	if used or not kept:
-		return "B 段的道具不该现在能用"
+	sc.lap = lap0
+	sc.lap_t = 0.0
+	_msg("开 3 秒后用：回到 %.2f 秒前那份，位置差 %.2f m、车速差 %.2f m/s，门 / 进度对 %s；过门 0（第 %d 圈 → 第 %d 圈）后 0.1 秒用：能用 %s、道具留着 %s（%s）" % [
+		age, dpos, dv, gate_ok, lap0, lap0 + 1, used2, kept, why])
+	if not (used and held_ok and age >= 2.95 and age < 3.2 and dpos < 1.0 and dv < 1.0 and gate_ok and crossed > 0.0 and not used2 and kept):
+		return "后悔药不对"
+	return ""
+
+# 36 子弹头：1 秒内车速 ≥ 极速 × 1.2；离样条横向收到 < 2 米；中招全免（bit5）；最后一圈离终点 30 米交还
+static func _bullet(m) -> String:
+	var items: Items = m.items
+	var car: Car = m.car
+	var sc: Score = m.score
+	var tr: Track = m.world.track
+	var bb := items.x.b
+	if not sc.race.on:
+		return "不在竞速里（测试图没有门？）"
+	await ItemTest._place(m, 80.0, 20.0, 3.0)
+	ItemTest._give(items, "bullet")
+	var used := items.use()
+	var top := float(car.info["top"]) / 3.6
+	var v1 := 0.0
+	var lat_max := 0.0
+	var bit5 := true
+	var guard := true
+	for i in 500:
+		ItemTest._inputs(car, 0.0, 1.0, -1.0, true)          # 乱按：子弹头不读输入
+		await m.get_tree().physics_frame
+		if i == 119:
+			v1 = car.speed
+		tr.query(car.global_position, car.hint)
+		if i >= 240 and bb.bul_until > 0.0:
+			lat_max = maxf(lat_max, absf(tr.q_lat))
+		if bb.bul_until > 0.0:
+			bit5 = bit5 and (car.fx_bits() & 32) != 0
+			guard = guard and items.x.immune()
+	var ended := bb.bul_until <= 0.0
+	await ItemTest._frames(m, 90)
+	var back := car.it_auto == 0 and car.it_lock_v <= 0.0 and (car.fx_bits() & 32) == 0
+	# 最后一圈离终点（门 0）还有 80 米时用：离终点 < 30 米就交还（之后马上挪走，不真的冲线）
+	sc.lap_t = 0.0
+	var g0 := sc.race.cp.gs[0]
+	await _put_s(m, g0 - 80.0, 0.0, 100.0)
+	var lap0 := sc.lap
+	sc.lap = sc.laps_total
+	ItemTest._give(items, "bullet")
+	var used2 := items.use()
+	var rem := -1.0
+	for i in 240:
+		await m.get_tree().physics_frame
+		if bb.bul_until <= 0.0:
+			rem = float(sc.laps_total) * sc.route_len(tr) - sc.progress_m(tr)
+			break
+	await ItemTest._place(m, 0.0, 20.0, 0.0)
+	sc.lap = lap0
+	sc.finished = false
+	items.x.b.stop()
+	_msg("1 秒后 %.1f m/s（极速 %.1f × 1.2 = %.1f），2–4 秒离样条最远 %.2f m，bit5 一直亮 %s、免疫 %s，4 秒到期交还 %s / 之后操控还回来 %s；最后一圈离终点 80 米用、离终点 %.1f 米时交还" % [
+		v1, top, top * 1.2, lat_max, bit5, guard, ended, back, rem])
+	if not (used and v1 >= top * 1.2 and lat_max < 2.0 and bit5 and guard and ended and back and used2 and rem > 0.0 and rem <= 30.0):
+		return "子弹头不对"
+	return ""
+
+# 37 滑索：在下一个门前 25 ± 3 米松开；离门 < 40 米不能用；立一堵高墙挡住 → 不能用
+static func _zipline(m) -> String:
+	var items: Items = m.items
+	var car: Car = m.car
+	var sc: Score = m.score
+	var bb := items.x.b
+	if not sc.race.on:
+		return "不在竞速里（测试图没有门？）"
+	var cp := sc.race.cp
+	# 找一处能用的：下一个门前 150 / 120 / 100 / 80 米（直线不被地形挡住）
+	var gi := 1
+	var gs := cp.gs[gi]
+	var pick := -1.0
+	var why := ""
+	for back in [150.0, 120.0, 100.0, 80.0]:
+		await _put_s(m, gs - float(back), 0.0, 60.0)
+		gi = sc.race.next
+		var pl := bb.zip_plan()
+		why = String(pl["why"])
+		if why == "":
+			pick = float(back)
+			break
+	if pick < 0.0:
+		return "门前 80–150 米都用不了滑索（%s）" % why
+	gs = cp.gs[gi]
+	await _put_s(m, gs - pick, 0.0, 60.0)
+	ItemTest._give(items, "zipline")
+	var used := items.use()
+	var t0 := Net.now()
+	var hmax := -1e9
+	for i in 720:
+		ItemTest._inputs(car, 1.0, 0.0, 0.5, false)           # 乱按：滑索不读输入
+		await m.get_tree().physics_frame
+		hmax = maxf(hmax, car.global_position.y - ItemTest._gy(car, car.global_position))
+		if not bb.zip_on:
+			break
+	var ride := Net.now() - t0
+	var g := cp.gp[gi]
+	var rel: Vector3 = bb.zip_release
+	var dg := Vector2(rel.x - g.x, rel.z - g.z).length() if rel.is_finite() else -1.0
+	var landed := int(bb.stats.get("zip_land", 0)) >= 1
+	# 离门 50 米：|CT| = 25 < 40 → 不能用、道具留着
+	await _put_s(m, gs - 50.0, 0.0, 40.0)
+	ItemTest._give(items, "zipline")
+	var used2 := items.use()
+	var kept2 := items.held == "zipline"
+	var why2 := String(bb.stats.get("why", ""))
+	items.held = ""
+	# 立一堵高墙（20 m 高）横在钢索中间 → 挡住、不能用
+	await _put_s(m, gs - pick, 0.0, 40.0)
+	var pl3 := bb.zip_plan()
+	var wall: StaticBody3D = null
+	var used3 := true
+	var kept3 := false
+	var why3 := ""
+	if String(pl3["why"]) == "":
+		var a: Vector3 = pl3["a"]
+		var b: Vector3 = pl3["b"]
+		var mid := (a + b) * 0.5
+		var d := Items214._flat(b - a)
+		wall = _plate(m, Vector3(mid.x, mid.y, mid.z), Vector3(2.0, 40.0, 30.0), false)
+		wall.global_transform = Transform3D(Basis(Vector3.UP, -atan2(d.z, d.x)), mid)
+		await ItemTest._frames(m, 2)
+		ItemTest._give(items, "zipline")
+		used3 = items.use()
+		kept3 = items.held == "zipline"
+		why3 = String(bb.stats.get("why", ""))
+		items.held = ""
+		wall.queue_free()
+	_msg("门前 %.0f 米用：滑了 %.2f 秒、离地最高 %.1f m，松开处离门中心 %.1f m（要 25 ± 3）；离门 50 米：能用 %s、道具留着 %s（%s）；高墙挡住：能用 %s、道具留着 %s（%s）" % [
+		pick, ride, hmax, dg, used2, kept2, why2, used3, kept3, why3])
+	if not (used and landed and absf(dg - 25.0) <= 3.0 and hmax > 2.5 and not used2 and kept2 and why2.contains("太近") and not used3 and kept3 and why3.contains("挡")):
+		return "滑索不对"
+	return ""
+
+# 38 全地形：越野板上全油门 6 秒车速 ≥ 路面板同样测试的 95%；开到水上 3 秒不复位（浮在水面上）
+static func _allterrain(m) -> String:
+	var items: Items = m.items
+	var car: Car = m.car
+	var tr: Track = m.world.track
+	var bb := items.x.b
+	var road := _plate(m, Vector3(3000.0, 499.0, 0.0), Vector3(9000.0, 2.0, 60.0), true)
+	var off := _plate(m, Vector3(3000.0, 799.0, 0.0), Vector3(9000.0, 2.0, 60.0), false)
+	await ItemTest._frames(m, 2)
+	var res: Array = []
+	for k in 3:
+		var y := 500.1 if k == 0 else 800.1
+		car.teleport(Vector3(-1200.0, y, 0.0), 0.0, Vector3(60.0 / 3.6, 0.0, 0.0))
+		await ItemTest._frames(m, 2)
+		if k == 2:
+			ItemTest._give(items, "allterrain")
+			items.use()
+		for i in 720:
+			ItemTest._inputs(car, 1.0, 0.0, 0.0, false)
+			await m.get_tree().physics_frame
+		res.append(car.speed)
+		if k == 2:
+			res.append(car.off_wheels)
+		bb.stop()
+	road.queue_free()
+	off.queue_free()
+	var v_road := float(res[0])
+	var v_off := float(res[1])
+	var v_at := float(res[2])
+	# 水：测试路段上把水面临时抬到路面上方 2 米，从水面上方 1 米放下去开 3 秒（RaceArea 按 area_force 照常判）
+	var cp := tr.cp
+	var resets := 0
+	var float_ok := false
+	var wet := true
+	var sink := 0.0
+	if cp != null:
+		var hw0 := cp.has_water
+		var wy0 := cp.water_y
+		var p := tr.point(ItemTest._s0 + 30.0, 0.0)
+		var gy := ItemTest._gy(car, p)
+		cp.has_water = true
+		cp.water_y = gy + 2.0
+		m.area_force = true
+		var n0: int = int(m.area.resets.get("water", 0))
+		ItemTest._give(items, "allterrain")
+		items.use()
+		car.teleport(Vector3(p.x, gy + 3.0, p.z), tr.yaw_s(ItemTest._s0 + 30.0), Chaos.dir3(tr, ItemTest._s0 + 30.0, 0.0) * 8.0)
+		var ymin := 1e9
+		var n_wet := 0
+		for i in 360:
+			ItemTest._inputs(car, 0.3, 0.0, ItemTest._steer(m), false)
+			await m.get_tree().physics_frame
+			if i > 60:
+				ymin = minf(ymin, car.global_position.y)
+				if car.water_wheels > 0:
+					n_wet += 1
+		wet = n_wet >= 240                       # 开出去的路要是往上坡（路面高过临时水面），后面一段会压回路面
+		resets = int(m.area.resets.get("water", 0)) - n0
+		sink = float(m.area.sink_t)
+		float_ok = ymin > gy + 1.6
+		m.area_force = false
+		bb.stop()
+		cp.has_water = hw0
+		cp.water_y = wy0
+	_msg("越野板全油门 6 秒：%.1f m/s（不开全地形 %.1f，路面板 %.1f，要 ≥ 95%%），越野车轮 %d；水上开 3 秒：浮在水面上 %s、轮子压着水 %s、落水计时 %.2f、复位 %d 次" % [
+		v_at, v_off, v_road, int(res[3]), float_ok, wet, sink, resets])
+	if not (v_at >= v_road * 0.95 and v_off < v_road * 0.9 and int(res[3]) == 0 and cp != null and float_ok and wet and resets == 0):
+		return "全地形不对"
 	return ""
 
 # ------------------------------------------------------------------ 护盾挡一次（规格14 §8.1“谁挡得住”）：新的“中招”逐个挡一遍
@@ -907,7 +1179,26 @@ static func host(_m) -> String:
 	if not (int(bg.get("to", -1)) == 1 and int(bg.get("box", 0)) == -3 and String(n5.held_by.get(1, "")) == "oil" and tag and again == 1):
 		bad.append("活体道具箱：give / box_tag 不对（give %s，box_tag %s，次数 %d）" % [str(bg), tag, again])
 	notes.append("活体道具箱 %s" % ("对" if bad.is_empty() else "错"))
-	for nn in [n, n2, n3, n4, n5]:
+	# ---- 后悔药的 q、滑索的长度（规格14 §8.3）：房主记着 1 号最近 6 秒的位置（这 6 秒往 +x 开到 x = 30）；
+	# q 在他 0.4–5.5 秒前到过的地方附近 → 收；q 是没去过的地方 → 丢掉、+4。滑索 |q − p| ≤ max_m + 5（这里读不到门表，不查离门多远）
+	var n6 := _host_net()
+	var t6 := Net.now()
+	for k in 30:
+		n6.n214.log_pos(1, Vector3(30.0 - 2.0 * float(k), 0.0, 0.0), t6 - 0.2 * float(k))
+	_hold(n6, 1, "undo", 3.0)
+	var u_ok := _send(n6, 1, "use", {"item": "undo", "p": [30.0, 0.0, 0.0], "q": [12.0, 0.0, 0.0]})
+	_hold(n6, 1, "undo", 3.0)
+	var sc0 := n6.ac.get_score(1)
+	var u_bad := _send(n6, 1, "use", {"item": "undo", "p": [30.0, 0.0, 0.0], "q": [300.0, 0.0, 0.0]})
+	var u_pts := n6.ac.get_score(1) - sc0
+	_hold(n6, 1, "zipline", 3.0)
+	var z_ok := _send(n6, 1, "use", {"item": "zipline", "p": [30.0, 0.0, 0.0], "q": [230.0, 0.0, 0.0]})
+	_hold(n6, 1, "zipline", 3.0)
+	var z_bad := _send(n6, 1, "use", {"item": "zipline", "p": [30.0, 0.0, 0.0], "q": [300.0, 0.0, 0.0]})
+	if not (u_ok and not u_bad and u_pts >= 3.9 and z_ok and not z_bad):
+		bad.append("后悔药 / 滑索的 use 核对不对（后悔药 去过的 %s / 没去过的 %s +%.0f，滑索 200 米 %s / 270 米 %s）" % [u_ok, u_bad, u_pts, z_ok, z_bad])
+	notes.append("后悔药 / 滑索核对 %s" % ("对" if bad.is_empty() else "错"))
+	for nn in [n, n2, n3, n4, n5, n6]:
 		(nn as Net).free()
 	_msg("房主账本：%s" % "，".join(notes))
 	return "；".join(bad)

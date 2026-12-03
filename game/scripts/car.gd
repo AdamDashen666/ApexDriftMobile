@@ -329,6 +329,21 @@ var bag_hits := 0            # 气囊弹开的次数（画“噗”、测试看�
 var it_acc_v := Vector3.ZERO # 道具的持续水平加速度 m/s²（鱼叉拽、大风扇）：Items214 每个物理帧设，物理步末尾加上
 var it_steer_lock := false   # 遥控器：自己的方向输入整个不用、手刹不能起漂（步末还原），横摆跟 it_yaw_deg
 var it_yaw_deg := 0.0        # 遥控器：横摆角速度目标（度/秒，右正）
+# ---- v2.14 B 段（规格14 §8.2 36–38、§8.7 82 / 87；Items214B / Chaos214B 设）
+var it_auto := 0             # 自动开的道具：1 子弹头、2 滑索（倾斜世界 / 尾流 / 风扇 / 碰碰车 / 海啸 / 静电都不作用到本车）
+var it_lock_v := 0.0         # 子弹头：> 0 时水平车速锁在这个值、方向 it_lock_dir（步末直接锁过去），不读输入
+var it_lock_dir := Vector3.RIGHT
+var it_zip := false          # 滑索：挂在钢索上（_zip_step：不走悬挂和操控、不受重力，速度 it_zip_v）；中招就脱钩
+var it_zip_v := Vector3.ZERO
+var at_on := false           # 全地形：四个轮子都按路面算，越野地面上抓地 × at_grip
+var at_grip := 1.1
+var it_wheel_k := 1.0        # 全地形：轮子外观再放大（乘在 cx_wheel_k 上）
+var water_top_it := 0.0      # 水面支撑（> 0 = 开，值 = 水上的极速倍率）：道具全地形
+var water_top_cx := 0.0      # 同上：随机效果小黄鸭（chaos_clear 清）
+var water_wheels := 0        # 这一步压在水面上的车轮数（水面支撑开着时；按路面算）
+var lava_wheels := 0         # 这一步压在越野地面（不在水下）上的车轮数（地板是岩浆看它）
+var _water_k := 1.0          # 水上的极速倍率（按压在水面上的车轮平均），乘进 it_top
+var _pending_w := Vector3.ZERO
 
 # ---- 自动漂移
 var auto: AutoRun = null
@@ -502,11 +517,12 @@ func set_paint(paint: int) -> void:
 			a.roughness = b.roughness
 
 # ------------------------------------------------------------------ 位置
-func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
+func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO, w := Vector3.ZERO) -> void:
 	var b := Basis(Vector3.UP, -yaw)     # 航向角：0 朝 +X，右转为正
 	teleports += 1
 	_pending_xf = Transform3D(b, pos)
 	_pending_vel = vel
+	_pending_w = w                       # 角速度（只有后悔药给，规格14 §8.2 33；其余 0）
 	_pending = true
 	cx_freeze_xf = _pending_xf           # 冰冻中被复位：锁在新位置
 	_ice_xf = _pending_xf
@@ -517,7 +533,7 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 		return
 	global_transform = _pending_xf
 	linear_velocity = vel
-	angular_velocity = Vector3.ZERO
+	angular_velocity = w
 	_prev = _pending_xf
 	_cur = _pending_xf
 
@@ -599,6 +615,13 @@ func clear_items() -> void:
 	it_steer_lock = false
 	it_yaw_deg = 0.0
 	_st_ysign = 0.0
+	it_auto = 0
+	it_lock_v = 0.0
+	it_zip = false
+	it_zip_v = Vector3.ZERO
+	at_on = false
+	it_wheel_k = 1.0
+	water_top_it = 0.0
 
 # 清障波（规格14 §8.2 34）：清掉自己身上道具造成的负面——钉刺带、胶水（含 linger）、万雷缩小、铁砧压扁、电磁脉冲断电、
 # 中招的不能给油 / bit2 计时。墨汁、烟幕、遥控、粘弹、鱼叉拽在 Items214 清；随机效果不清
@@ -862,6 +885,7 @@ func chaos_clear(full: bool) -> void:
 	cx_wheel_k = 1.0
 	cx_wheel_flat = false
 	cx_sink = 0.0
+	water_top_cx = 0.0
 	_cx_seth = Vector3.INF
 	if full:
 		_cx_dv = Vector3.ZERO
@@ -1000,7 +1024,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		_pending = false
 		st.transform = _pending_xf
 		st.linear_velocity = _pending_vel
-		st.angular_velocity = Vector3.ZERO
+		st.angular_velocity = _pending_w
+	if it_zip and _st_on:
+		it_zip = false                   # 滑索期间中招：脱钩掉下来，再中招（规格14 §8.1；中招在下面 _tick_effects 里照常施加）
 	var dt := minf(st.step, 0.02)
 	_tick_effects(st, dt)
 	if cx_frozen:
@@ -1011,6 +1037,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		return
 	if cx_hold >= 2 and not locked:
 		_hold_step(st, dt)
+		return
+	if it_zip and not locked:
+		_zip_step(st, dt)
 		return
 	var xf := st.transform
 	var v := st.linear_velocity
@@ -1023,11 +1052,21 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var ow := 0
 	var nsum := Vector3.ZERO
 	var fbase := MASS * 9.8 * 0.25 * gravity_scale
+	# 水面支撑（全地形 / 小黄鸭，规格14 §8.2 38、§8.7 87）：悬挂射线穿过水面、水面以上没打到东西 → 当成打在水面上（只挡自己）
+	var ww := 0
+	var lw := 0
+	var hw := track != null and track.cp != null and track.cp.has_water
+	var hy: float = track.cp.water_y if hw else 0.0
+	var wsup := hw and (water_top_it > 0.0 or water_top_cx > 0.0)
 	for i in 4:
 		var top := xf * (_wl[i] + Vector3(0, RAY_TOP, 0))
 		_rp.from = top
 		_rp.to = top - up * (RAY_TOP + RAY_DROOP)
 		var h := space.intersect_ray(_rp)
+		var on_w := false
+		if wsup and _rp.from.y > hy and _rp.to.y < hy and (h.is_empty() or (h.position as Vector3).y < hy):
+			h = {"position": _rp.from.lerp(_rp.to, (_rp.from.y - hy) / (_rp.from.y - _rp.to.y)), "normal": Vector3.UP}
+			on_w = true
 		if h.is_empty():
 			wheel_on[i] = 0
 			wheel_comp[i] = move_toward(wheel_comp[i], -0.10, dt * 1.2)
@@ -1054,17 +1093,33 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 			grounded += 1
 			nsum += n
 			st.apply_force(n * f, rel)
-			if _road_at(i, h):
+			if on_w:
+				ww += 1
+			elif _road_at(i, h):
 				rw += 1
 			else:
 				ow += 1
+				if not (hw and (h.position as Vector3).y < hy):
+					lw += 1                  # 越野地面、不在水下：地板是岩浆看它（规格14 §8.7 82）
 		else:
 			wheel_on[i] = 0
 	ground_up = nsum.normalized() if grounded > 0 else up
 	# 越野（规格14 §1.8）：每个车轮各自判断；越野的车轮抓地 × off_grip（纵向、横向一样），按着地的车轮平均
+	# 压在水面上的车轮按路面算；全地形（规格14 §8.2 38）把越野的车轮也按路面算（越野抓地、越野阻力都不算），越野地面上抓地 × at_grip
+	water_wheels = ww
+	lava_wheels = lw
+	_water_k = 1.0
+	if ww > 0:
+		var wt := (water_top_it if water_top_it > 0.0 else 1.0) * (water_top_cx if water_top_cx > 0.0 else 1.0)
+		_water_k = 1.0 - (1.0 - wt) * float(ww) / float(rw + ow + ww)
+	var og: float = at_grip if at_on else float(info.get("off_grip", OFF_GRIP))
+	_surf_grip = (float(rw + ww) + og * float(ow)) / float(rw + ow + ww) if rw + ow + ww > 0 else 1.0
+	if at_on:
+		rw += ow
+		ow = 0
+	rw += ww
 	road_wheels = rw
 	off_wheels = ow
-	_surf_grip = (float(rw) + float(info.get("off_grip", OFF_GRIP)) * float(ow)) / float(rw + ow) if rw + ow > 0 else 1.0
 	if rw > 0:
 		offroad_t = 0.0
 	elif ow > 0:
@@ -1101,11 +1156,17 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var raw_b := in_brake
 	var raw_s := in_steer
 	var raw_h := in_hand
-	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0 or cx_no_input or it_steer_lock)
+	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0 or cx_no_input or it_steer_lock or it_lock_v > 0.0)
 	if cx_in:
 		_chaos_input(dt)
 		if it_steer_lock:
 			# 遥控器（规格14 §8.2 43）：自己的方向输入整个不用（盖过方向反转 / 醉驾），手刹不能起漂；横摆在 _drive 里跟 it_yaw_deg
+			in_steer = 0.0
+			in_hand = false
+		if it_lock_v > 0.0:
+			# 子弹头（规格14 §8.2 36）：不读玩家输入（自己定速，方向在步末 _lock_step 锁过去）
+			in_throttle = 0.0
+			in_brake = 0.0
 			in_steer = 0.0
 			in_hand = false
 		if _ice_ramp > 0.0 or cx_no_input:
@@ -1159,6 +1220,8 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	_after_walls(st, dt)
 	_cx_bleed_step(st, dt)
 	_item_step(st, dt)
+	if it_lock_v > 0.0:
+		_lock_step(st)
 	if _mine_yaw != 0.0:
 		# 中震荡雷：一次性给横摆角速度（绕车身竖轴），不依赖着地（v2.12 §4）
 		st.angular_velocity += st.transform.basis.y.normalized() * _mine_yaw
@@ -1478,6 +1541,53 @@ func _chaos_input(dt: float) -> void:
 	if cx_no_drift:
 		in_hand = false
 
+# 子弹头（规格14 §8.2 36）：水平速度的方向和车头每个物理步直接锁到 it_lock_dir（同自动漂移的做法），水平车速 = it_lock_v；竖直照物理
+func _lock_step(st: PhysicsDirectBodyState3D) -> void:
+	var d := Vector3(it_lock_dir.x, 0.0, it_lock_dir.z)
+	if d.length() < 0.01:
+		return
+	d = d.normalized()
+	var lv := st.linear_velocity
+	st.linear_velocity = Vector3(d.x * it_lock_v, lv.y, d.z * it_lock_v)
+	var xf := st.transform
+	var fh := Vector3(xf.basis.x.x, 0.0, xf.basis.x.z)
+	if fh.length() > 0.01:
+		st.transform = Transform3D(xf.basis.rotated(Vector3.UP, fh.normalized().signed_angle_to(d, Vector3.UP)), xf.origin)
+	var av := st.angular_velocity
+	st.angular_velocity = Vector3(av.x, 0.0, av.z)
+	path_rate = 0.0
+	drift_on = false
+	sim_free = false
+
+# 滑索（规格14 §8.2 37）：挂在钢索上——不走悬挂和操控、不受重力，速度 = it_zip_v（Items214B 每个物理帧按钢索算好），
+# 车头转向钢索的水平方向、车身摆正
+func _zip_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	st.linear_velocity = it_zip_v
+	st.apply_central_force(Vector3.UP * MASS * 9.8 * gravity_scale)
+	var xf := st.transform
+	var hv := Vector3(it_zip_v.x, 0.0, it_zip_v.z)
+	var fh := Vector3(xf.basis.x.x, 0.0, xf.basis.x.z)
+	var yw := 0.0
+	if hv.length() > 0.5 and fh.length() > 0.01:
+		yw = fh.normalized().signed_angle_to(hv.normalized(), Vector3.UP) * 8.0
+	st.angular_velocity = Vector3.UP * yw + xf.basis.y.normalized().cross(Vector3.UP) * 4.0
+	grounded = 0
+	road_wheels = 0
+	off_wheels = 0
+	water_wheels = 0
+	lava_wheels = 0
+	for i in 4:
+		wheel_on[i] = 0
+	speed = hv.length()
+	kmh = speed * 3.6
+	drift_on = false
+	sim_free = false
+	path_rate = 0.0
+	steer = 0.0
+	accel_f = 0.0
+	_engine(dt)
+	_v_prev = st.linear_velocity
+
 # UFO 绑架（随机效果 ufo）：被光柱吸着往上升（cx_hold 2）/ 悬停（3）。不受重力、不走悬挂和操控；车身慢慢摆正，只留绕竖直轴的慢转
 func _hold_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	var rise := cx_hold == 2
@@ -1731,7 +1841,7 @@ func _item_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	if thunder_t > 0.0:
 		slow_t = minf(slow_t, _thn_top)
 		slow_a = minf(slow_a, _thn_acc)
-	it_top = tk * slow_t
+	it_top = tk * slow_t * _water_k        # 水上的极速倍率（全地形 / 小黄鸭，规格14 §8.2 38、§8.7 87）
 	it_acc = ak * slow_a
 	var boosting := mega_t > 0.0 or tow_t > 0.0 or star_t > 0.0
 	if _boost_was and not boosting:
@@ -2210,13 +2320,14 @@ func _process(dt: float) -> void:
 	# 大脚怪：车身外观抬高、轮子放大（轮心跟着抬，轮底贴地）；反重力悬浮：轮子横过来
 	if body_mesh != null:
 		body_mesh.position.y = cx_body_lift
+	var wk := cx_wheel_k * it_wheel_k          # 全地形的粗齿胎（规格14 §8.2 38）乘在大脚怪上
 	for i in 4:
 		var pv := wheel_pivots[i]
 		var base: float = info["wheels"][i][1]
-		if cx_wheel_k != 1.0:
-			base += (cx_wheel_k - 1.0) * (rf if i < 2 else rr)
+		if wk != 1.0:
+			base += (wk - 1.0) * (rf if i < 2 else rr)
 		pv.position.y = lerpf(pv.position.y, base + clampf(wheel_comp[i], -0.09, 0.10), 1.0 - exp(-30.0 * dt))
-		pv.scale = Vector3.ONE * cx_wheel_k
+		pv.scale = Vector3.ONE * wk
 		pv.rotation.x = PI * 0.5 if cx_wheel_flat else 0.0
 		if i < 2:
 			pv.rotation.y = lerp_angle(pv.rotation.y, -steer_vis, 1.0 - exp(-22.0 * dt))
