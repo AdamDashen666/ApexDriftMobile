@@ -577,7 +577,7 @@ static func _remote(m) -> String:
 static func _steal(m) -> String:
 	var items: Items = m.items
 	var x: Items214 = items.x
-	var to_me := m.net.slot if m.net != null else -1
+	var to_me: int = m.net.slot if m.net != null else -1
 	ItemTest._give(items, "nitro")
 	items.on_event(ItemTest._ev("steal", {"to": [0], "item": "nitro"}))
 	var a := items.held == ""
@@ -605,7 +605,7 @@ static func _steal(m) -> String:
 static func _prank(m) -> String:
 	var items: Items = m.items
 	var x: Items214 = items.x
-	var to_me := m.net.slot if m.net != null else -1
+	var to_me: int = m.net.slot if m.net != null else -1
 	ItemTest._give(items, "oil")
 	items.on_event(ItemTest._ev("prank", {"to": [0]}))
 	var a := items.held == "dud"
