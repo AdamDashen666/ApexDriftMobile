@@ -284,7 +284,9 @@ static func _record() -> void:
 	var cf := ConfigFile.new()
 	cf.load(Save.path)
 	var bm: Dictionary = cf.get_value("g", "best_meta", {})
-	(bm["FujiSakura_1"] as Dictionary)["car"] = "Goblin"
+	var bm1: Dictionary = bm.get("FujiSakura_1", {})
+	bm1["car"] = "Goblin"
+	bm["FujiSakura_1"] = bm1
 	cf.set_value("g", "best_meta", bm)
 	cf.save(Save.path)
 	Save.load_cfg()

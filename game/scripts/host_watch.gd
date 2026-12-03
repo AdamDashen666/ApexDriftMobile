@@ -89,6 +89,7 @@ func check_host(r: Dictionary, t: float, others: Array) -> void:
 		net.cviol_count += 1
 		net.log_line("client flag slot=0 %s +%d -> %.1f（host_flag）" % [why, int(v[1]), sc])
 	peak = maxf(peak, host_flag())
+	_arm(t)
 
 # 房主转发来的道具事件（已去重、本局）。现在只记房主自己合法 use 的时刻（效果位核对用）。
 # §4.3 留的入口：房主把自己的 pick / give（to = 0）也发出来以后，在这里给房主记账（pick 离箱子 < 12 米、同一个箱子 4.5 秒、手里空；
@@ -118,6 +119,7 @@ func on_state(j: Dictionary, t: float) -> void:
 			net.cviol_count += 1
 			net.log_line("client flag slot=0 成绩不可能（%d ms，最近进度 %.0f m）" % [fin, net.cac.recent_dist(0, t)])
 			peak = maxf(peak, host_flag())
+			_arm(t)
 		return
 
 # 每帧（客户端会话里）：host_flag 到 20 先待确认 CONFIRM_S 秒（这期间照常收 ROOM_STATE 的 fx 退分），仍 ≥ 20 才离开；中途掉下去就取消
@@ -132,12 +134,19 @@ func tick(t: float) -> void:
 			net.log_line("host_flag 待确认取消：%.1f（放宽信息到了，退了分）" % f)
 		return
 	if pend_t < 0.0:
-		pend_t = t
-		pend_n += 1
-		net.log_line("host_flag %.1f 到 20：待确认 %.0f 秒（%s）" % [f, CONFIRM_S, net.cac.top_reason(0, t)])
+		_arm(t)
 		return
 	if t - pend_t >= CONFIRM_S:
 		trigger(net.cac.top_reason(0, t))
+
+# 到 20 就开始待确认。收包记分时马上调：不然同一帧后面 Net._client_tick 先按时间减分，正好 20 的（“成绩不可能”一次记满 20）
+# 会被减到 19.99，永远进不了待确认。这里只开始待确认、不离开（收包循环里不能 leave）
+func _arm(t: float) -> void:
+	if done or pend_t >= 0.0 or net.slot < 0 or host_flag() < LEAVE_AT:
+		return
+	pend_t = t
+	pend_n += 1
+	net.log_line("host_flag %.1f 到 20：待确认 %.0f 秒（%s）" % [host_flag(), CONFIRM_S, net.cac.top_reason(0, t)])
 
 # ROOM_STATE 的 "fx"（客户端，§4.2 放宽信息兜底）：合进 Net.fx_w，已经记了的分（每个槽，含房主）落在窗口里的退回
 func on_fx(v: Variant, t: float) -> void:

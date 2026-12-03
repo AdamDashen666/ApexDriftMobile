@@ -204,8 +204,9 @@ static func shadow_set(nm: String, v: Variant) -> void:
 	var e := _bits64(v) ^ _dk1
 	var s: Variant = _dyn.get(nm)
 	if s is Array:
-		(s as Array)[0] = e
-		(s as Array)[1] = hash(e ^ _dk2)
+		var sa: Array = s
+		sa[0] = e
+		sa[1] = hash(e ^ _dk2)
 	else:
 		_dyn[nm] = [e, hash(e ^ _dk2)]
 
