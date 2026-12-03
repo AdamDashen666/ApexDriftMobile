@@ -313,6 +313,41 @@ var _ice_xf := Transform3D.IDENTITY
 var _alpha_cx := 0.0         # 半透明：随机效果的和道具（幽灵）的取大的
 var _alpha_it := 0.0
 var _look_cur := Vector3.ONE
+var _st_ysign := 0.0         # 排队的中招的横摆方向（0 = 随机；拳击手套“往离开的方向转”）
+# ---- v2.14 道具（规格14 §8.2，items214.gd 设）：同样只用单独的变量，计时按真实时间（毫秒时钟）
+var bag_t: float:            # 安全气囊剩余：撞墙 / 护栏 / 障碍不扣速、不失速、不起飞，法向按 bag_rest 弹开、切向扣 bag_fric × 法向变化
+	get:
+		return _left(_bag_end)
+	set(v):
+		_bag_end = _until(float(v))
+var iframe_t: float:         # 侧闪的无敌（hit_guard 免疫一切中招；风、重力、环境照常）
+	get:
+		return _left(_iframe_end)
+	set(v):
+		_iframe_end = _until(float(v))
+var _bag_end := 0
+var _iframe_end := 0
+var bag_rest := 0.35
+var bag_fric := 0.3
+var bag_hits := 0            # 气囊弹开的次数（画“噗”、测试看）
+var it_acc_v := Vector3.ZERO # 道具的持续水平加速度 m/s²（鱼叉拽、大风扇）：Items214 每个物理帧设，物理步末尾加上
+var it_steer_lock := false   # 遥控器：自己的方向输入整个不用、手刹不能起漂（步末还原），横摆跟 it_yaw_deg
+var it_yaw_deg := 0.0        # 遥控器：横摆角速度目标（度/秒，右正）
+# ---- v2.14 B 段（规格14 §8.2 36–38、§8.7 82 / 87；Items214B / Chaos214B 设）
+var it_auto := 0             # 自动开的道具：1 子弹头、2 滑索（倾斜世界 / 尾流 / 风扇 / 碰碰车 / 海啸 / 静电都不作用到本车）
+var it_lock_v := 0.0         # 子弹头：> 0 时水平车速锁在这个值、方向 it_lock_dir（步末直接锁过去），不读输入
+var it_lock_dir := Vector3.RIGHT
+var it_zip := false          # 滑索：挂在钢索上（_zip_step：不走悬挂和操控、不受重力，速度 it_zip_v）；中招就脱钩
+var it_zip_v := Vector3.ZERO
+var at_on := false           # 全地形：四个轮子都按路面算，越野地面上抓地 × at_grip
+var at_grip := 1.1
+var it_wheel_k := 1.0        # 全地形：轮子外观再放大（乘在 cx_wheel_k 上）
+var water_top_it := 0.0      # 水面支撑（> 0 = 开，值 = 水上的极速倍率）：道具全地形
+var water_top_cx := 0.0      # 同上：随机效果小黄鸭（chaos_clear 清）
+var water_wheels := 0        # 这一步压在水面上的车轮数（水面支撑开着时；按路面算）
+var lava_wheels := 0         # 这一步压在越野地面（不在水下）上的车轮数（地板是岩浆看它）
+var _water_k := 1.0          # 水上的极速倍率（按压在水面上的车轮平均），乘进 it_top
+var _pending_w := Vector3.ZERO
 
 # ---- 自动漂移
 var auto: AutoRun = null
@@ -486,11 +521,12 @@ func set_paint(paint: int) -> void:
 			a.roughness = b.roughness
 
 # ------------------------------------------------------------------ 位置
-func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
+func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO, w := Vector3.ZERO) -> void:
 	var b := Basis(Vector3.UP, -yaw)     # 航向角：0 朝 +X，右转为正
 	teleports += 1
 	_pending_xf = Transform3D(b, pos)
 	_pending_vel = vel
+	_pending_w = w                       # 角速度（只有后悔药给，规格14 §8.2 33；其余 0）
 	_pending = true
 	cx_freeze_xf = _pending_xf           # 冰冻中被复位：锁在新位置
 	_ice_xf = _pending_xf
@@ -501,7 +537,7 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 		return
 	global_transform = _pending_xf
 	linear_velocity = vel
-	angular_velocity = Vector3.ZERO
+	angular_velocity = w
 	_prev = _pending_xf
 	_cur = _pending_xf
 
@@ -577,6 +613,39 @@ func clear_items() -> void:
 	_ice_lock = false
 	_boost_was = false
 	it_alpha(0.0)
+	bag_t = 0.0
+	iframe_t = 0.0
+	it_acc_v = Vector3.ZERO
+	it_steer_lock = false
+	it_yaw_deg = 0.0
+	_st_ysign = 0.0
+	it_auto = 0
+	it_lock_v = 0.0
+	it_zip = false
+	it_zip_v = Vector3.ZERO
+	at_on = false
+	it_wheel_k = 1.0
+	water_top_it = 0.0
+
+# 清障波（规格14 §8.2 34）：清掉自己身上道具造成的负面——钉刺带、胶水（含 linger）、万雷缩小、铁砧压扁、电磁脉冲断电、
+# 中招的不能给油 / bit2 计时。墨汁、烟幕、遥控、粘弹、鱼叉拽在 Items214 清；随机效果不清
+func cleanse_bad() -> void:
+	spike_t = 0.0
+	_shake_amp = 0.0
+	glue_t = 0.0
+	thunder_t = 0.0
+	squash_t = 0.0
+	emp_t = 0.0
+	hit_t = 0.0
+	_hit_air = -1.0
+	_st_on = false
+	if stun_mul < 0.01:
+		stun_t = 0.0
+		stun_mul = 1.0
+
+# 一次性横摆角速度 rad/s（Godot 绕 +Y，正 = 左转），下一个物理步末尾加上（碰碰车、静电这类不算中招的甩一下）
+func yaw_kick(rate: float) -> void:
+	_mine_yaw += rate
 
 # 被道具打中（协议“道具 / 中招”）：side +1 往右甩、−1 往左。护盾挡掉（护盾消失）、免疫的都返回 false（原因在 last_guard）
 func item_hit(kind: String, side: float) -> bool:
@@ -589,7 +658,7 @@ func item_hit(kind: String, side: float) -> bool:
 # 谁挡得住（规格13 §1.1）：无敌星、幽灵道具、随机效果 inferno 全免疫（自己不消失）；hover 只免疫地上的东西（ground）；
 # 护盾（道具护盾、随机效果 shield_all）挡一次、挡下就消失。返回 GUARD_HIT / GUARD_SHIELD / GUARD_IMMUNE（也记在 last_guard）
 func hit_guard(ground := false) -> int:
-	if star_t > 0.0 or ghost_t > 0.0 or cx_immune or (ground and cx_ground_immune):
+	if star_t > 0.0 or ghost_t > 0.0 or cx_immune or iframe_t > 0.0 or (ground and cx_ground_immune):
 		last_guard = GUARD_IMMUNE
 	elif shield_t > 0.0:
 		shield_t = 0.0
@@ -601,8 +670,8 @@ func hit_guard(ground := false) -> int:
 # 中招（规格13 §1.1，公用函数）：下一个物理步一次性施加——水平速度 × speed_mul、竖直速度设成至少 vy、
 # 一次性横摆 ±yaw rad/s（方向随机）、no_throttle 秒不能给油；side = 额外加的水平速度（无敌星把人往外撞）。
 # 同时 bit2 亮 max(no_throttle, 0.8) 秒；被抛起来的（vy > 0）落地后 0.5 秒才灭（房主那边这段不查加速）。
-# 不查护盾 / 免疫：调用方先 hit_guard
-func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side := Vector3.ZERO) -> void:
+# yaw_sign：横摆方向（Godot 绕 +Y，正 = 左转；0 = 随机）。不查护盾 / 免疫：调用方先 hit_guard
+func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side := Vector3.ZERO, yaw_sign := 0.0) -> void:
 	if _st_on:
 		# 同一步挨了两下：合起来（速度取小的倍数、竖直取大的、失速取长的）
 		_st_k = minf(_st_k, speed_mul)
@@ -610,6 +679,8 @@ func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side :=
 		_st_yaw = maxf(_st_yaw, yaw)
 		_st_nt = maxf(_st_nt, no_throttle)
 		_st_side += side
+		if _st_ysign == 0.0:
+			_st_ysign = signf(yaw_sign)
 		return
 	_st_on = true
 	_st_k = speed_mul
@@ -617,6 +688,7 @@ func strike(speed_mul: float, vy: float, yaw: float, no_throttle: float, side :=
 	_st_yaw = yaw
 	_st_nt = no_throttle
 	_st_side = side
+	_st_ysign = signf(yaw_sign)
 
 # ---- 自己用的道具（Items.use 调，数值从 ItemTable 来）
 func use_mega(sec: float, acc: float, cap: float) -> void:
@@ -700,7 +772,7 @@ func bump_launch(s: float, from: Vector3) -> void:
 # 撞击起飞（v2.12 规格 §3）：竖直速度 + 往远离对方 / 墙那边倒的滚转（+ 抬头）。away = 从墙 / 对方指向本车的水平方向。
 # 撞墙和车车互撞共用 0.25 秒冷却，只在自己着地（≥ 2 个轮子）时起飞，旋转轴 = 路面法线 × 离开方向
 func _launch(st: PhysicsDirectBodyState3D, vy: float, roll: float, pitch: float, away: Vector3) -> void:
-	if _launch_cd > 0.0 or grounded < 2 or locked:
+	if _launch_cd > 0.0 or grounded < 2 or locked or bag_t > 0.0:      # 安全气囊：撞墙 / 车车互撞都不起飞
 		return
 	_launch_cd = 0.25
 	launches += 1
@@ -817,6 +889,7 @@ func chaos_clear(full: bool) -> void:
 	cx_wheel_k = 1.0
 	cx_wheel_flat = false
 	cx_sink = 0.0
+	water_top_cx = 0.0
 	_cx_seth = Vector3.INF
 	if full:
 		_cx_dv = Vector3.ZERO
@@ -955,7 +1028,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		_pending = false
 		st.transform = _pending_xf
 		st.linear_velocity = _pending_vel
-		st.angular_velocity = Vector3.ZERO
+		st.angular_velocity = _pending_w
+	if it_zip and _st_on:
+		it_zip = false                   # 滑索期间中招：脱钩掉下来，再中招（规格14 §8.1；中招在下面 _tick_effects 里照常施加）
 	var dt := minf(st.step, 0.02)
 	_tick_effects(st, dt)
 	if cx_frozen:
@@ -966,6 +1041,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		return
 	if cx_hold >= 2 and not locked:
 		_hold_step(st, dt)
+		return
+	if it_zip and not locked:
+		_zip_step(st, dt)
 		return
 	var xf := st.transform
 	var v := st.linear_velocity
@@ -978,11 +1056,21 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var ow := 0
 	var nsum := Vector3.ZERO
 	var fbase := MASS * 9.8 * 0.25 * gravity_scale
+	# 水面支撑（全地形 / 小黄鸭，规格14 §8.2 38、§8.7 87）：悬挂射线穿过水面、水面以上没打到东西 → 当成打在水面上（只挡自己）
+	var ww := 0
+	var lw := 0
+	var hw := track != null and track.cp != null and track.cp.has_water
+	var hy: float = track.cp.water_y if hw else 0.0
+	var wsup := hw and (water_top_it > 0.0 or water_top_cx > 0.0)
 	for i in 4:
 		var top := xf * (_wl[i] + Vector3(0, RAY_TOP, 0))
 		_rp.from = top
 		_rp.to = top - up * (RAY_TOP + RAY_DROOP)
 		var h := space.intersect_ray(_rp)
+		var on_w := false
+		if wsup and _rp.from.y > hy and _rp.to.y < hy and (h.is_empty() or (h.position as Vector3).y < hy):
+			h = {"position": _rp.from.lerp(_rp.to, (_rp.from.y - hy) / (_rp.from.y - _rp.to.y)), "normal": Vector3.UP}
+			on_w = true
 		if h.is_empty():
 			wheel_on[i] = 0
 			wheel_comp[i] = move_toward(wheel_comp[i], -0.10, dt * 1.2)
@@ -1009,17 +1097,33 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 			grounded += 1
 			nsum += n
 			st.apply_force(n * f, rel)
-			if _road_at(i, h):
+			if on_w:
+				ww += 1
+			elif _road_at(i, h):
 				rw += 1
 			else:
 				ow += 1
+				if not (hw and (h.position as Vector3).y < hy):
+					lw += 1                  # 越野地面、不在水下：地板是岩浆看它（规格14 §8.7 82）
 		else:
 			wheel_on[i] = 0
 	ground_up = nsum.normalized() if grounded > 0 else up
 	# 越野（规格14 §1.8）：每个车轮各自判断；越野的车轮抓地 × off_grip（纵向、横向一样），按着地的车轮平均
+	# 压在水面上的车轮按路面算；全地形（规格14 §8.2 38）把越野的车轮也按路面算（越野抓地、越野阻力都不算），越野地面上抓地 × at_grip
+	water_wheels = ww
+	lava_wheels = lw
+	_water_k = 1.0
+	if ww > 0:
+		var wt := (water_top_it if water_top_it > 0.0 else 1.0) * (water_top_cx if water_top_cx > 0.0 else 1.0)
+		_water_k = 1.0 - (1.0 - wt) * float(ww) / float(rw + ow + ww)
+	var og: float = at_grip if at_on else float(info.get("off_grip", OFF_GRIP))
+	_surf_grip = (float(rw + ww) + og * float(ow)) / float(rw + ow + ww) if rw + ow + ww > 0 else 1.0
+	if at_on:
+		rw += ow
+		ow = 0
+	rw += ww
 	road_wheels = rw
 	off_wheels = ow
-	_surf_grip = (float(rw) + float(info.get("off_grip", OFF_GRIP)) * float(ow)) / float(rw + ow) if rw + ow > 0 else 1.0
 	if rw > 0:
 		offroad_t = 0.0
 	elif ow > 0:
@@ -1056,9 +1160,19 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var raw_b := in_brake
 	var raw_s := in_steer
 	var raw_h := in_hand
-	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0 or cx_no_input)
+	var cx_in := not locked and (cx_swap or cx_no_thr or cx_full_thr or cx_no_brake or cx_invert or cx_no_drift or cx_wave != 0.0 or _ice_ramp > 0.0 or cx_no_input or it_steer_lock or it_lock_v > 0.0)
 	if cx_in:
 		_chaos_input(dt)
+		if it_steer_lock:
+			# 遥控器（规格14 §8.2 43）：自己的方向输入整个不用（盖过方向反转 / 醉驾），手刹不能起漂；横摆在 _drive 里跟 it_yaw_deg
+			in_steer = 0.0
+			in_hand = false
+		if it_lock_v > 0.0:
+			# 子弹头（规格14 §8.2 36）：不读玩家输入（自己定速，方向在步末 _lock_step 锁过去）
+			in_throttle = 0.0
+			in_brake = 0.0
+			in_steer = 0.0
+			in_hand = false
 		if _ice_ramp > 0.0 or cx_no_input:
 			# 冰冻弹正在把车速降到 0 / UFO 绑架：所有输入无效（步末还原）
 			in_throttle = 0.0
@@ -1089,6 +1203,9 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		w = wy + (w - wy) * exp(-3.6 * dt)
 		var err := up.cross(Vector3.UP)
 		w += err * minf(5.0 * dt, 1.0)
+		if it_steer_lock:
+			# 遥控器：空中照样跟（只转车身）
+			w += up * ((-deg_to_rad(it_yaw_deg) - w.dot(up)) * (1.0 - exp(-8.0 * dt)))
 		st.angular_velocity = w
 		path_rate = lerpf(path_rate, 0.0, 1.0 - exp(-4.0 * dt))
 	if off_wheels > 0:
@@ -1107,6 +1224,8 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	_after_walls(st, dt)
 	_cx_bleed_step(st, dt)
 	_item_step(st, dt)
+	if it_lock_v > 0.0:
+		_lock_step(st)
 	if _mine_yaw != 0.0:
 		# 中震荡雷：一次性给横摆角速度（绕车身竖轴），不依赖着地（v2.12 §4）
 		st.angular_velocity += st.transform.basis.y.normalized() * _mine_yaw
@@ -1293,6 +1412,8 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		# 低速按几何转角
 		var geo := rad_to_deg(speed * tan(absf(steer) * MAX_STEER) / WHEELBASE)
 		tgt_rate = signf(steer) * minf(absf(steer) * mxy, geo)
+		if it_steer_lock:
+			tgt_rate = it_yaw_deg            # 遥控器：行进方向和车头跟使用者的横摆（Items214 已按 max_deg 限好）
 		path_rate = lerpf(path_rate, tgt_rate, 1.0 - exp(-(9.0 if assist_t <= 0.0 else 12.0) * dt))
 		yaw_want = clampf(path_rate + (6.5 + 3.0 * float(assist_t > 0.0)) * gl * b, -160.0, 160.0)
 		stiff = lerpf(16.0, 40.0, clampf((speed - 35.0) / 50.0, 0.0, 1.0))
@@ -1423,6 +1544,53 @@ func _chaos_input(dt: float) -> void:
 		in_steer = clampf(in_steer + cx_wave * sin(TAU * cx_wave_t / maxf(cx_wave_per, 0.1)), -1.0, 1.0)
 	if cx_no_drift:
 		in_hand = false
+
+# 子弹头（规格14 §8.2 36）：水平速度的方向和车头每个物理步直接锁到 it_lock_dir（同自动漂移的做法），水平车速 = it_lock_v；竖直照物理
+func _lock_step(st: PhysicsDirectBodyState3D) -> void:
+	var d := Vector3(it_lock_dir.x, 0.0, it_lock_dir.z)
+	if d.length() < 0.01:
+		return
+	d = d.normalized()
+	var lv := st.linear_velocity
+	st.linear_velocity = Vector3(d.x * it_lock_v, lv.y, d.z * it_lock_v)
+	var xf := st.transform
+	var fh := Vector3(xf.basis.x.x, 0.0, xf.basis.x.z)
+	if fh.length() > 0.01:
+		st.transform = Transform3D(xf.basis.rotated(Vector3.UP, fh.normalized().signed_angle_to(d, Vector3.UP)), xf.origin)
+	var av := st.angular_velocity
+	st.angular_velocity = Vector3(av.x, 0.0, av.z)
+	path_rate = 0.0
+	drift_on = false
+	sim_free = false
+
+# 滑索（规格14 §8.2 37）：挂在钢索上——不走悬挂和操控、不受重力，速度 = it_zip_v（Items214B 每个物理帧按钢索算好），
+# 车头转向钢索的水平方向、车身摆正
+func _zip_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
+	st.linear_velocity = it_zip_v
+	st.apply_central_force(Vector3.UP * MASS * 9.8 * gravity_scale)
+	var xf := st.transform
+	var hv := Vector3(it_zip_v.x, 0.0, it_zip_v.z)
+	var fh := Vector3(xf.basis.x.x, 0.0, xf.basis.x.z)
+	var yw := 0.0
+	if hv.length() > 0.5 and fh.length() > 0.01:
+		yw = fh.normalized().signed_angle_to(hv.normalized(), Vector3.UP) * 8.0
+	st.angular_velocity = Vector3.UP * yw + xf.basis.y.normalized().cross(Vector3.UP) * 4.0
+	grounded = 0
+	road_wheels = 0
+	off_wheels = 0
+	water_wheels = 0
+	lava_wheels = 0
+	for i in 4:
+		wheel_on[i] = 0
+	speed = hv.length()
+	kmh = speed * 3.6
+	drift_on = false
+	sim_free = false
+	path_rate = 0.0
+	steer = 0.0
+	accel_f = 0.0
+	_engine(dt)
+	_v_prev = st.linear_velocity
 
 # UFO 绑架（随机效果 ufo）：被光柱吸着往上升（cx_hold 2）/ 悬停（3）。不受重力、不走悬挂和操控；车身慢慢摆正，只留绕竖直轴的慢转
 func _hold_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
@@ -1677,7 +1845,7 @@ func _item_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	if thunder_t > 0.0:
 		slow_t = minf(slow_t, _thn_top)
 		slow_a = minf(slow_a, _thn_acc)
-	it_top = tk * slow_t
+	it_top = tk * slow_t * _water_k        # 水上的极速倍率（全地形 / 小黄鸭，规格14 §8.2 38、§8.7 87）
 	it_acc = ak * slow_a
 	var boosting := mega_t > 0.0 or tow_t > 0.0 or star_t > 0.0
 	if _boost_was and not boosting:
@@ -1701,7 +1869,8 @@ func _item_effects(st: PhysicsDirectBodyState3D, dt: float) -> void:
 			_hit_air = 0.0
 		st.linear_velocity = v
 		if _st_yaw > 0.0:
-			_mine_yaw = _st_yaw if randf() < 0.5 else -_st_yaw
+			var ys := _st_ysign if _st_ysign != 0.0 else (1.0 if randf() < 0.5 else -1.0)
+			_mine_yaw += _st_yaw * ys
 		if _st_nt > 0.0:
 			_stun(_st_nt, 0.0)
 		hit_t = maxf(hit_t, maxf(_st_nt, 0.8))
@@ -1737,6 +1906,10 @@ func _item_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	if locked:
 		return
 	var lv := st.linear_velocity
+	if it_acc_v != Vector3.ZERO:
+		# v2.14 道具的持续加速度（鱼叉拽、大风扇，规格14 §8.2）：只有水平分量
+		lv += Vector3(it_acc_v.x, 0.0, it_acc_v.z) * dt
+		st.linear_velocity = lv
 	var hsp := Vector2(lv.x, lv.z).length()
 	if tow_v != Vector3.ZERO and stun_t <= 0.0:
 		# 牵引光束：沿赛道切线额外加速，最高到极速 × tow_cap
@@ -1809,7 +1982,7 @@ func _after_walls(st: PhysicsDirectBodyState3D, dt: float) -> void:
 # hit > 10 的加项和封顶（以前 0.55 / 1 秒）只管大撞击：拿墙当刹车（不刹车冲进弯、靠撞墙减速）要比好好刹车慢；
 # hit ≤ 6.4 时掉速、hit ≤ 10 时失速和以前完全一样，小擦碰（hit 2–5）手感不变
 func _wall_penalty(st: PhysicsDirectBodyState3D, hit: float, sp: float, away := Vector3.ZERO) -> void:
-	if locked or hit < 1.0 or wall_scrub_cd > 0.0:
+	if locked or hit < 1.0 or wall_scrub_cd > 0.0 or bag_t > 0.0:      # 安全气囊（规格14 §8.2 35）：不扣速、不失速、不起飞
 		return
 	wall_scrub_cd = 0.15
 	var big := maxf(hit - 10.0, 0.0)
@@ -1917,6 +2090,10 @@ func _wall_response(st: PhysicsDirectBodyState3D, n: Vector3, pos: Vector3) -> v
 		cx_bounces += 1
 		cx_bounce_at = pos
 		return
+	if bag_t > 0.0:
+		# 安全气囊（规格14 §8.2 35）：法向按 bag_rest 弹开、切向扣 bag_fric × 法向变化；不记进这一步的墙接触（不扣速、不失速、不起飞）
+		_bag_bounce(st, n, -vn)
+		return
 	wall_touch_t = 0.12
 	v -= n * vn * 1.08
 	var hit := -vn
@@ -1940,6 +2117,26 @@ func _wall_turn(st: PhysicsDirectBodyState3D, n: Vector3, hit: float) -> void:
 	if t.length() > 0.2 and absf(f.dot(n)) > 0.05 and f.dot(n) < 0.0:
 		var e := f.cross(t.normalized())
 		st.angular_velocity += Vector3(0, e.y, 0) * clampf(hit * 0.35, 0.0, 1.6)
+
+# 安全气囊弹开（n = 离墙的法线，into = 撞墙前朝墙的速度 > 0）：法向速度至少 bag_rest × into 往外，
+# 切向（水平）扣 bag_fric × 法向速度的变化（(1 + bag_rest) × into），最多扣到 0
+func _bag_bounce(st: PhysicsDirectBodyState3D, n: Vector3, into: float) -> void:
+	if into <= 0.0:
+		return
+	var v := st.linear_velocity
+	var vn := v.dot(n)
+	if vn < bag_rest * into:
+		v += n * (bag_rest * into - vn)
+	var nh := Vector3(n.x, 0.0, n.z)
+	nh = nh.normalized() if nh.length() > 0.01 else Vector3.ZERO
+	var hv := Vector3(v.x, 0.0, v.z)
+	var tv := hv - nh * hv.dot(nh)
+	var tl := tv.length()
+	if tl > 0.001:
+		v -= tv * (minf(bag_fric * (1.0 + bag_rest) * into, tl) / tl)
+	st.linear_velocity = v
+	if into > 0.5:
+		bag_hits += 1
 
 func _contacts(st: PhysicsDirectBodyState3D) -> void:
 	var now := Time.get_ticks_msec() * 0.001
@@ -1986,6 +2183,13 @@ func _contacts(st: PhysicsDirectBodyState3D) -> void:
 							bounced = true
 							cx_bounces += 1
 							cx_bounce_at = st.get_contact_collider_position(i)
+				elif bag_t > 0.0:
+					# 安全气囊：同弹球护墙按撞墙前一帧朝墙的速度弹开（× bag_rest），不算撞墙；这一步只弹一次（几个接触点不重复扣切向）
+					var nb := _wall_nh(st, i, n)
+					var into_b := -_v_prev.dot(nb)
+					if into_b > 0.0 and not bounced:
+						bounced = true
+						_bag_bounce(st, nb, into_b)
 				else:
 					w_any = true
 					w_imp += hn
@@ -2176,13 +2380,14 @@ func _process(dt: float) -> void:
 	# 大脚怪：车身外观抬高、轮子放大（轮心跟着抬，轮底贴地）；反重力悬浮：轮子横过来
 	if body_mesh != null:
 		body_mesh.position.y = cx_body_lift
+	var wk := cx_wheel_k * it_wheel_k          # 全地形的粗齿胎（规格14 §8.2 38）乘在大脚怪上
 	for i in 4:
 		var pv := wheel_pivots[i]
 		var base: float = info["wheels"][i][1]
-		if cx_wheel_k != 1.0:
-			base += (cx_wheel_k - 1.0) * (rf if i < 2 else rr)
+		if wk != 1.0:
+			base += (wk - 1.0) * (rf if i < 2 else rr)
 		pv.position.y = lerpf(pv.position.y, base + clampf(wheel_comp[i], -0.09, 0.10), 1.0 - exp(-30.0 * dt))
-		pv.scale = Vector3.ONE * cx_wheel_k
+		pv.scale = Vector3.ONE * wk
 		pv.rotation.x = PI * 0.5 if cx_wheel_flat else 0.0
 		if i < 2:
 			pv.rotation.y = lerp_angle(pv.rotation.y, -steer_vis, 1.0 - exp(-22.0 * dt))

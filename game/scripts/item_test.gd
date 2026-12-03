@@ -1,6 +1,6 @@
 class_name ItemTest
 extends RefCounted
-# --itemtest（规格13 §1.5，同 --chaostest 的做法，无窗口、不联机）：单人在富士樱湖最直的一段路上逐个测 25 个道具。
+# --itemtest（规格13 §1.5、规格14 §8.5，同 --chaostest 的做法，无窗口、不联机）：单人在富士樱湖最直的一段路上逐个测 45 个道具 + dud（26–45 在 item_test214.gd）。
 # 开头按 tools/net/items.json 逐项比对本端的表（ItemTable、Items 的分类表、反作弊的效果位窗口）；
 # 自用的直接用；地上的先用一次看放在身后，再在车前放一个别人（槽 1）的、开过去；打人的把自己当受害者，
 # 直接调受害者那一侧（Items.on_event，to = [自己]、发射者槽 1）。关键的量物理（规格13 §1.5 的数）；
@@ -53,9 +53,13 @@ static func run(m) -> void:
 	else:
 		fails += 1
 	print("[ITEM] table %s %s" % ["PASS" if terr == "" else "FAIL", _msg if terr == "" else terr])
-	# ---- 25 个道具
+	# ---- 45 个道具 + dud（v2.14 的 26–45 在 ItemTest214）
 	for id in ItemTable.IDS:
-		var err: String = await _case(m, String(id))
+		var err := ""
+		if Items214.OWN.has(String(id)):
+			err = await ItemTest214.case(m, String(id))
+		else:
+			err = await _case(m, String(id))
 		# 没过也要清掉：不然这一项留下的效果 / 地上的东西会让后面几项跟着错
 		var rerr: String = await _restore(m)
 		if err == "":
@@ -80,6 +84,13 @@ static func run(m) -> void:
 		npass += 1
 	else:
 		fails += 1
+	# v2.14 的新“中招”（规格14 §8.1）
+	for k3 in ["laser", "boomerang", "glove", "sticky", "harpoon", "remote", "bumper", "cows"]:
+		var e3: String = await ItemTest214.shield_case(m, String(k3))
+		await _restore(m)
+		bl_n += 1
+		if e3 != "":
+			bl_bad += "%s：%s；" % [k3, e3]
 	print("[ITEM] shield %s 护盾挡下 %d 种中招、挡一次就消失、没有效果%s" % ["PASS" if bl_bad == "" else "FAIL", bl_n, "" if bl_bad == "" else "（" + bl_bad + "）"])
 	# ---- 无敌星 / 幽灵免疫（不消失）：油渍、导弹、电磁脉冲
 	var im_bad := ""
@@ -94,7 +105,21 @@ static func run(m) -> void:
 		npass += 1
 	else:
 		fails += 1
-	print("[ITEM] immune %s 无敌星 / 幽灵对油渍、导弹、电磁脉冲免疫，自己不消失%s" % ["PASS" if im_bad == "" else "FAIL", "" if im_bad == "" else "（" + im_bad + "）"])
+	for k4 in ["laser", "glove", "sticky", "bumper", "cows"]:
+		var e4: String = await ItemTest214.immune_case(m, String(k4))
+		await _restore(m)
+		if e4 != "":
+			im_bad += "star/%s：%s；" % [k4, e4]
+	print("[ITEM] immune %s 无敌星 / 幽灵对油渍、导弹、电磁脉冲，无敌星对激光、拳击手套、粘弹、弹力蘑菇、牛群免疫，自己不消失%s" % ["PASS" if im_bad == "" else "FAIL", "" if im_bad == "" else "（" + im_bad + "）"])
+	# ---- 房主账本（规格14 §8.5：顺手牵羊 / 恶作剧 / 反弹镜 / 粘弹引爆 / 活体道具箱的竞态）
+	ItemTest._msg = ""
+	var herr: String = ItemTest214.host(m)
+	ntot += 1
+	if herr == "":
+		npass += 1
+	else:
+		fails += 1
+	print("[ITEM] host_book %s %s%s" % ["PASS" if herr == "" else "FAIL", _msg, "" if herr == "" else "（" + herr + "）"])
 	# ---- 反作弊约束：车表（内存影子）、游戏速度、全局重力都没动过
 	var mem := Guard.check_memory()
 	var g := float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8))
@@ -111,7 +136,7 @@ static func run(m) -> void:
 	items.stop()
 	_inputs(car, 0.0, 0.0, 0.0, false)
 	fails = ntot - npass
-	print("[ITEM] 汇总：%d / %d 项通过（表 + 25 个道具 + 护盾 + 免疫 + 反作弊）— ITEMTEST %s fails=%d" % [npass, ntot, "PASS" if fails == 0 else "FAIL", fails])
+	print("[ITEM] 汇总：%d / %d 项通过（表 + 45 个道具 + dud + 护盾 + 免疫 + 房主账本 + 反作弊）— ITEMTEST %s fails=%d" % [npass, ntot, "PASS" if fails == 0 else "FAIL", fails])
 
 # ------------------------------------------------------------------ 表
 static func _num(v: Variant) -> Variant:
@@ -148,9 +173,14 @@ static func _table_check() -> String:
 			bad.append(String((js[i] as Dictionary).get("id", "?")))
 	if not bad.is_empty():
 		return "和 json 不一样：%s" % str(bad)
-	# 表的内容版本 = json 的（表是从它生成的），且不晚于本机内容版本（v2.14 没改道具表：表还是 2.13，Net 是 2.14）
-	if String((j as Dictionary).get("content", "")) != ItemTable.CONTENT or not Net.version_le(ItemTable.CONTENT, Net.CONTENT):
-		return "内容版本不对：json %s / 表 %s / Net %s" % [String((j as Dictionary).get("content", "")), ItemTable.CONTENT, Net.CONTENT]
+	# 内容版本：表 = json 的（表是从它生成的），v2.14 的表是 2.14（规格14 §0），且不晚于本机内容版本 Net.CONTENT
+	if String((j as Dictionary).get("content", "")) != ItemTable.CONTENT or ItemTable.CONTENT != "2.14" or not Net.version_le(ItemTable.CONTENT, Net.CONTENT):
+		return "内容版本不对：json %s / 表 %s（要 2.14）/ Net %s" % [String((j as Dictionary).get("content", "")), ItemTable.CONTENT, Net.CONTENT]
+	if ItemTable.IDS.size() != 46 or String(ItemTable.IDS[45]) != "dud" or ItemTable.find("dud")["w"] != [0, 0] or String(ItemTable.find("steal").get("target", "")) != "ahead_item":
+		return "v2.14 的表不对（45 个 + dud、dud 权重 [0, 0]、顺手牵羊的目标 ahead_item）"
+	for e2 in ItemTable.ITEMS.slice(25):
+		if not Items214.OWN.has(String(e2["id"])):
+			return "%s 不在 Items214.OWN 里" % String(e2["id"])
 	# 分类表和 json 的 cls 一致；要方向的、地上的“地面”类和规格一致
 	var cls_bad: Array = []
 	for e in ItemTable.ITEMS:
@@ -173,7 +203,7 @@ static func _table_check() -> String:
 		fx_same = fx_same and ok_fx.has(bit) and absf(float(ok_fx[bit]) - float(want_fx[bit])) < 1e-6
 	if not fx_same:
 		return "效果位窗口不对：%s" % str(ok_fx)
-	_msg = "25 个道具和 tools/net/items.json 逐项一样（内容版本 %s），分类 / 名字 / 说明 / 效果位窗口 %s 对" % [Net.CONTENT, str(ok_fx)]
+	_msg = "45 个道具 + dud 和 tools/net/items.json 逐项一样（内容版本 %s，Net.CONTENT 现在 %s），分类 / 名字 / 说明 / 效果位窗口 %s 对" % [ItemTable.CONTENT, Net.CONTENT, str(ok_fx)]
 	return ""
 
 # ------------------------------------------------------------------ 每个道具
@@ -701,6 +731,9 @@ static func _restore(m) -> String:
 			if bool((nd as Node3D).get_meta("busy")) or (nd as Node3D).visible:
 				bad.append("池子 %s 没放回" % String(k))
 				break
+	var xi := items.x.idle()
+	if xi != "":
+		bad.append("v2.14 道具没清：" + xi)
 	return ", ".join(bad)
 
 # ------------------------------------------------------------------ 小工具

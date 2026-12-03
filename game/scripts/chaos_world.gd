@@ -1017,7 +1017,11 @@ func _traffic_tick(tr: Track, now: float) -> void:
 		var hv := Vector3(car.linear_velocity.x, 0.0, car.linear_velocity.z)
 		c["kv"] = hv * 0.8 + Vector3(0, 7.0, 0) + t3 * 4.0
 		c["kspin"] = randf_range(-6.0, 6.0)
-		if car.hit_guard(false) == Car.GUARD_HIT:
+		if car.bag_t > 0.0:
+			# v2.14 安全气囊（规格14 §8.2 35）：追尾不中招，只被弹开（朝路人车的那部分速度按气囊的 0.35 反弹）
+			car.chaos_kick(t3 * (signf(dl) * closing * (1.0 + car.bag_rest)))
+			_st("traffic_bag")
+		elif car.hit_guard(false) == Car.GUARD_HIT:
 			car.strike(_f("speed_mul", 0.35), _f("vy", 3.0), 0.0, _f("no_throttle", 0.8))
 			_st("traffic")
 			ch._note("追尾了路人车！")

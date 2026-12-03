@@ -50,9 +50,9 @@ static func table_check() -> String:
 			or int(jd.get("no_repeat", 0)) != ChaosTable.NO_REPEAT or absf(float(jd.get("relax_pad_s", 0)) - ChaosTable.RELAX_PAD) > 1e-9 \
 			or absf(float(jd.get("teleport_grace_s", 0)) - ChaosTable.TELEPORT_GRACE) > 1e-9:
 		return "常数不一样"
-	# 表的内容版本 = json 的（表是从它生成的），且不晚于本机内容版本（v2.14 没改随机效果表：表还是 2.13，Net 是 2.14）
-	if String(jd.get("content", "")) != ChaosTable.CONTENT or not Net.version_le(ChaosTable.CONTENT, Net.CONTENT):
-		return "内容版本不对：json %s / 表 %s / Net %s" % [String(jd.get("content", "")), ChaosTable.CONTENT, Net.CONTENT]
+	# 内容版本：表 = json 的（表是从它生成的），v2.14 的表是 2.14（规格14 §0），且不晚于本机内容版本 Net.CONTENT
+	if String(jd.get("content", "")) != ChaosTable.CONTENT or ChaosTable.CONTENT != "2.14" or not Net.version_le(ChaosTable.CONTENT, Net.CONTENT):
+		return "内容版本不对：json %s / 表 %s（要 2.14）/ Net %s" % [String(jd.get("content", "")), ChaosTable.CONTENT, Net.CONTENT]
 	var internal: Array = []
 	var pub: Array = []
 	for e in ChaosTable.EFFECTS:
@@ -60,19 +60,30 @@ static func table_check() -> String:
 			internal.append(String(e["id"]))
 		else:
 			pub.append(String(e["id"]))
-	if internal != ["bomb_pass", "bomb_boom"] or pub.size() != 80 or ChaosTable.INTERNAL != internal:
+	if internal != ["bomb_pass", "bomb_boom", "box_tag"] or pub.size() != 100 or ChaosTable.INTERNAL != internal:
 		return "内部效果 / 可抽的个数不对：%s / %d" % [str(internal), pub.size()]
 	if pub.slice(50, 80) != Chaos.NEW_IDS:
 		return "51–80 的顺序和 Chaos.NEW_IDS 不一样"
+	if pub.slice(80, 100) != Chaos214.IDS:
+		return "81–100 的顺序和 Chaos214.IDS 不一样"
 	var keys_bad: Array = []
-	for id in ["boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "tornado", "black_hole", "police", "tether", "item_rain"]:
+	for id in ["boost_pads", "jump_pads", "oil_field", "traffic", "narrow", "tornado", "black_hole", "police", "tether", "item_rain",
+			"tsunami", "sweepers", "box_leader", "leader_ghost", "overtake"]:
 		if not bool(ChaosTable.find(id).get("race_only", false)):
 			keys_bad.append(id)
 	if not bool(ChaosTable.find("item_rain").get("items_only", false)) or int(ChaosTable.find("bomb").get("min_players", 0)) != 2:
 		keys_bad.append("items_only / min_players")
+	if not bool(ChaosTable.find("box_leader").get("items_only", false)):
+		keys_bad.append("box_leader items_only")
+	for id2 in ["bumper_cars", "car_swap", "slipstream", "static_shock", "box_leader", "leader_ghost", "overtake"]:
+		if int(ChaosTable.find(id2).get("min_players", 0)) != 2:
+			keys_bad.append(id2 + " min_players")
+	if not bool(ChaosTable.find("box_tag").get("internal", false)):
+		keys_bad.append("box_tag internal")
 	if not keys_bad.is_empty():
 		return "新键不对：%s" % str(keys_bad)
-	_msg("82 项（80 个效果 + 内部效果 bomb_pass / bomb_boom）和 tools/net/chaos_effects.json 逐项一样（内容版本 %s，表版本 %d）；race_only 10 个、item_rain items_only、bomb min_players 2" % [Net.CONTENT, ChaosTable.VERSION])
+	_msg("103 项（100 个效果 + 内部效果 bomb_pass / bomb_boom / box_tag）和 tools/net/chaos_effects.json 逐项一样（内容版本 %s，表版本 %d；Net.CONTENT 现在 %s，合并时改）；race_only 15 个、items_only item_rain / box_leader、min_players 2 共 8 个" % [
+		ChaosTable.CONTENT, ChaosTable.VERSION, Net.CONTENT])
 	return ""
 
 # ------------------------------------------------------------------ 赛道摆放（seed 123456）

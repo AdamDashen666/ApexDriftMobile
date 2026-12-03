@@ -35,8 +35,10 @@ func tick(dt: float, car: Car, w: World) -> String:
 		return ""
 	var p := car.global_position
 	var dry := cp.in_dry(p)
-	car.in_water = cp.has_water and not dry and p.y < cp.water_y
-	if cp.has_water and not dry and p.y < cp.water_y - SINK_M:
+	# 水面支撑（道具全地形、随机效果小黄鸭，规格14 §8.2 38、§8.7 87）开着：浮在水面上，不算水的阻力、不会被水复位；结束时在水里照常判
+	var wet := cp.has_water and not dry and not (car.water_top_it > 0.0 or car.water_top_cx > 0.0)
+	car.in_water = wet and p.y < cp.water_y
+	if wet and p.y < cp.water_y - SINK_M:
 		sink_t += dt
 	else:
 		sink_t = 0.0

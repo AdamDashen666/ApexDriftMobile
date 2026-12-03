@@ -106,6 +106,7 @@ var hazards := {}              # "owner/id" -> UE 位置：本局放下过的油
 var last_give := {}            # 槽 -> [最近发给他的 give, 时刻]（他 REGIVE_S 秒内又来捡同一个箱子 = give 丢了，重发）
 var backfilled := {}           # 槽 -> [道具, 时刻]：效果位先到时补记的 use（之后晚到的 use 不算违规）
 var item_boxes: Array = []     # 本局 12 个道具箱的位置（UE 坐标，main 开跑时给）；空 = 不查“离箱子 < 12 米”
+var n214: NetItems214          # v2.14 道具的房主账本和核对（顺手牵羊 / 恶作剧的宽限、反弹镜代发、粘弹引爆、活体道具箱），net_items214.gd
 var _self_chk_t := 0.0
 # 客户端
 var host_ip := ""
@@ -187,6 +188,7 @@ func _init() -> void:
 	_clock0 = now()
 	local["plat"] = plat()
 	watch = HostWatch.new(self)
+	n214 = NetItems214.new(self)
 
 func _ready() -> void:
 	guard = Guard.new()
@@ -1500,6 +1502,7 @@ func _top_ms(s: int) -> float:
 
 # 房主：检查一条车辆记录（槽 0 = 自查自己的车，不查时钟），违规记分、到 20 踢人
 func _check_car(s: int, r: Dictionary, t: float) -> void:
+	n214.log_pos(s, r["pos"], t)                  # 后悔药的 q 核对用（规格14 §8.3）
 	var others: Array = []
 	if s != 0 and not host_car.is_empty():
 		others.append(host_car["pos"])
@@ -1628,6 +1631,8 @@ func _reset_item_book() -> void:
 	last_give.clear()
 	backfilled.clear()
 	item_boxes = []
+	if n214 != null:
+		n214.reset()
 
 # main 开跑时给本局 12 个道具箱的位置（Godot 坐标，Items.box_points）
 func set_item_boxes(pts: Array) -> void:
@@ -1705,15 +1710,18 @@ func _item_first(j: Dictionary) -> bool:
 # hit 要这个油渍 / 雷 / 假道具箱 / 路障墙本局确实放过、吃它的人离它水平 < 20 米
 func _item_check(s: int, j: Dictionary) -> String:
 	var kind := String(j.get("kind", ""))
+	n214.graced = ""
 	if not (items_on() and phase() == "race"):
 		return "skip"
-	var known := kind in ["pick", "use", "hit", "give"] or (ItemTable.find(kind).has("id") and not (kind in Items.SELF))
+	var known := kind in ["pick", "use", "hit", "give", "det", "reflect"] or (ItemTable.find(kind).has("id") and not (kind in Items.SELF))
 	if not known:
 		return "skip"
 	if int(j.get("slot", -1)) != s:
 		return "槽号不对"
 	if kind == "give":
 		return "客户端不能发 give"
+	if kind == "det" or kind == "reflect":
+		return n214.check_special(s, j)          # 规格14 §8.3：粘弹引爆、反弹镜
 	var rec := _car_of(s)
 	var have := String(held_by.get(s, ""))
 	match kind:
@@ -1752,10 +1760,13 @@ func _item_check(s: int, j: Dictionary) -> String:
 				if backfilled.has(s) and String(backfilled[s][0]) == it and now() - float(backfilled[s][1]) <= 2.0:
 					backfilled.erase(s)
 					return ""
+				# 顺手牵羊 / 恶作剧的宽限（规格14 §8.1）：他是在收到偷 / 换之前就用掉了
+				if n214.grace_ok(s, it):
+					return ""
 				return "手里没有这个道具"
-			if it == "warp" and (int(_player(s).get("finish_ms", -1)) >= 0 or (not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0)):
+			if (it == "warp" or it in NetItems214.RACE_USE) and (int(_player(s).get("finish_ms", -1)) >= 0 or (not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0)):
 				return "已经冲线"
-			return ""
+			return n214.check_use(s, it, j, rec)          # 规格14 §8.3：后悔药的 q、滑索的终点
 		"hit":
 			# 这个油渍 / 雷 / 假道具箱 / 路障墙本局确实放下过（两个人同时吃掉同一个也照收），吃它的人离它不远
 			var hk := "%d/%d" % [int(j.get("owner", -1)), int(j.get("target", 0))]
@@ -1768,8 +1779,8 @@ func _item_check(s: int, j: Dictionary) -> String:
 			if Vector2(rp2.x - hp.x, rp2.y - hp.y).length() >= 20.0:
 				return "离道具太远"
 			return ""
-	# 放在地上的 / 打人的 / 范围的 / 沿赛道跑的
-	if have != kind:
+	# 放在地上的 / 打人的 / 范围的 / 沿赛道跑的（顺手牵羊 / 恶作剧的宽限里的原道具照收，规格14 §8.1）
+	if have != kind and not n214.grace_ok(s, kind):
 		return "手里没有这个道具"
 	var pp := _vec(j.get("p"))
 	if not pp.is_finite():
@@ -1793,7 +1804,7 @@ func _item_check(s: int, j: Dictionary) -> String:
 			return "横向位置不对"
 		if not (dv is int or (dv is float and is_finite(float(dv)) and float(dv) == floorf(float(dv)))):
 			return "种子不对"
-	return ""
+	return n214.check_fields(kind, j)            # 规格14 §8.3：glove / fan 的 side、boomerang 的 v、cows 的 seed
 
 # 房主处理槽 s 的道具事件（已去重、本局；s = 0 是房主自己的）：核对通过就记账 / 发道具 / 本机处理 / 转发，核对不过丢掉并记违规。
 # 转发（规格13 §1.1）：use 发给使用者以外的所有人；打人的事件填上 to（按房主的实时名次），发给所有客户端（含使用者）、房主本机也按它处理；
@@ -1817,6 +1828,10 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 		_violation(s, 4.0, "道具异常")
 		return false
 	var t := now()
+	if kind == "det":
+		return n214.host_det(s, j, raw)
+	if kind == "reflect":
+		return n214.host_reflect(s, j, t)
 	match kind:
 		"pick":
 			var box := int(j.get("box", 0))
@@ -1844,10 +1859,11 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 			return true
 		"use":
 			var it := String(j.get("item", ""))
-			held_by[s] = ""
+			n214.held_clear(s, it)
 			if not uses.has(s):
 				uses[s] = {}
 			uses[s][it] = t
+			n214.on_use(s, it, t)
 			_item_relax_user(s, it, t)
 			log_line("use ok slot=%d %s" % [s, it])
 			# v2.13：核对通过的 use 也转发给使用者以外的所有人（瞬移的闪光、弹簧、牵引光束要画；客户端按它开放宽窗口）
@@ -1856,18 +1872,22 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 			_queue_item(raw, -1, s)
 			return true
 	if kind in Items.TARGET:
-		held_by[s] = ""
+		n214.held_clear(s, kind)
 		var to := _item_targets(s, String(ItemTable.find(kind).get("target", "")))
 		var j2 := j.duplicate()
+		if kind == "steal" or kind == "prank":
+			to = n214.host_take(s, kind, to, j2, t)   # 规格14 §8.2 44 / 45：房主当场改账本
 		j2["to"] = to
+		_item_relax_user(s, kind, t)                 # 规格14 §8.3：打人分支也给使用者开 relax（鱼叉的弹射）
 		_item_relax_victims(kind, to, t)
+		n214.log_fwd(j2, t)
 		log_line("item %s slot=%d to=%s" % [kind, s, str(to)])
 		item_in.append(j2)
 		_queue_item(JSON.stringify(j2).to_utf8_buffer(), -1, -1)
 		return true
 	# 放在地上的 / 范围的 / 沿赛道跑的 / hit：本机处理（房主自己的已经在 Items 里处理过），再转发给除发送者以外的所有客户端
 	if kind != "hit":
-		held_by[s] = ""
+		n214.held_clear(s, kind)
 		_item_relax_user(s, kind, t)
 	if kind in Items.HIT_KINDS:
 		hazards["%d/%d" % [s, int(j.get("id", 0))]] = _vec(j.get("p"))
@@ -1907,6 +1927,14 @@ func _item_targets(s: int, mode: String) -> Array:
 			for x in racers:
 				if int(x) != s:
 					out.append(int(x))
+		"ahead_item":
+			# 顺手牵羊（规格14 §8.1）：名次比使用者好、离他最近、账本里拿着道具并且是 hold_s 秒以前发给他的那个人
+			var hold := Items.pf("steal", "hold_s", 1.5)
+			for k in range(i - 1, -1, -1):
+				var c := int(racers[k])
+				if String(held_by.get(c, "")) != "" and n214.held_old(c, hold):
+					out.append(c)
+					break
 	return out
 
 # 反作弊放宽（规格13 §1.4）：核对通过的 use / 事件带 relax 的，给使用者开 [现在 − 0.2 秒, 现在 + window_s]；
@@ -1974,6 +2002,8 @@ func _chaos_reset() -> void:
 	fx_w.clear()
 	bomb = {}
 	_rain_at = 0.0
+	if n214 != null:
+		n214.box = {}
 
 func _chaos_tick(t: float) -> void:
 	var ph := phase()
@@ -1981,11 +2011,13 @@ func _chaos_tick(t: float) -> void:
 		_chaos_next_t = 0.0
 		bomb = {}
 		_rain_at = 0.0
+		n214.box = {}
 		return
 	if _rain_at > 0.0 and t >= _rain_at:
 		_rain_at = 0.0
 		_item_rain(t)
 	_bomb_tick(t)
+	n214.box_tick(t)                              # 活体道具箱（规格14 §8.7 98）
 	var every := chaos_every if chaos_every > 0.0 else ChaosTable.EVERY
 	var lead := chaos_delay_ms / 1000.0 if chaos_delay_ms >= 0 else ChaosTable.ROULETTE
 	if _chaos_next_t <= 0.0:
@@ -2137,9 +2169,20 @@ func _chaos_fire(act: float, t: float) -> void:
 	elif eid == "police":
 		var tl: Array = tg["to"]
 		j["s"] = snappedf(_dist_of(int(tl[0])) - float(ep.get("behind", 0.0)), 0.01)
+	elif eid == "tsunami":
+		# 规格14 §8.6：在赛的人里进度最小的那个的进度 − behind（路线米）
+		var mn := INF
+		for r in racers:
+			mn = minf(mn, _dist_of(int(r)))
+		if is_finite(mn):
+			j["s"] = snappedf(mn - float(ep.get("behind", 150.0)), 0.01)
 	# 烫手山芋：房主记下持有者，生效后每 check_s 秒查一次传递；下一个效果生效时还没爆的就作废（不爆）
 	if not bomb.is_empty():
 		bomb["cancel"] = act
+	if not n214.box.is_empty():
+		n214.box["cancel"] = act
+	if eid == "box_leader":
+		n214.box_start(int((tg["to"] as Array)[0]), act, float(e["dur"]))
 	if eid == "bomb":
 		var bl: Array = tg["to"]
 		bomb = {"holder": int(bl[0]), "prev": -1, "prev_until": 0.0, "act": act, "end": act + float(e["dur"]), "next": act, "hdist": _dist_of(int(bl[0]))}
