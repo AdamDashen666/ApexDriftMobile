@@ -77,6 +77,7 @@ var track_len := 0.0           # 赛道长 L_route（main 设，规格14 §1.12�
 var track_min := 0.0           # 最短合法路线 L_min（main 设；只给成绩下限用，0 = 按 track_len）
 var mac_bad := 0               # MAC 不对丢掉的包（测试看）
 var item_bad := 0              # 核对不过丢掉的道具事件（测试看）
+var rain_gave := {}            # 槽 -> 道具雨最近一次发给他的（测试看：拿到马上用的道具账上会马上清空）
 var viol_count := 0            # 房主：记过的违规条数（测试看：违规分每秒减 1，只看分数看不出中间有没有记过）
 var cviol_count := 0           # 客户端：本机检查别人的车记过的违规条数（测试看）
 var last_kick := {}            # 房主最近一次踢人 {slot, name, reason}
@@ -1787,7 +1788,14 @@ func _item_check(s: int, j: Dictionary) -> String:
 	if rec.is_empty():
 		return "离车太远"
 	var rp3: Vector3 = rec["pos"]
-	if Vector2(pp.x - rp3.x, pp.y - rp3.y).length() >= 15.0:
+	# 15 米按规格；同 UE HostCheckItemEvent：地上的按 max(15, back + 5) 米（牛群往后 25 米放，规格14 §8.2 42），
+	# 车辆记录 30Hz、比 p 晚一点，按记录车速再留 0.15 秒的余量
+	var lim := 15.0
+	if kind in Items.DROP:
+		lim = maxf(lim, Items.pf(kind, "back", 0.0) + 5.0)
+	var rv3: Vector3 = rec.get("vel", Vector3.ZERO)
+	lim += Vector2(rv3.x, rv3.y).length() * 0.15
+	if Vector2(pp.x - rp3.x, pp.y - rp3.y).length() >= lim:
 		return "离车太远"
 	if kind in Items.DIR_KINDS:
 		var dd := _vec(j.get("d"))
@@ -1838,7 +1846,7 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 			var rk := clampi(int(_player(s).get("rank", 1)), 1, maxi(1, n))
 			var item := ""
 			if roll_fn.is_valid():
-				item = String(roll_fn.call(rk, n))
+				item = String(roll_fn.call(rk, n, s))
 			else:
 				item = Items.roll_item(rk, n, randf())
 			var old := String(held_by.get(s, ""))
@@ -2310,8 +2318,9 @@ func _item_rain(t: float) -> void:
 		if not _in_race(s) or String(held_by.get(s, "")) != "":
 			continue
 		var rk := clampi(int(p.get("rank", 1)), 1, maxi(1, n))
-		var item := String(roll_fn.call(rk, n)) if roll_fn.is_valid() else Items.roll_item(rk, n, randf())
+		var item := String(roll_fn.call(rk, n, s)) if roll_fn.is_valid() else Items.roll_item(rk, n, randf())
 		held_by[s] = item
+		rain_gave[s] = item
 		_item_seq += 1
 		var g := {"race": race_id, "slot": 0, "id": _item_seq, "kind": "give", "to": s, "box": -1, "item": item}
 		_item_first(g)

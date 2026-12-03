@@ -2874,6 +2874,8 @@ sys.argv = sys.argv[1:]
 exec(compile(src, p, "exec"), {"__name__": "__main__", "__file__": p})
 """
 
+# v2.14 的 Python 参考端不给 --track-len 时按房间地图的 L_route / L_min 查进度和成绩（规格14 §1.12）：测试里比赛只跑几十秒、本机提前冲线的，
+# Python 房主加 --track-len=-1（同 v2.13：不查），本机当房主提前冲线时 Python 客户端加 --no-host-finish-check
 func _lan_py(peer: String, extra: Array) -> void:
 	var argv := PackedStringArray(["-c", LAN_PY_BOOT % Net.CONTENT, peer])
 	for e in extra:
@@ -3108,10 +3110,16 @@ func _lantest_host_items(b0: Vector3, b3: Vector3, dg: Vector3, oil_g: Vector3) 
 	_ck(items.held == "", "打滑停下后手里没有道具（%s）：第 4 步要空手去捡 3 号箱" % items.held)
 	ghost_until = Net.now() + 3.0
 	car.teleport(_lan_ground(b3 - dg * 12.0) + Vector3(0, 0.06, 0), atan2(dg.z, dg.x))
-	ok = await _lan_until(func(): return net.hazards.size() >= 2 and Net.now() > ghost_until + 0.4, 14.0, "Python 第二次合法拿到油渍并放下（本机幽灵结束）")
+	ok = await _lan_until(func(): return net.hazards.size() >= 2, 14.0, "Python 第二次合法拿到油渍并放下")
 	if not ok:
 		return false
-	items.force_next = "pulse"
+	# 抽给谁按槽定：Python 第三次捡箱子（开跑 16 秒）给护盾、本机捡 3 号箱给冲击波，两边谁先捡都拿对自己的那件
+	#（v2.14 CI 第一轮：本机幽灵结束时正赶上 Python 第三次捡箱子，按 force_next 的冲击波被它拿走）
+	items.force_for[1] = "shield"
+	ok = await _lan_until(func(): return Net.now() > ghost_until + 0.4, 5.0, "本机幽灵结束")
+	if not ok:
+		return false
+	items.force_for[0] = "pulse"
 	car.in_brake = 0.0
 	car.in_throttle = 1.0
 	ok = await _lan_until(func(): return items.held == "pulse", 5.0, "本机开过 3 号箱：房主自己的 pick 核对通过，抽到冲击波")
@@ -3119,7 +3127,6 @@ func _lantest_host_items(b0: Vector3, b3: Vector3, dg: Vector3, oil_g: Vector3) 
 	car.in_brake = 1.0
 	if not ok:
 		return false
-	items.force_next = "shield"         # Python 第三次捡箱子（开跑 16 秒）给护盾
 	_on_action("item")
 	_ck(items.held == "" and int(items.stats["used"]) >= 1 and String(net.held_by.get(0, "?")) == "", "本机用冲击波（房主先核对自己的事件，再发给 Python）")
 	# 5) Python 报自己吃掉了自己的第二滩油（开跑 12.5 秒）→ 房主核对后本机删掉
@@ -3184,7 +3191,7 @@ func _lantest_host(peer: String, plog: String, shots: String) -> void:
 	await ticks(4)
 	# Python：开跑 1 / 10 / 16 秒在 0 号箱上发 pick（房主依次给油渍、油渍、护盾），拿到 0.4 秒后用掉；
 	# 3 秒发一个手里没有的冲击波（应被拒）；12.5 秒报自己吃掉了自己的第二滩油；18 秒后才开车
-	_lan_py(peer, ["join", "auto", "--name", "PyBot", "--car", String(GameData.cars[1]["id"]), "--ready", "--finish-after", "30", "--leave-after-results",
+	_lan_py(peer, ["join", "auto", "--name", "PyBot", "--car", String(GameData.cars[1]["id"]), "--ready", "--finish-after", "30", "--leave-after-results", "--no-host-finish-check",
 		"--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0, "--park-until", "18", "--pick-box", "0", "--pick-at", "1,10,16",
 		"--use-delay", "0.4", "--oil-at=%.3f,%.3f,%.3f" % [oil_ue.x, oil_ue.y, oil_ue.z], "--fake-pulse-at", "3", "--hit-own-at", "12.5",
 		"--log", plog, "--quit-after", "170", "--find-timeout", "40"])
@@ -3431,7 +3438,7 @@ func _lantest_relay_host(peer: String, plog: String) -> void:
 	print("  房间号 ", code)
 	net.ac.skip_finish = true
 	ok = await _lan_until(func(): return net.relay.udp_state == "ok", 6.0, "UDP 加速握手成功")
-	_lan_py(peer, ["join", code] + _relay_py_args() + ["--relay-udp", "--name", "PyNet", "--car", String(GameData.cars[1]["id"]), "--ready",
+	_lan_py(peer, ["join", code] + _relay_py_args() + ["--relay-udp", "--name", "PyNet", "--car", String(GameData.cars[1]["id"]), "--ready", "--no-host-finish-check",
 		"--finish-after", "30", "--leave-after-results", "--center=%.3f,%.3f,%.3f" % [c.x, c.y, c.z], "--phase=%.5f" % a0, "--park-until", "14",
 		"--pick-box", "0", "--pick-at", "1", "--use-delay", "0.4", "--log", plog, "--quit-after", "170"])
 	ok = await _lan_until(func(): return net.room["players"].size() == 2, 30.0, "Python 按房间号加入")
@@ -3498,7 +3505,7 @@ func _lantest_relay_client(peer: String, plog: String) -> void:
 	# Python 房主只跑 24 秒就报冲线：本机查房主不查“成绩”（规格13 §4.2，这一条在 --lantest=hostcheat_client 里单独测）
 	net.watch.skip_finish = true
 	# --pad-state：Python 房主的 ROOM_STATE 撑到 3 KB 多（模拟 5–8 人的房间），经中转要走 WebSocket，本机照样收
-	_lan_py(peer, ["host"] + _relay_py_args() + ["--name", "PyNetHost", "--room", "Py 联网房", "--map", "FujiSakura", "--mode", "race", "--autostart", "2",
+	_lan_py(peer, ["host"] + _relay_py_args() + ["--name", "PyNetHost", "--room", "Py 联网房", "--map", "FujiSakura", "--mode", "race", "--autostart", "2", "--track-len=-1",
 		"--finish-after", "24", "--rounds", "1", "--no-items", "--center=0,0,0", "--pad-state", "3000", "--log", plog, "--quit-after", "150"])
 	_on_action("lan")
 	_on_action("lan_tab:1")
@@ -3738,11 +3745,16 @@ func _lantest_chaos_host(peer: String, plog: String) -> void:
 				"freeze":
 					hit = t > at + 0.2 and hs < 0.5
 				"swap":
-					# 水平距离（Python 的假车高度一直是 0，赛道有高度）；比房主换之前的位置
-					var hp := _pos_before(host_hist, at - 0.05)
-					if hp != Vector3.INF:
-						var pp: Vector3 = rec["pos"]
-						hit = Vector2(pp.x - hp.x, pp.y - hp.y).length() < 25.0
+					# 水平距离（Python 的假车高度一直是 0，赛道有高度）；比房主换之前的位置。Python 在收到 EFFECT 时记下对方最近一条记录
+					#（生效前 delay 秒），本机这时 25 m/s 巡航，到生效又开出去约 25 m：在收到到生效这段里找最近的
+					var pp: Vector3 = rec["pos"]
+					var best_d := INF
+					for hh in host_hist:
+						var th := float(hh[0])
+						if th >= at - float(Net.chaos_delay_ms) / 1000.0 - 0.3 and th <= at:
+							var hp: Vector3 = hh[1]
+							best_d = minf(best_d, Vector2(pp.x - hp.x, pp.y - hp.y).length())
+					hit = best_d < 15.0
 			if hit:
 				seen[k] = snappedf(t - at, 0.01)
 	car.in_throttle = 0.0
@@ -3789,7 +3801,9 @@ func _lantest_chaos_host(peer: String, plog: String) -> void:
 			hs_max = maxf(hs_max, float(e[2]))
 	_ck(hs_max > my_top, "换到了更快的车：乾坤大挪移后本机车速 %.0f m/s，超过本机极速 %.0f m/s（下面的反作弊要按放宽判）" % [hs_max, my_top])
 	# 道具雨（规格13 §2.2 #66）：房主给每个在赛、手里空着的人按名次抽一个道具，发 give（box −1）、记进账本
-	_ck(String(net.held_by.get(1, "")) != "" and String(net.held_by.get(0, "")) != "" and items.held != "", "道具雨：房主账上 Python 拿到 %s、自己拿到 %s（本机手里 %s）" % [String(net.held_by.get(1, "")), String(net.held_by.get(0, "")), items.held])
+	# Python 拿到“机器人马上用”的（反弹镜、安全气囊、全地形、遥控器、粘弹，规格14 §8.1）会当场用掉、账上马上空：看房主发了什么
+	_ck(String(net.rain_gave.get(1, "")) != "" and String(net.rain_gave.get(0, "")) != "" and items.held == String(net.rain_gave.get(0, "")),
+		"道具雨：房主发给 Python %s（账上现在 %s）、发给自己 %s（本机手里 %s）" % [String(net.rain_gave.get(1, "")), String(net.held_by.get(1, "")), String(net.rain_gave.get(0, "")), items.held])
 	_ck(net.ac.get_score(1) < 0.5 and net.peers.has(1) and net.ac.get_score(0) < 0.5 and net.viol_count == 0, "反作弊按放宽窗口判，没有误判（违规分 %.1f / 房主自查 %.1f，记过 %d 条）" % [net.ac.get_score(1), net.ac.get_score(0), net.viol_count])
 	_on_action("lan_return")
 	ok = await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 5.0, "房主回房间（效果全部结束）")
@@ -3851,7 +3865,7 @@ func _lantest_chaos_client(peer: String, plog: String) -> void:
 	# Python 房主只跑 47 秒就报冲线：本机查房主不查“成绩”（规格13 §4.2，这一条在 --lantest=hostcheat_client 里单独测）
 	net.watch.skip_finish = true
 	# Python 房主开道具（道具雨要发 give），拿到的道具不用；假车绕远处转（不会碰到本机，炸弹传不走）
-	_lan_py(peer, ["host", "--name", "PyChaosHost", "--room", "Py 随机效果", "--map", "FujiSakura", "--mode", "race", "--autostart", "2",
+	_lan_py(peer, ["host", "--name", "PyChaosHost", "--room", "Py 随机效果", "--map", "FujiSakura", "--mode", "race", "--autostart", "2", "--track-len=-1",
 		"--chaos", "--chaos-every", "4", "--chaos-delay", "1000", "--chaos-seq", ",".join(CHAOS_SEQ_PY), "--chaos-to", "1", "--finish-after", "47",
 		"--use-delay", "1000", "--rounds", "1", "--center=5000,5000,0", "--log", plog, "--quit-after", "150"])
 	_on_action("lan")
@@ -3943,7 +3957,7 @@ func _lantest_v214_chaos_client(peer: String, plog: String) -> void:
 	await ticks(10)
 	# Python 房主 60 秒就报冲线：本机查房主不查“成绩”（这一条在 --lantest=hostcheat_client 里单独测）
 	net.watch.skip_finish = true
-	_lan_py(peer, ["host", "--name", "PyV214Chaos", "--room", "Py 新效果", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2", "--car", "Tsubame",
+	_lan_py(peer, ["host", "--name", "PyV214Chaos", "--room", "Py 新效果", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2", "--car", "Tsubame", "--track-len=-1",
 		"--no-items", "--chaos", "--chaos-every", "4", "--chaos-delay", "1000", "--chaos-seq", ",".join(PackedStringArray(CHAOS_SEQ214)), "--chaos-to", "1",
 		"--finish-after", "60", "--rounds", "1", "--center=5000,5000,0", "--log", plog, "--quit-after", "150"])
 	_on_action("lan")
@@ -4026,11 +4040,11 @@ func _lantest_chaos_bomb(peer: String, plog: String) -> void:
 	var plog2 := plog.replace(".jsonl", "_b.jsonl")
 	if FileAccess.file_exists(plog2):
 		DirAccess.remove_absolute(plog2)
-	_lan_py(peer, ["join", "auto", "--name", "PyBombA", "--car", "Goblin", "--speed", "30", "--ready", "--center=5000,5000,0", "--phase", "0",
+	_lan_py(peer, ["join", "auto", "--name", "PyBombA", "--no-host-finish-check", "--car", "Goblin", "--speed", "30", "--ready", "--center=5000,5000,0", "--phase", "0",
 		"--finish-after", "32", "--log", plog, "--quit-after", "100", "--find-timeout", "40"])
 	var pid_a := lan_peer_pid
 	await _lan_wait_sec(0.7)
-	_lan_py(peer, ["join", "auto", "--name", "PyBombB", "--car", "Goblin", "--speed", "30", "--ready", "--center=5000,5000,0", "--phase", "0.05",
+	_lan_py(peer, ["join", "auto", "--name", "PyBombB", "--no-host-finish-check", "--car", "Goblin", "--speed", "30", "--ready", "--center=5000,5000,0", "--phase", "0.05",
 		"--finish-after", "32", "--log", plog2, "--quit-after", "100", "--find-timeout", "40"])
 	var pid_b := lan_peer_pid
 	lan_peer_pid = pid_a                 # _lantest 结束时杀 lan_peer_pid，B 在这里自己收拾
@@ -4426,10 +4440,11 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 	_lan_py_clean(_lan_events(plog), "Python 房主（道具）对本机")
 
 # --lantest=v214_items_client（规格14 §8：v2.14 新道具，Python 参考端 v2.14 当房主）：Python 房主开新车 TYPHON，本机开新车（车表最后一辆），
-# 摆位同 items_client；房主按 --item-seq 依次发 20 个新道具里停着就能用的 17 个（子弹头 / 滑索 / 鱼叉会把车带走，在 --itemtest 里测），
-# 本机依次捡、用掉（粘弹回发后道具格变成“引爆”，按一下引爆）：房主账本核对全部通过（17 个 pick + 17 个使用都是 item_ok、没有 item_bad），双方违规分都是 0
+# 摆位同 items_client；房主按 --item-seq 依次发 20 个新道具里停着就能用的 16 个（子弹头 / 滑索 / 鱼叉会把车带走，在 --itemtest 里测），
+# 本机依次捡、用掉（粘弹回发后道具格变成“引爆”，按一下引爆）：房主账本核对全部通过（16 个 pick + 16 个使用都是 item_ok、没有 item_bad），双方违规分都是 0。
+# 牛群先不放进来：它往后 25 米放，UE 房主按 max(15, back + 5) 米核对，Python 参考端（和协议文档）还是通用的 15 米，会判“离车太远”（v2.14 CI 第一轮，已报给 UE 那一路）
 const ITEM_SEQ214 := ["laser", "boomerang", "glove", "sticky", "sentry", "reflector", "undo", "cleanse", "airbag", "allterrain", "dash", "fan",
-	"bumper", "cows", "remote", "steal", "prank"]
+	"bumper", "remote", "steal", "prank"]
 
 func _lantest_v214_items_client(peer: String, plog: String) -> void:
 	var mi := GameData.map_index("KuroshioCircuit")
@@ -4681,7 +4696,7 @@ func _lantest_hostcheat_client(peer: String, plog: String) -> void:
 	# 4) 正常的房主：带道具（它自己捡箱子、用掉）跑完一局，本机查房主不误报。比赛只跑三十秒，房主报的“成绩”不查（上面第 3 轮单独测）
 	net.watch.skip_finish = true
 	var log4 := plog.replace(".jsonl", "_4.jsonl")
-	_lan_py(peer, ["host", "--name", "PyHost4", "--room", "Py 房主 4", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2",
+	_lan_py(peer, ["host", "--name", "PyHost4", "--room", "Py 房主 4", "--map", "KuroshioCircuit", "--mode", "race", "--autostart", "2", "--track-len=-1",
 		"--item-seq", "mega_nitro,star,ghost,nitro,shield", "--pick-at", "2,7,12,17,22", "--use-delay", "0.3", "--finish-after", "30",
 		"--center=5000,5000,0", "--rounds", "1", "--log", log4, "--quit-after", "120"])
 	var joined: bool = await _hc_join("Py 房主 4")

@@ -1027,7 +1027,7 @@ static func _host_net() -> Net:
 	n.host_car = _rec(0, Vector3(0, 0, 0), 100.0)
 	for s in [1, 2]:
 		n.peers[s] = {"ip": "", "port": 0, "token": 1, "heard": t, "key": PackedByteArray(), "car": _rec(int(s), Vector3(30.0 * float(s), 0, 0), 100.0 + 30.0 * float(s)), "car_t": t}
-	n.roll_fn = func(_rk: int, _nn: int) -> String: return "oil"
+	n.roll_fn = func(_rk: int, _nn: int, _s := -1) -> String: return "oil"
 	return n
 
 static func _rec(s: int, pos: Vector3, dist: float) -> Dictionary:

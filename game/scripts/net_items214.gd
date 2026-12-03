@@ -368,7 +368,7 @@ func box_tick(t: float) -> void:
 			continue
 		box_cd[s] = t
 		var rk := clampi(int(p.get("rank", 1)), 1, maxi(1, n))
-		var item := String(net.roll_fn.call(rk, n)) if net.roll_fn.is_valid() else Items.roll_item(rk, n, randf())
+		var item := String(net.roll_fn.call(rk, n, s)) if net.roll_fn.is_valid() else Items.roll_item(rk, n, randf())
 		events.append(["box_tag", s, item])
 		net.log_line("box_leader：slot=%d 摸到了 slot=%d，发 %s" % [s, tg, item])
 		give(s, item, -3, t)

@@ -186,6 +186,7 @@ var stats := {"picked": 0, "used": 0, "hit": 0, "blocked": 0, "immune": 0, "puls
 var last_hit := ""                # 最近一次中招的道具（测试看）
 var rng := RandomNumberGenerator.new()
 var force_next := ""              # 测试：房主抽给任何人（含自己）的下一个道具固定给这个
+var force_for := {}               # 测试：按槽固定下一个道具（{槽: 道具}，用一次就删，先于 force_next；谁先来捡都拿对自己的那件）
 var seq_i := 0
 var _box_mesh: BoxMesh
 var _box_mat: ShaderMaterial
@@ -391,7 +392,11 @@ func _got(it: String) -> void:
 	message.emit("获得道具：%s" % String(NAMES.get(it, it)), 1)
 
 # 房主抽道具（Net 回调）：测试用的 force_next、--item-seq 优先，否则按名次权重
-func draw_item(rank: int, n: int) -> String:
+func draw_item(rank: int, n: int, slot := -1) -> String:
+	if slot >= 0 and force_for.has(slot):
+		var kf := String(force_for[slot])
+		force_for.erase(slot)
+		return kf
 	if force_next != "":
 		var k := force_next
 		force_next = ""

@@ -607,8 +607,10 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			while c.cur_id != "" and Time.get_ticks_msec() - t0p < 3500:
 				await m.get_tree().physics_frame
 			var ended := float(Time.get_ticks_msec() - t0p) / 1000.0
-			_msg("警车从后面 60 米追：逮住 %d 次，车速 %.0f → %.0f km/h（×%.1f），不能给油 %.1f 秒，横幅“%s”，提示“%s”，%.1f 秒后效果结束（车身红蓝闪 2 秒）" % [
-				_stat(c, "caught") - c0p, vb5 * 3.6, va5 * 3.6, float(_p(id)["speed_mul"]), stun, bn, hint, ended])
+			var cwp = c._cw
+			_msg("警车从后面 60 米追：逮住 %d 次，车速 %.0f → %.0f km/h（×%.1f），不能给油 %.1f 秒，横幅“%s”，提示“%s”，%.1f 秒后效果结束（车身红蓝闪 2 秒）（内部：hit %d me %d gone %s flash 剩 %.2f 秒 cw.id %s cur_end 剩 %d ms）" % [
+				_stat(c, "caught") - c0p, vb5 * 3.6, va5 * 3.6, float(_p(id)["speed_mul"]), stun, bn, hint, ended,
+				int(cwp._pol_hit), int(cwp._me()), str(cwp._pol_gone), float(cwp._pol_flash) - Net.now(), String(cwp.id), c.cur_end - Time.get_ticks_msec()])
 			if not (_stat(c, "caught") == c0p + 1 and va5 < vb5 * 0.2 and stun > 1.5 and bn.contains("被警车逮住") and c.cur_id == "" and ended > 1.5):
 				return "警车没逮住 / 没停车"
 		"ufo":

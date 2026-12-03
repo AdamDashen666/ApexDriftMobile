@@ -571,6 +571,9 @@ func _gen(k: int) -> void:
 			var p := lerpf(lerpf(pa[q], pa[q + 1], fu), lerpf(pa[q + NS], pa[q + NS + 1], fu), fv) * dens
 			if float((h >> 16) & 255) / 256.0 >= p:
 				continue
+			# 游乐场的大平台：采样点上已经不放，但概率是 5 m 格子双线性插值的，平台边上几米会插进去（v2.14 CI：训练场平台上 7 个），这里按实际位置再挡一次
+			if _pad.size.x > 0.0 and _pad.has_point(Vector2(_cx0 + lx, _cz0 + lz)):
+				continue
 			var y := lerpf(lerpf(_sh[q], _sh[q + 1], fu), lerpf(_sh[q + NS], _sh[q + NS + 1], fu), fv)
 			if is_nan(y) or cnt >= cap:
 				continue
