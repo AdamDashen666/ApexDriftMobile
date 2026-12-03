@@ -35,6 +35,7 @@ var fx := 0                     # 车辆记录第 59 字节：bit0 氮气 bit1 �
 # ---- 随机效果（chaos.gd 设）
 var cx_gen := -1                # 已经套用的外观效果版本（-1 = 要重新套，比如刚换了车模）
 var cx_ghost := false           # 幽灵车：不和本地车碰撞
+var net_ghost := false          # 对方是幽灵（联机幽灵位 / 幽灵道具）：名牌变淡（同 UE）
 var cx_lights := false          # 黑夜：车灯常亮
 var cx_painted := false         # 彩虹车改过漆色
 var _cx_sc := 1.0               # 随机效果的外观缩放 / 半透明（cx_look 设）
@@ -125,6 +126,7 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 	can_collide = can_collide and not cx_ghost
 	var rec: Dictionary = s["rec"]
 	fx = int(rec.get("fx", 0))
+	net_ghost = (int(rec.get("flags", 0)) & Net.F_GHOST) != 0 or (fx & 32) != 0
 	var target := Transform3D(s["basis"], s["pos"])
 	vel = s["vel"]
 	var jump := false

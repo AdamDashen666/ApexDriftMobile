@@ -8,6 +8,10 @@ var shots: Array[AudioStreamPlayer] = []
 var si := 0
 var enabled := true
 var master := 1.0
+# 设置“声音”的另外三个滑条（同 UE）：引擎 = 发动机、涡轮与排气；轮胎 = 胎噪与漂移尖叫；音效 = 界面、得分、碰撞与环境（风噪）
+var eng_vol := 1.0
+var tire_vol := 1.0
+var sfx_vol := 1.0
 var engine_on := false
 const ENG := [["SFX_Engine_On_2500", 2500.0], ["SFX_Engine_On_4500", 4500.0], ["SFX_Engine_On_6500", 6500.0]]
 var cache: Dictionary = {}
@@ -52,7 +56,7 @@ func play(n: String, vol := 0.0, pitch := 1.0) -> void:
 	var p := shots[si]
 	si = (si + 1) % shots.size()
 	p.stream = s
-	p.volume_db = vol + linear_to_db(maxf(master, 0.001))
+	p.volume_db = vol + linear_to_db(maxf(master * sfx_vol, 0.001))
 	p.pitch_scale = pitch
 	p.play()
 
@@ -87,7 +91,7 @@ func _process(_dt: float) -> void:
 			w = clampf((r - 4500.0) / 2000.0, 0.0, 1.0)
 		else:
 			w = clampf(1.0 - absf(r - c) / 2000.0, 0.0, 1.0)
-		_lv(ENG[i][0], w * load_v * vol, r / c * pit)
-	_lv("off", (1.0 - car.in_throttle) * 0.22 * vol * 2.0, clampf(r / 2000.0, 0.5, 2.6) * pit)
-	_lv("tire", car.skid * 0.42 if car.grounded >= 2 else 0.0, 0.85 + 0.2 * clampf(car.kmh / 160.0, 0.0, 1.0))
-	_lv("wind", clampf((car.kmh - 60.0) / 240.0, 0.0, 1.0) * 0.35, 0.9 + car.kmh / 600.0)
+		_lv(ENG[i][0], w * load_v * vol * eng_vol, r / c * pit)
+	_lv("off", (1.0 - car.in_throttle) * 0.22 * vol * 2.0 * eng_vol, clampf(r / 2000.0, 0.5, 2.6) * pit)
+	_lv("tire", (car.skid * 0.42 if car.grounded >= 2 else 0.0) * tire_vol, 0.85 + 0.2 * clampf(car.kmh / 160.0, 0.0, 1.0))
+	_lv("wind", clampf((car.kmh - 60.0) / 240.0, 0.0, 1.0) * 0.35 * sfx_vol, 0.9 + car.kmh / 600.0)

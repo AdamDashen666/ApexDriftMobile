@@ -25,14 +25,25 @@ var testing := false
 var external := false        # 测试脚本直接控车
 var referee: Referee         # 本机裁判 + 游戏时间完整性（referee.gd，规格13 §3.1 / §3.2）
 var back_t := -10000         # 主菜单上次按返回键的时间（毫秒），2 秒内再按才退出
+var cur_mode := 0            # 这一局的模式（0 自由漂移 1 三分钟挑战 2 三圈竞速）：自动漂移固定自由漂移开局，联机竞速按 2 显示
+var auto_session := false    # 这一局有自动漂移参与：接管后整局不写纪录（同 UE bAutoSession）；自动跑完回起点后清掉
+var auto_neutral := false    # 自动漂移中松开过所有驾驶键（之后再按任何驾驶键才算接管，同 UE PollDrivingInput）
+var auto_stuck := 0.0        # 自动漂移卡住计时：开跑 4 秒后车速 < 3 m/s 持续 2.5 秒就中断回起点（同 UE ApexAutoRun）
+var lights_on := false       # 车灯：夜间天气默认开，键盘 H / 手柄十字键 ↑ 手动开关（ui_parity A11）
+var race_best := 0.0         # 这一局三圈竞速拿到的最快圈（秒，race-godot 的 Score.race_lap 信号；合并前没有这个信号时用 score.best_lap）
+const REC_SCORE := 1         # 一局刷新了哪些纪录（同 UE ApexRecordFlags）
+const REC_SINGLE := 2
+const REC_LAP := 4
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	GameData.load_all()
 	testing = args.size() > 0
 	Save.persist = not testing
+	Save.paints = GameData.default_paints()
 	if not testing:
 		Save.load_cfg()
+	Keys.load_saved(Save.keys)
 	# 安卓返回键由 go_back() 处理，不让引擎直接退出（project.godot 里也关了）
 	get_tree().quit_on_go_back = false
 	Droid.init()
@@ -41,11 +52,12 @@ func _ready() -> void:
 	# 随机效果的测试参数（间隔 / 轮盘 / 顺序 / 目标）只在测试模式下读：正式版里房主不能自己排效果
 	var test_mode := false
 	for a in args:
-		if a == "--autotest" or a == "--desktest" or a == "--chaostest" or a == "--itemtest" or a == "--bench" or a == "--relaysmoke" or a.begins_with("--lantest=") or a.begins_with("--shots=") \
-				or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest":
+		if a == "--autotest" or a == "--desktest" or a == "--chaostest" or a == "--itemtest" or a == "--bench" or a == "--relaysmoke" or a.begins_with("--lantest=") or a.begins_with("--shots=") or a.begins_with("--uishots=") \
+				or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest" or a.begins_with("--gfxshots=") or a == "--gfxbench":
 			test_mode = true
 		# 这些测试在 CI 里用 --fixed-fps 跑（每帧固定步长，和真实时间对不上）：不比物理步数和真实时间（规格13 §3.2，测试模式本来就不写纪录）
-		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest":
+		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--uishots=") or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest" \
+				or a.begins_with("--gfxshots="):
 			Referee.ratio_on = false
 	for a in args:
 		if a.begins_with("--relay-url="):
@@ -70,6 +82,8 @@ func _ready() -> void:
 		DisplayServer.screen_get_refresh_rate(), Engine.max_fps, str(DisplayServer.window_get_size())])
 	perf = Perf.new()
 	add_child(perf)
+	# G7：iOS MetalFX 空间超分（Gfx 在 gfx-godot 的分支里，合并前没有就跳过），要在第一次 perf.apply 之前设好
+	Ui.set_metalfx(Save.metalfx and Ui.metalfx_ok())
 	perf.setup(Save.quality)
 	perf.step_changed.connect(_perf_step)
 	car = Car.new()
@@ -87,8 +101,10 @@ func _ready() -> void:
 	add_child(fx)
 	sfx = Sfx.new()
 	sfx.car = car
-	sfx.enabled = Save.sound
 	add_child(sfx)
+	apply_audio()
+	cam.fov_off = Save.fov_off
+	car.manual = Save.manual
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	ui = Ui.new()
@@ -100,7 +116,10 @@ func _ready() -> void:
 	items.net = net
 	items.car = car
 	add_child(items)
-	items.message.connect(func(s: String, k: int): ui.show_callout(s, k))
+	items.message.connect(func(s: String, k: int): ui.item_msg(s, k))
+	# 竞速最快圈纪录：race-godot 的检查点计圈每拿到一圈发 Score.race_lap(秒, 第几圈)（合并前没有这个信号）
+	if score.has_signal("race_lap"):
+		score.connect("race_lap", _on_race_lap)
 	referee = Referee.new()
 	referee.name = "Referee"
 	referee.main = self
@@ -145,6 +164,9 @@ func _ready() -> void:
 		if a.begins_with("--shots="):
 			_shots(a.substr(8))
 			return
+		if a.begins_with("--uishots="):
+			_uishots(a.substr(10))
+			return
 		if a.begins_with("--lantest="):
 			_lantest(a.substr(10), args)
 			return
@@ -187,15 +209,16 @@ func _on_spin() -> void:
 var boosts_seen := 0
 var wall_lost_max := 0.0
 
+# 撞墙掉速 / 漂移加速：车速表上方的浮字（同 UE PaintBoost，不走屏幕中间的事件提示）
 func _on_wall_penalty(lost: float) -> void:
 	wall_lost_max = maxf(wall_lost_max, lost)
 	if st == St.PLAY:
-		ui.show_callout("撞墙 −%d km/h" % int(lost), 2)
+		ui.wall_toast(lost)
 
 func _on_drift_boost(lv: int) -> void:
 	boosts_seen += 1
 	if st == St.PLAY:
-		ui.show_callout("漂移加速 Lv%d" % lv, 1)
+		ui.boost_toast(lv)
 		sfx.play("SFX_UI_ComboUp", -8.0)
 
 func _perf_step() -> void:
@@ -209,6 +232,21 @@ func _perf_step() -> void:
 
 func free_map() -> bool:
 	return world != null and world.meta.get("free", false)
+
+# 单机三圈竞速进行中（不含游乐场，同 UE ApexReferee：自由图 TrackLenM = 0）。本机裁判的竞速检查由 race-godot 按 score.race.on 判，这里只给测试用
+func solo_race() -> bool:
+	return cur_mode == 2 and not free_map() and not net_on() and car.auto == null and (st == St.PLAY or st == St.COUNT)
+
+# 声音四个滑条 → Sfx（主音量 0 = 静音，旧的“声音 关”）
+func apply_audio() -> void:
+	Save.sound = Save.vol_master > 0.001
+	sfx.enabled = Save.sound
+	sfx.master = Save.vol_master
+	sfx.eng_vol = Save.vol_engine
+	sfx.tire_vol = Save.vol_tire
+	sfx.sfx_vol = Save.vol_sfx
+	if st == St.PLAY or st == St.COUNT:
+		sfx.set_engine(Save.sound)
 
 func load_map(i: int) -> void:
 	if world != null and loaded_map == i:
@@ -228,6 +266,9 @@ func load_map(i: int) -> void:
 	world.set_quality(Save.quality)
 	_perf_step()
 	loaded_map = i
+	score.map_id = String(GameData.MAPS[i]["id"])
+	lights_on = bool(world.wx["night"])
+	cam.world = world
 	car.track = world.track
 	# 规格14 §1.1：去掉空气墙，竞速图 wall_lat = 0、游乐场 bounds 清空（car._walls 不再夹车）；出界 / 落水 / 掉落按检查点数据判（§1.7，_area_tick）
 	car.wall_lat = 0.0
@@ -247,10 +288,16 @@ func load_map(i: int) -> void:
 func _light_fx() -> void:
 	var n: bool = world.wx["night"]
 	fx.set_light(Color(0.40, 0.42, 0.48) if n else Color(0.90, 0.91, 0.94).lerp(world.wx["color"], 0.4))
+	_apply_lights()
+
+# 车灯开关（夜里强、白天弱，同 UE SetHeadlightsEnabled）
+func _apply_lights() -> void:
+	var n: bool = world.wx["night"]
 	if car.head_l:
-		car.head_l.visible = n
+		car.head_l.visible = lights_on
+		car.head_l.light_energy = 24.0 if n else 6.0
 	if car.mats.has("Head"):
-		car.mats["Head"].emission_energy_multiplier = 3.5 if n else 0.8
+		car.mats["Head"].emission_energy_multiplier = (3.5 if n else 2.2) if lights_on else 0.8
 
 func place_at_start() -> void:
 	if car.auto != null:
@@ -275,25 +322,44 @@ func goto_menu() -> void:
 	get_tree().paused = false
 
 func start_race(auto: bool) -> void:
+	# 一局中途重开 / 换成自动漂移：先把这一局的纪录写了（同 UE StartRaceSession → CommitSessionRecord）
+	if (st == St.COUNT or st == St.PLAY or st == St.PAUSE) and not net_on():
+		score.bank()
+		_commit_records(false)
 	st = St.COUNT
+	# 自动漂移固定从自由漂移开局（ui_parity A3：以前用当前选的模式开局，三分钟挑战里接管后会把含自动漂移的分写进纪录）
+	cur_mode = 0 if auto else Save.mode
+	auto_session = auto
+	auto_neutral = false
+	auto_stuck = 0.0
 	ui.screen = "play"
 	cam.orbit = false
 	cam.director = false
+	cam.look_back = false
 	Engine.time_scale = 1.0
 	place_at_start()
 	if world.dyn_bodies.size() > 0:
 		_reset_props()
 	fx.clear()
 	score.reset()
+	score.laps_total = 3 if cur_mode == 2 else 0
+	race_best = 0.0
 	# 新的一局：本机裁判的分、“本次成绩无效”清零
 	referee.new_session()
 	car.assist = Save.assist
+	car.manual = Save.manual
 	car.locked = true
 	auto_pending = auto
-	count = 3.0
+	# 倒计时 3.2 秒：先“准备”0.2 秒，再 3 / 2 / 1（同 UE）
+	count = 3.2
 	last_count = 4
 	ui.touches.clear()
 	ui.hint_t = 0.0
+	# 手机前两局开局给 8 秒触屏按钮说明
+	ui.touch_tip = not Desk.active and not auto and Save.touch_tips < 2
+	if ui.touch_tip:
+		Save.touch_tips += 1
+		Save.store()
 	sfx.set_engine(Save.sound)
 	if auto:
 		_plan_auto()
@@ -320,6 +386,7 @@ func begin_auto() -> void:
 	var a := _plan_auto()
 	car.start_auto(a)
 	cam.director = Save.director
+	cam.look_back = false
 	cam.snap()
 
 func _physics_process(dt: float) -> void:
@@ -336,6 +403,8 @@ func _physics_process(dt: float) -> void:
 	match st:
 		St.COUNT:
 			count -= dt
+			if auto_pending and not ui.any_drive_input():
+				auto_neutral = true
 			var n := int(ceil(count))
 			if n != last_count and n >= 1 and n <= 3:
 				last_count = n
@@ -353,12 +422,19 @@ func _physics_process(dt: float) -> void:
 			if not external:
 				_drive_input()
 			score.update(dt, car, world.track, free_map())
+			if car.auto != null:
+				# 卡住（开跑 4 秒后车速 < 3 m/s 持续 2.5 秒）：中断回起点（同 UE ApexAutoRun）
+				auto_stuck = auto_stuck + dt if (car.auto.t > 4.0 and car.speed < 3.0) else 0.0
+				if auto_stuck > 2.5:
+					_auto_end(false)
 			if car.auto != null and car.auto.done:
 				_auto_finished()
 			if net_on():
 				if score.finished and not net_done:
 					_net_finish()
-			elif Save.mode == 1 and car.auto == null and score.time >= 180.0 and not testing:
+			elif cur_mode == 1 and car.auto == null and score.time >= 180.0 and not testing:
+				_finish()
+			elif cur_mode == 2 and car.auto == null and score.finished:
 				_finish()
 			if car.flip_t > 2.2 and not external:
 				reset_car()
@@ -371,10 +447,11 @@ func _physics_process(dt: float) -> void:
 
 func _drive_input() -> void:
 	if car.auto != null:
-		if ui.any_drive_input() and car.auto.t > 0.6:
-			car.stop_auto(true)
-			cam.director = false
-			ui.show_callout("已接管，自动漂移取消", 0)
+		# 自动漂移中：松开过一次所有驾驶键之后，再按任何驾驶键就接管（同 UE PollDrivingInput）
+		if not ui.any_drive_input():
+			auto_neutral = true
+		elif auto_neutral:
+			_auto_takeover()
 		return
 	car.in_throttle = ui.thr_out
 	car.in_brake = ui.brk_out
@@ -387,27 +464,84 @@ func _drift_haptic() -> void:
 	drift_prev = car.drift_on
 
 func _auto_finished() -> void:
+	_auto_end(true)
+
+# 自动漂移被接管（按驾驶键 / 再按一次自动漂移键）：交还控制，得分清零，整局不写纪录（auto_session 留着，同 UE CancelAutoRun）
+func _auto_takeover() -> void:
+	auto_pending = false
+	if car.auto != null:
+		car.stop_auto(true)
+	cam.director = false
+	score.reset()
+	score.laps_total = 0
+	ui.show_callout("MANUAL 已接管 · 本局不计成绩", 0, 2.4)
+
+# 自动漂移跑完一圈（done）或卡住中断：回发车格、交还控制、得分清零；接下来是玩家自己的一局（同 UE TickAutoRun）
+func _auto_end(done: bool) -> void:
 	var lap := car.auto.t
-	var sp := car.auto.spins_done
+	var pts := score.total + int(score.current)
 	car.stop_auto(false)
 	cam.director = false
 	place_at_start()
 	if world.dyn_bodies.size() > 0:
 		_reset_props()
 	score.reset()
-	ui.show_callout("自动漂移完成 %s · 360° x%d" % [Score.fmt_time(lap), sp], 1)
+	auto_session = false
+	auto_neutral = false
+	auto_stuck = 0.0
+	referee.new_session()
+	if done:
+		ui.show_callout("AUTO LAP 一圈完成 %d:%05.2f · %d 分" % [int(lap) / 60, fmod(lap, 60.0), pts], 1, 5.0)
+	else:
+		ui.show_callout("AUTO STOP 自动中断，已回到起点", 2, 5.0)
+
+# 一局的纪录（同 UE CommitSessionRecord）：离开、重开、结算时都写。自动漂移参与过、联机、本机裁判判无效、本机自检发现修改都不写。
+# 自由漂移按总分；三分钟挑战只在跑满 180 秒时按总分；三圈竞速的最快圈（新键，规格14 §1.12）；全局最佳单漂 / 最大角度 / 最高倍率。返回 REC_* 位
+func _commit_records(finished: bool) -> int:
+	if auto_session or car.auto != null or net_on() or Guard.records_off or Guard.tampered != "" or Referee.session_void != "":
+		return 0
+	if not score.verify():
+		return 0
+	var flags := 0
+	var mi := Save.map
+	if cur_mode == 0 and score.total > 0 and Save.record(GameData.rec_key(mi, "0"), float(score.total), false, false):
+		flags |= REC_SCORE
+	elif cur_mode == 1 and finished and score.total > 0 and Save.record(GameData.rec_key(mi, "1"), float(score.total), false, false):
+		flags |= REC_SCORE
+	if score.best > 0 and Save.record("single", float(score.best), false, false):
+		flags |= REC_SINGLE
+	if score.peak > 0.0:
+		Save.record("peak", score.peak, false, false)
+	if score.max_mult > 1.0:
+		Save.record("combo", score.max_mult, false, false)
+	var lap := best_race_lap()
+	if cur_mode == 2 and lap > 0.1 and Save.record(GameData.rec_key(mi, GameData.LAP_KEY), lap, true, false):
+		flags |= REC_LAP
+	if flags != 0 or score.peak > 0.0:
+		Save.store()
+	return flags
+
+# 这一局竞速的最快圈：有 Score.race_lap 信号（race-godot 的检查点计圈）就用它报的圈，没有就用 score.best_lap
+func best_race_lap() -> float:
+	return race_best if score.has_signal("race_lap") else score.best_lap
+
+func _on_race_lap(sec: float, _lap_no: int) -> void:
+	if sec > 0.0 and (race_best <= 0.0 or sec < race_best):
+		race_best = sec
 
 func _finish() -> void:
 	score.bank()
 	score.verify()
 	st = St.RESULT
-	var key := "%s_%d" % [GameData.MAPS[Save.map]["id"], Save.mode]
+	cam.look_back = false
+	var flags := _commit_records(true)
 	# 本机裁判判了无效 / 本机自检发现修改：这一局不写纪录，结算界面写上原因（规格13 §3.1）
 	var why := Referee.session_void
 	if why == "" and Guard.tampered != "":
 		why = Referee.tamper_reason()
-	var rec := Save.record(key, float(score.total)) if why == "" else false
-	ui.result = {"total": score.total, "best": score.best, "peak": score.peak, "record": rec, "void": why}
+	ui.result = {"total": score.total, "best": score.best, "peak": score.peak, "combo": score.max_mult, "time": score.time, "lap": best_race_lap(),
+		"laps": score.laps_total, "mode": cur_mode, "map": Save.map, "flags": flags, "record": flags != 0, "void": why}
+	ui.result_t = 0.0
 	ui.screen = "result"
 	car.locked = true
 	sfx.set_engine(false)
@@ -596,6 +730,8 @@ func _set_paused(p: bool) -> void:
 	if p:
 		st = St.PAUSE
 		ui.screen = "pause"
+		ui.pause_t = 0.0
+		cam.look_back = false
 		Engine.time_scale = 0.0
 		sfx.set_engine(false)
 	else:
@@ -618,59 +754,90 @@ func _notification(what: int) -> void:
 		go_back()
 
 func _unhandled_input(ev: InputEvent) -> void:
-	# 桌面上 Esc 等同安卓返回键
+	if ui == null:
+		return
 	var k := ev as InputEventKey
-	if k != null and k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
+	var j := ev as InputEventJoypadButton
+	var code := 0
+	if k != null:
+		code = k.physical_keycode if k.physical_keycode != 0 else k.keycode
+	# 全屏：F11 / ⌃⌘F（D1：F 让给自动漂移）
+	if k != null and k.pressed and not k.echo and Desk.active and (code == KEY_F11 or (code == KEY_F and k.ctrl_pressed and k.meta_pressed)):
+		_on_action("set_full:%d" % int(not Save.fullscreen))
+		return
+	# 桌面上 Esc 等同安卓返回键
+	if k != null and k.pressed and not k.echo and (k.keycode == KEY_ESCAPE or code == KEY_ESCAPE):
 		go_back()
 		return
-	# 联机道具：E 键 / 手柄 LB 或 B（手机、平板接键盘手柄也能用）
-	var jb0 := ev as InputEventJoypadButton
-	if ui != null and ui.screen == "play" and ((k != null and k.pressed and not k.echo and (k.physical_keycode == KEY_E or k.keycode == KEY_E))
-			or (jb0 != null and jb0.pressed and (jb0.button_index == JOY_BUTTON_LEFT_SHOULDER or jb0.button_index == JOY_BUTTON_B))):
-		_on_action("item")
-		return
-	if not Desk.active or ui == null:
-		return
-	# 桌面版快捷键（驾驶键在 Ui._read_controls）
+	var playing := ui.screen == "play" and (st == St.PLAY or st == St.COUNT)
+	# 按住：向后看（键盘 B / 手柄右摇杆按下）
+	if k != null and not k.echo and Keys.is_key(k, "look_back"):
+		cam.look_back = k.pressed and playing
+	if j != null and j.button_index == JOY_BUTTON_RIGHT_STICK:
+		cam.look_back = j.pressed and playing
+	# 游戏中的键（键位见 keys.gd，Mac 能改；手机接键盘时也生效）
 	if k != null and k.pressed and not k.echo:
-		var code := k.physical_keycode if k.physical_keycode != 0 else k.keycode
+		if playing:
+			for a in [["item", "item"], ["reset", "reset"], ["camera", "cam"], ["lights", "lights"], ["auto", "auto_toggle"], ["director", "director"],
+					["shift_up", "shift_up"], ["shift_down", "shift_down"]]:
+				if Keys.is_key(k, a[0]):
+					_on_action(a[1])
+					return
 		match code:
-			KEY_R:
-				if ui.screen == "play":
-					_on_action("reset")
-			KEY_C:
-				if ui.screen == "play":
-					_on_action("cam")
 			KEY_P:
 				if ui.screen == "play" or ui.screen == "pause":
 					go_back()
-			KEY_F, KEY_F11:
-				_on_action("set_full:%d" % int(not Save.fullscreen))
 			KEY_ENTER, KEY_KP_ENTER:
 				match ui.screen:
-					"menu": _on_action("start")
+					"menu":
+						# “退出游戏？”开着时回车只给框里的焦点按钮用（ui.gd 的导航），不在框后面开局
+						if not ui.quit_modal:
+							_on_action("start")
 					"pause": _on_action("resume")
 					"result": _on_action("restart")
-	var j := ev as InputEventJoypadButton
+	# 手柄（D2，照 UE；手机接手柄时同样生效）：A / X 手刹、RT 油门、LT 刹车、左摇杆转向（ui._read_controls）；
+	# RB / LB 升降挡、Y 视角、View 复位、B 道具、十字键 ↑ 车灯 ↓ 自动漂移 → 运镜、Menu 暂停。菜单里的导航在 ui.gd
 	if j != null and j.pressed:
 		match j.button_index:
 			JOY_BUTTON_START:
 				if ui.screen == "play" or ui.screen == "pause":
 					go_back()
-				elif ui.screen == "menu":
+				elif ui.screen == "menu" and not ui.quit_modal:
 					_on_action("start")
-			JOY_BUTTON_Y:
-				if ui.screen == "play":
+			JOY_BUTTON_BACK:
+				if playing:
 					_on_action("reset")
-			JOY_BUTTON_X:
-				if ui.screen == "play":
+			JOY_BUTTON_Y:
+				if playing:
 					_on_action("cam")
+			JOY_BUTTON_B:
+				if playing:
+					_on_action("item")
+			JOY_BUTTON_RIGHT_SHOULDER:
+				if playing:
+					_on_action("shift_up")
+			JOY_BUTTON_LEFT_SHOULDER:
+				if playing:
+					_on_action("shift_down")
+			JOY_BUTTON_DPAD_UP:
+				if playing:
+					_on_action("lights")
+			JOY_BUTTON_DPAD_DOWN:
+				if playing:
+					_on_action("auto_toggle")
+			JOY_BUTTON_DPAD_RIGHT:
+				if playing:
+					_on_action("director")
 
-# 安卓返回键（含手势返回）：游戏中打开暂停菜单，各级菜单返回上一级；主菜单上只提示，2 秒内再按一次才退出
+# 安卓返回键（含手势返回）/ 桌面 Esc：游戏中打开暂停菜单，各级菜单返回上一级；
+# 主菜单上：Mac 弹“退出游戏？”确认框（同 UE），手机只提示，2 秒内再按一次才退出（iOS 不允许应用自己退出，没有返回键）
 func go_back() -> void:
 	if ui == null:
 		return
 	print("[APEX] 返回键：", ui.screen)
+	if ui.key_capture != "":
+		ui.cancel_capture()
+		return
 	match ui.screen:
 		"play":
 			if st == St.PLAY or st == St.COUNT:
@@ -687,6 +854,12 @@ func go_back() -> void:
 		"lan":
 			_on_action("lan_back")
 		"menu":
+			if ui.quit_modal:
+				ui.quit_modal = false
+				return
+			if Desk.active:
+				ui.quit_modal = true
+				return
 			var now := Time.get_ticks_msec()
 			if now - back_t < 2000:
 				get_tree().quit()
@@ -704,18 +877,29 @@ func _on_action(id: String) -> void:
 			if Save.haptics and not testing:
 				Input.vibrate_handheld(20)
 		return
-	sfx.play("SFX_UI_Click", -10.0)
 	var p := id.split(":")
 	var v := int(p[1]) if p.size() > 1 else 0
+	# 游戏中的按键动作不出点击声
+	if not (p[0] in ["cam", "lights", "shift_up", "shift_down", "reset", "auto_toggle", "director"]):
+		sfx.play("SFX_UI_Click", -10.0)
 	match p[0]:
 		"start": start_race(false)
 		"auto": start_race(true)
+		"auto_toggle":
+			# 键盘 F / 手柄十字键 ↓（同 UE OnToggleAuto）：自动漂移中 = 接管；比赛中 = 回发车格开一局自动漂移。联机时没有
+			if net_on():
+				return
+			if car.auto != null or auto_pending:
+				_auto_takeover()
+			elif st == St.PLAY or st == St.COUNT:
+				start_race(true)
+		"map_step":
+			# 主菜单 Q / E、手柄 LB / RB 换赛道（手机点卡就载入，菜单键也一样直接载入）
+			_on_action("map:%d" % posmod(Save.map + v, GameData.MAPS.size()))
 		"map":
 			if v != Save.map or loaded_map != v:
 				Save.map = v
-				ui.accent = GameData.MAPS[v]["accent"]
-				ui.msg = "正在载入 " + String(GameData.MAPS[v]["name"])
-				ui.screen = "loading"
+				ui.begin_loading(v)
 				await get_tree().process_frame
 				await get_tree().process_frame
 				load_map(v)
@@ -724,14 +908,55 @@ func _on_action(id: String) -> void:
 		"weather":
 			Save.weather[Save.map] = v
 			world.set_weather(v)
+			lights_on = bool(world.wx["night"])
 			_light_fx()
 			Save.store()
 		"mode":
 			Save.mode = v
 			Save.store()
-		"assist":
+		"assist", "set_assist":
 			Save.assist = v
+			car.assist = v
 			Save.store()
+		"set_man":
+			Save.manual = v == 1
+			car.manual = Save.manual
+			Save.store()
+		"set_mapdir":
+			Save.map_heading = v == 1
+			Save.store()
+		"set_tab":
+			ui.cancel_capture()
+			ui.set_tab = v
+		"set_def":
+			_restore_defaults(ui.set_tab)
+		"set_key":
+			ui.start_capture(String(p[1]) if p.size() > 1 else "")
+		"help_tab":
+			ui.help_tab = v
+		"pause_reset":
+			# 暂停菜单“复位到赛道”：复位后继续（同 UE）
+			_set_paused(false)
+			if st == St.PLAY:
+				reset_car()
+		"res_map":
+			# 结算“换赛道”：回主菜单，焦点放在赛道卡片上
+			goto_menu()
+			ui.nav_focus("map:%d" % Save.map)
+		"quit":
+			ui.quit_modal = true
+		"quit_yes":
+			Save.store()
+			get_tree().quit()
+		"quit_no":
+			ui.quit_modal = false
+		"lights":
+			lights_on = not lights_on
+			_apply_lights()
+		"shift_up":
+			car.shift_up()
+		"shift_down":
+			car.shift_down()
 		"car":
 			Save.car = posmod(Save.car + v, GameData.cars.size())
 			car.set_car(Save.car, int(Save.paints[Save.car]))
@@ -747,7 +972,10 @@ func _on_action(id: String) -> void:
 		"help":
 			ui.back_to = ui.screen
 			ui.screen = "help"
-		"back": ui.screen = ui.back_to
+			ui.help_tab = 0
+		"back":
+			ui.cancel_capture()
+			ui.screen = ui.back_to
 		"credits": ui.screen = "credits"
 		"back2": ui.screen = "settings"
 		"pause": _set_paused(true)
@@ -761,14 +989,21 @@ func _on_action(id: String) -> void:
 			if net_on():
 				net_leave()
 			else:
+				# 一局中途回主菜单：先写纪录（同 UE ReturnToMainMenu → CommitSessionRecord）
+				if st == St.PLAY or st == St.PAUSE or st == St.COUNT:
+					score.bank()
+					_commit_records(false)
 				goto_menu()
 		"reset":
 			if st == St.PLAY:
 				reset_car()
-		"cam": cam.mode = (cam.mode + 1) % 3
+		"cam": cam.cycle()
 		"director":
-			Save.director = not Save.director
-			cam.director = Save.director
+			# 运镜开关（HUD 按钮 / V / 手柄十字键 →）：只在自动漂移中有用，状态存档
+			if car.auto == null:
+				return
+			cam.director = not cam.director
+			Save.director = cam.director
 			Save.store()
 		"set_steer":
 			Save.steer_mode = v
@@ -789,11 +1024,16 @@ func _on_action(id: String) -> void:
 		"set_fps":
 			Save.show_fps = v == 1
 			Save.store()
+		"set_mfx":
+			# G7：iOS MetalFX 空间超分（这一行只在 Gfx.metalfx_ok() 时显示）
+			Save.metalfx = v == 1 and Ui.metalfx_ok()
+			Ui.set_metalfx(Save.metalfx)
+			perf.apply()
+			Save.store()
 		"set_snd":
-			Save.sound = v == 1
-			sfx.enabled = Save.sound
-			if st == St.PLAY or st == St.COUNT:
-				sfx.set_engine(Save.sound)
+			# 旧的声音开关 = 主音量 0 / 100
+			Save.vol_master = 1.0 if v == 1 else 0.0
+			apply_audio()
 			Save.store()
 		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos":
 			_lan_action(p[0], v)
@@ -816,6 +1056,43 @@ func _on_action(id: String) -> void:
 				OS.shell_open(u)
 			else:
 				ui.show_toast("新版本要重新安装：请用电脑下载新的 IPA 重新签名安装")
+
+# 设置“恢复本页默认”（同 UE RestoreDefaults）：0 画面 1 操控 2 声音 3 按键
+func _restore_defaults(tab: int) -> void:
+	match tab:
+		0:
+			if Save.quality != 1:
+				_on_action("set_q:1")
+			Save.show_fps = false
+			Save.map_heading = false
+			if Save.metalfx:
+				_on_action("set_mfx:0")
+			if Desk.active and not Save.fullscreen:
+				_on_action("set_full:1")
+		1:
+			Save.assist = 0
+			car.assist = 0
+			Save.manual = false
+			car.manual = false
+			Save.fov_off = 0.0
+			cam.fov_off = 0.0
+			Save.auto_throttle = false
+			if not Desk.active:
+				Save.steer_mode = 0
+				Save.steer_sens = 1.0
+				Save.haptics = true
+		2:
+			Save.vol_master = 1.0
+			Save.vol_engine = 1.0
+			Save.vol_tire = 1.0
+			Save.vol_sfx = 1.0
+			apply_audio()
+		3:
+			ui.cancel_capture()
+			Keys.reset_all()
+			Save.keys = {}
+			ui.show_toast("已恢复默认键位", 2.5)
+	Save.store()
 
 # ------------------------------------------------------------------ 局域网联机（协议见 UE 工程 Tools/net/LAN_PROTOCOL.md，和 Windows / Mac 互通）
 var net: Net
@@ -1130,7 +1407,7 @@ func _tick_net(dt: float) -> void:
 	while not net.notices.is_empty():
 		var nt := String(net.notices.pop_front())
 		if ui.screen == "play":
-			ui.show_callout(nt, 2)
+			ui.hud_notice(nt)
 		else:
 			ui.lan_notice_show(nt)
 	var why := net.take_end_reason()
@@ -1267,9 +1544,7 @@ func _net_load(mi: int) -> void:
 	for s in puppets:
 		puppets[s].queue_free()
 	puppets.clear()
-	ui.accent = GameData.MAPS[mi]["accent"]
-	ui.msg = "正在载入 " + String(GameData.MAPS[mi]["name"])
-	ui.screen = "loading"
+	ui.begin_loading(mi)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	Save.map = mi
@@ -1331,7 +1606,12 @@ func _net_begin(race: bool) -> void:
 	fx.clear()
 	score.reset()
 	score.laps_total = 3 if race else 0
+	# HUD 按模式显示（联机竞速 = 三圈竞速，自由驾驶 = 自由漂移，同 UE）
+	cur_mode = 2 if race else 0
+	auto_session = false
+	cam.look_back = false
 	car.assist = Save.assist
+	car.manual = Save.manual
 	ui.touches.clear()
 	ui.hint_t = 0.0
 	sfx.set_engine(Save.sound)
@@ -1646,6 +1926,29 @@ func _sim_at(kmh: float) -> void:
 	_trk_reset()
 
 # 拟真档（v2.5 的做法 + v2.10 的倒着滑）：对照 Windows 版 -ApexBenchSim / -ApexBenchGrip 的场景
+# 手动挡（ui_parity A8，照 UE：顶到红线不升挡车速就上不去、转速低没劲、HUD 换挡提示；不改 car.info）
+func _manual_test() -> void:
+	car.set_car(0, 0)
+	car.assist = 0
+	car.manual = true
+	car.teleport(Vector3(-290, 0.1, -345), 0.0)
+	await ticks(30)
+	await hold(4.0, 1, 0, 0, false)
+	var v1 := car.kmh
+	var red := float(car.info["top"]) * float(Car.GEAR_RATIOS[1])
+	_ck(car.gear == 1 and v1 > red * 0.75 and v1 < red * 1.05 and car.shift_hint() == 1, "手动挡 1 挡全油门 4 秒：%.0f km/h（1 挡红线约 %.0f）转速 %.0f，HUD 提示升挡 %d" % [v1, red, car.rpm, car.shift_hint()])
+	car.shift_up()
+	car.shift_up()
+	_ck(car.gear == 3, "升两挡 → %d 挡" % car.gear)
+	await hold(3.0, 1, 0, 0, false)
+	_ck(car.kmh > v1 + 15.0, "升挡后接着加速：%.0f km/h" % car.kmh)
+	car.shift_down()
+	_ck(car.gear == 2, "降一挡 → %d 挡" % car.gear)
+	car.manual = false
+	await hold(1.0, 1, 0, 0, false)
+	_ck(car.gear >= 3 and car.shift_hint() == 0, "关掉手动挡：自动换到 %d 挡，没有换挡提示" % car.gear)
+	await hold(1.5, 0, 1, 0, false)
+
 func _sim_tests() -> void:
 	car.set_car(0, 0)
 	car.assist = 2
@@ -1925,6 +2228,7 @@ func _autotest() -> void:
 				var ap := absf(car.beta)
 				var yr := absf(rad_to_deg(car.angular_velocity.y))
 				_ck(rot > 100.0 and ap > 165.0 and yr < 15.0 and car.sim_free and _flat(), "%s 手刹+满舵 0.9s 车头甩过 %.0f°，松手 3 秒后 ψ %.0f° 横摆 %.0f°/s %.0fkm/h（倒着滑）" % [tag, rot, ap, yr, car.kmh])
+	await _manual_test()
 	await _sim_tests()
 	await _boost_test()
 	await _item_tests()
@@ -2136,12 +2440,23 @@ func _autotest() -> void:
 	Save.store()
 	Save.map = 0
 	Save.car = 0
-	Save.paints = [0, 0, 0, 0, 0, 0, 0]
+	Save.paints = []
+	for i in GameData.cars.size():
+		Save.paints.append(0)
 	Save.weather = [0, 0, 0, 0]
 	Save.best = {}
 	Save.steer_sens = 1.0
 	Save.load_cfg()
 	_ck(Save.map == 2 and Save.car == 3 and int(Save.paints[3]) == 6 and int(Save.weather[2]) == 1 and is_equal_approx(Save.steer_sens, 1.35) and is_equal_approx(float(Save.best.get("FujiSakura_0", 0.0)), 12345.0), "存档写读")
+	# 老存档（v2.13 只有 7 辆车的漆色）：前 7 辆保留，后面的车按 cars.json 的默认漆补齐，选到哪辆都不越界
+	var old_cfg := ConfigFile.new()
+	old_cfg.load(Save.path)
+	old_cfg.set_value("g", "paints", [1, 1, 1, 1, 1, 1, 1])
+	old_cfg.save(Save.path)
+	Save.load_cfg()
+	var dp := GameData.default_paints()
+	_ck(Save.paints.size() == GameData.cars.size() and int(Save.paints[6]) == 1 and (GameData.cars.size() <= 7 or int(Save.paints[GameData.cars.size() - 1]) == int(dp[GameData.cars.size() - 1])),
+		"老存档 7 辆的漆色补到 %d 辆：%s" % [Save.paints.size(), str(Save.paints)])
 	Save.persist = false
 	Save.map = keep[0]
 	Save.car = keep[1]
@@ -2230,12 +2545,142 @@ func _autotest() -> void:
 	go_back()
 	await ticks(2)
 	_ck(st == St.MENU and ui.toast != "" and not get_tree().quit_on_go_back, "返回键：主菜单只提示不退出")
+	await _v214_ui_tests()
 	# 本机裁判（规格13 §3.6）：整个 autotest 里单机 PLAY 的部分裁判都在查（四张图静置 / 加速 / 乱开 / 撞墙、操控、拟真、
 	# 坡道和游乐场跳台、撞道具、复位、菜单开赛……；摆车都走 teleport，算复位），裁判分最高要 < 10，没判过无效；本机自检没有误报
 	_ck(Referee.peak_all < 10.0 and Referee.voids == 0 and Guard.tampered == "", "本机裁判：autotest 全程裁判分最高 %.1f（< 10），判无效 %d 次，本机自检 %s"
 		% [Referee.peak_all, Referee.voids, "没有误报" if Guard.tampered == "" else Guard.tampered + " " + Guard.tamper_what])
 	print("AUTOTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
 	get_tree().quit(0 if fails == 0 else 1)
+
+# v2.14 界面和功能同步（ui_parity A–I）的逻辑测试
+func _v214_ui_tests() -> void:
+	external = true
+	goto_menu()
+	var keep_best: Dictionary = Save.best.duplicate()
+	var keep_meta: Dictionary = Save.best_meta.duplicate()
+	Save.best = {}
+	Save.best_meta = {}
+	# 默认漆色 = 车表（A15）、模式 3 项（A1）、衔接 2.4 秒（A4）
+	_ck(GameData.default_paints().size() == GameData.cars.size() and GameData.default_paints().slice(0, 7) == [0, 5, 3, 2, 3, 6, 0] and GameData.MODES.size() == 3 and is_equal_approx(Score.GRACE, 2.4),
+		"默认漆色 %s、模式 %d 项、衔接 %.1f 秒" % [str(GameData.default_paints()), GameData.MODES.size(), Score.GRACE])
+	# 计分规则（规格14 §3，同 UE）：≥ 8.5 断连击、1.8–6.8 擦墙 +500 × 倍率、撞道具不加分
+	# 用 main 的 score（影子是全局按名字存的，另建一个 Score 会让两边的影子打架）
+	var sc := score
+	sc.reset()
+	sc.wall_cd = 0.0          # reset() 不清擦墙冷却：前面开局时若刚擦过墙，这里的 +500 会被冷却挡掉
+	sc.drifting = true
+	sc.current = 1000.0
+	sc.mult = 2.0
+	sc.wall(7.0)
+	var c7 := sc.current
+	sc.wall(2.0)
+	var c2 := sc.current
+	sc.wall(9.0)
+	var t0 := sc.total
+	sc.prop_hit()
+	_ck(is_equal_approx(c7, 1000.0) and is_equal_approx(c2, 2000.0) and not sc.drifting and sc.current == 0.0 and sc.total == t0, "撞墙：7 m/s 不算擦墙、2 m/s 擦墙 +500×2、9 m/s 断连击；撞道具不加分")
+	sc.reset()
+	# 贴弯点（A6）：每个漂移区一个，在弯心那侧离中线约 4.6 m（黑潮外侧 4.2 m）
+	for mi in [0, 2]:
+		load_map(mi)
+		var cps := Score.clip_points(world.track, mi == 2)
+		var ok := cps.size() == world.track.zones.size() and cps.size() > 0
+		for cp in cps:
+			world.track.query(Vector3(cp[0].x, 0.0, cp[0].y), -1)
+			ok = ok and absf(absf(world.track.q_lat) - (4.2 if mi == 2 else 4.6)) < 1.0
+		_ck(ok, "%s 贴弯点 %d 个（漂移区 %d 个），都在离中线约 %.1f m 处" % [GameData.MAPS[mi]["id"], cps.size(), world.track.zones.size(), 4.2 if mi == 2 else 4.6])
+	goto_menu()
+	# 单机三圈竞速（A1）：开局 3 圈、冲线 → 结算；纪录（A2）：最快圈新键、最佳单漂、最大角度、最高倍率（带车型 / build）
+	Save.mode = 2
+	start_race(false)
+	await ticks(120 * 4)
+	_ck(st == St.PLAY and cur_mode == 2 and score.laps_total == 3 and solo_race(), "三圈竞速开局：%d 圈" % score.laps_total)
+	score.total = 4321
+	score.best = 2100
+	score.peak = 47.0
+	score.max_mult = 3.5
+	score.best_lap = 150.0
+	_on_race_lap(150.0, 1)     # 合并 race-godot 以后纪录读 Score.race_lap 报的圈
+	score.time = 455.0
+	score.finished = true
+	await ticks(2)
+	var lk := GameData.rec_key(Save.map, GameData.LAP_KEY)
+	_ck(st == St.RESULT and ui.screen == "result" and (int(ui.result.get("flags", 0)) & (REC_SINGLE | REC_LAP)) == (REC_SINGLE | REC_LAP), "冲线 → 结算：%s" % str(ui.result))
+	_ck(is_equal_approx(float(Save.best.get(lk, 0.0)), 150.0) and is_equal_approx(float(Save.best.get("single", 0.0)), 2100.0) and is_equal_approx(float(Save.best.get("combo", 0.0)), 3.5)
+		and String(Save.best_meta.get(lk, {}).get("car", "")) == String(car.info["id"]), "纪录：最快圈（%s）%s、最佳单漂 %s、最高倍率 %s" % [lk, str(Save.best.get(lk)), str(Save.best.get("single")), str(Save.best.get("combo"))])
+	_ck(not Referee.record_ok(lk, 5.0, {"car": "HeroCar"}) and Referee.record_ok(lk, 150.0, {"car": "HeroCar"}) and not Referee.record_ok("combo", 6.0) and not Referee.record_ok("peak", 200.0),
+		"纪录的上下限：最快圈按 L_min 和车型查下限，倍率 ≤ 5、角度 ≤ 180")
+	_ck(ui._grade(ui.result) in ["S", "A", "B", "C"], "评级 %s" % ui._grade(ui.result))
+	# 自由漂移：离开时写总分（同 UE CommitSessionRecord）
+	Save.mode = 0
+	start_race(false)
+	await ticks(120 * 4)
+	score.total = 5555
+	_on_action("menu")
+	await ticks(2)
+	_ck(is_equal_approx(float(Save.best.get(GameData.rec_key(Save.map, "0"), 0.0)), 5555.0), "自由漂移回主菜单写纪录：%s" % str(Save.best.get(GameData.rec_key(Save.map, "0"))))
+	# 自动漂移（A3）：固定自由漂移开局；碰驾驶键接管 → 清分、整局不写纪录
+	Save.mode = 1
+	external = false
+	_on_action("auto")
+	await ticks(120 * 3 + 120)
+	_ck(car.auto != null and cur_mode == 0 and auto_session, "三分钟挑战里开自动漂移：按自由漂移开局（模式 %d）" % cur_mode)
+	var e := InputEventScreenTouch.new()
+	e.index = 0
+	e.pressed = true
+	e.position = ui._rects()["gas"][0]
+	ui._input(e)
+	await ticks(6)
+	e.pressed = false
+	ui._input(e)
+	_ck(car.auto == null and score.total == 0 and ui.callout.contains("已接管"), "接管：自动取消、得分清零（%s）" % ui.callout)
+	score.total = 99999
+	_on_action("menu")
+	await ticks(2)
+	_ck(float(Save.best.get(GameData.rec_key(Save.map, "0"), 0.0)) < 99999.0, "接管过的这一局不写纪录")
+	Save.mode = 0
+	external = true
+	# 镜头（A9）：4 个机位轮换；自动漂移开着运镜时按视角键先退出运镜
+	cam.mode = 0
+	for i in Cam.MODES:
+		cam.cycle()
+	_ck(cam.mode == 0, "视角键轮换 %d 个机位" % Cam.MODES)
+	Save.director = true
+	start_race(true)
+	await ticks(120 * 3 + 60)
+	_ck(car.auto != null and cam.director, "自动漂移开着运镜")
+	for i in 600:
+		await get_tree().physics_frame
+		if cam._cine != 0:
+			break
+	var shot: int = cam._cine
+	cam.cycle()
+	_ck(not cam.director and cam.mode == 0, "运镜中按视角键：退出运镜（运镜切到过机位 %d）" % shot)
+	_on_action("menu")
+	await ticks(2)
+	# 车灯（A11）
+	var l0 := lights_on
+	_on_action("lights")
+	_ck(lights_on != l0 and car.head_l != null and car.head_l.visible == lights_on, "车灯开关")
+	_on_action("lights")
+	# 改键表（C2）：老存档里视角改到 G、复位改到 T → 新动作“道具”默认 G 被占，换成空着的 Y；手改出重复键整套退回默认
+	Keys.load_saved({"camera": KEY_G, "reset": KEY_T})
+	var uniq := {}
+	for a in Keys.ACTIONS:
+		uniq[Keys.key(String(a[0]))] = true
+	_ck(Keys.key("camera") == KEY_G and Keys.key("reset") == KEY_T and Keys.key("item") == KEY_Y and uniq.size() == Keys.ACTIONS.size(), "改键：保留玩家的键，新动作换空键（道具 = %s）" % Keys.name("item"))
+	Keys.load_saved({"camera": KEY_K, "reset": KEY_K})
+	_ck(Keys.is_default(), "存档里两个动作同一个键：整套退回默认")
+	Keys.load_saved({})
+	# 设置页签、恢复本页默认
+	for sid in ["settings", "set_tab:1", "set_man:1", "set_assist:2", "set_def", "set_tab:2", "set_tab:0", "set_mapdir:1", "set_mapdir:0", "back", "help", "help_tab:1", "help_tab:2", "help_tab:0", "back"]:
+		_on_action(sid)
+		await ticks(2)
+	_ck(not Save.manual and Save.assist == 0 and ui.screen == "menu", "设置：操控页恢复默认（手动挡 %s、漂移辅助 %d）" % [Save.manual, Save.assist])
+	Save.best = keep_best
+	Save.best_meta = keep_meta
+	external = false
 
 # ------------------------------------------------------------------ 桌面版操作测试（CI）：--desktest
 func _key(code: Key, down: bool) -> void:
@@ -2299,7 +2744,24 @@ func _desktest() -> void:
 		ui._input(t)
 	var m0: int = cam.mode
 	await _press(KEY_C)
-	_ck(cam.mode == (m0 + 1) % 3, "C 换视角")
+	_ck(cam.mode == (m0 + 1) % Cam.MODES, "C 换视角（%d 个机位）" % Cam.MODES)
+	# D1：H 车灯、B 按住后视、E / Q 手动挡升降挡
+	var l0 := lights_on
+	await _press(KEY_H)
+	_ck(lights_on != l0 and car.head_l != null and car.head_l.visible == lights_on, "H 开关车灯：%s" % lights_on)
+	_key(KEY_B, true)
+	await ticks(2)
+	_ck(cam.look_back, "按住 B 向后看")
+	_key(KEY_B, false)
+	await ticks(2)
+	_ck(not cam.look_back, "松开 B 回到前看")
+	car.manual = true
+	var g0 := car.gear
+	await _press(KEY_E)
+	_ck(car.gear == mini(g0 + 1, 6), "E 升挡：%d → %d" % [g0, car.gear])
+	await _press(KEY_Q)
+	_ck(car.gear == g0, "Q 降挡：回到 %d" % car.gear)
+	car.manual = Save.manual
 	await _press(KEY_R)
 	await ticks(30)
 	_ck(car.speed < 3.0, "R 复位：车速 %.1f" % car.speed)
@@ -2313,8 +2775,8 @@ func _desktest() -> void:
 	await _tap("settings")
 	await get_tree().process_frame
 	var f0: bool = Save.fullscreen
-	await _press(KEY_F)
-	_ck(Save.fullscreen != f0, "F 切换全屏设置")
+	await _press(KEY_F11)
+	_ck(Save.fullscreen != f0, "F11 切换全屏设置（F 让给自动漂移）")
 	await _tap("set_full:1")
 	_ck(Save.fullscreen, "设置页点全屏")
 	await _tap("set_q:2")
@@ -2326,6 +2788,43 @@ func _desktest() -> void:
 	await _tap("menu")
 	await ticks(5)
 	_ck(st == St.MENU, "回主菜单")
+	# B4：键盘导航。方向键先出焦点框（默认在“开始比赛”），再按一次移开；Z / C 换车；Esc 弹“退出游戏？”，再按 Esc 收起
+	await ticks(3)
+	await _press(KEY_RIGHT)
+	_ck(ui.nav_on and ui.nav_id == "start", "方向键：焦点框出现在开始比赛（%s）" % ui.nav_id)
+	await ticks(2)
+	await _press(KEY_UP)
+	_ck(ui.nav_id != "start" and ui.nav_id != "", "↑ 焦点移到 %s" % ui.nav_id)
+	var c0 := Save.car
+	await _press(KEY_C)
+	_ck(Save.car == posmod(c0 + 1, GameData.cars.size()), "C 换下一辆车：%d → %d" % [c0, Save.car])
+	await _press(KEY_Z)
+	_ck(Save.car == c0, "Z 换回上一辆")
+	await _press(KEY_ESCAPE)
+	_ck(ui.quit_modal, "主菜单 Esc：退出确认框")
+	await _press(KEY_ESCAPE)
+	_ck(not ui.quit_modal and st == St.MENU, "再按 Esc 收起确认框")
+	# C2：改键（设置“按键”页）：点“油门”再按 T → 油门换成 T；再改成 D（被“右转”占着）→ 两个互换；Esc 取消；方向键不能绑；恢复默认
+	_on_action("settings")
+	_on_action("set_tab:3")
+	await ticks(3)
+	await _tap("set_key:throttle")
+	_ck(ui.key_capture == "throttle", "按键页：等新键")
+	await _press(KEY_T)
+	_ck(Keys.key("throttle") == KEY_T and ui.key_capture == "" and int(Save.keys.get("throttle", 0)) == KEY_T, "油门改成 T")
+	await _tap("set_key:throttle")
+	await _press(KEY_D)
+	_ck(Keys.key("throttle") == KEY_D and Keys.key("right") == KEY_T, "改成 D：和右转互换（右转 = %s）" % Keys.name("right"))
+	await _tap("set_key:hand")
+	await _press(KEY_ESCAPE)
+	_ck(ui.key_capture == "" and Keys.key("hand") == KEY_SPACE and ui.screen == "settings", "Esc 取消改键，还在设置页")
+	await _tap("set_key:hand")
+	await _press(KEY_UP)
+	_ck(ui.key_capture == "hand" and Keys.key("hand") == KEY_SPACE, "方向键不能绑，继续等新键")
+	ui.cancel_capture()
+	_on_action("set_def")
+	_ck(Keys.is_default() and Save.keys.is_empty(), "按键页恢复默认")
+	_on_action("back")
 	print("DESKTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
 	get_tree().quit(0 if fails == 0 else 1)
 
@@ -4553,6 +5052,137 @@ func _shots_offroad(dir: String, mi: int) -> void:
 	car.wall_lat = wl
 	car.bounds = bd
 	st = st0
+
+# v2.14 界面截图：加载、主菜单（三种模式）、焦点框、退出确认（Mac）、设置各页、操作说明各页、HUD（三圈 / 三分钟 / 自由漂移 / 逆行 / 手动挡）、
+# 倒计时、暂停、结算（三圈 / 三分钟）。手机 1334x616 跑一遍，Mac 加 --desktop 用 1280x800 再跑一遍
+func _uishots(dir: String) -> void:
+	external = true
+	sfx.enabled = false
+	Save.sound = false
+	perf.fixed_scale = 1.0
+	perf.apply()
+	await get_tree().process_frame
+	ui.begin_loading(1)
+	await _cap(dir, "ui_loading", 4)
+	load_map(0)
+	goto_menu()
+	cam.orbit_yaw = 2.4
+	Save.best = {GameData.rec_key(0, "0"): 54321.0, GameData.rec_key(0, "1"): 123456.0, GameData.rec_key(0, GameData.LAP_KEY): 101.25, GameData.rec_key(2, "1"): 88888.0}
+	for md in 3:
+		Save.mode = md
+		await _cap(dir, "ui_menu_mode%d" % md, 6)
+	Save.mode = 0
+	ui.nav_on = true
+	ui.nav_id = "start"
+	await _cap(dir, "ui_menu_nav", 3)
+	ui.nav_on = false
+	if Desk.active:
+		ui.quit_modal = true
+		await _cap(dir, "ui_menu_quit", 3)
+		ui.quit_modal = false
+	ui.back_to = "menu"
+	ui.screen = "settings"
+	for tb in (4 if Desk.active else 3):
+		ui.set_tab = tb
+		await _cap(dir, "ui_settings_%d" % tb, 3)
+	ui.set_tab = 0
+	ui.screen = "help"
+	for tb in 3:
+		ui.help_tab = tb
+		await _cap(dir, "ui_help_%d" % tb, 3)
+	# 倒计时：准备 / 3
+	Save.mode = 2
+	start_race(false)
+	await _cap(dir, "ui_count_ready", 2)
+	count = 2.6
+	await _cap(dir, "ui_count_3", 2)
+	# HUD：自动漂移跑到弯里再交还控制（摆拍；计分的数值手填）
+	for md in [2, 1, 0]:
+		Save.mode = md
+		start_race(false)
+		count = 0.0
+		st = St.PLAY
+		car.locked = false
+		begin_auto()
+		cam.director = false
+		car.auto.seek(24.0 if md != 1 else 40.0)
+		car.stop_auto(true)
+		cam.snap()
+		score.lap = 2
+		score.lap_t = 34.56
+		score.best_lap = 101.25
+		score.time = 135.0
+		score.total = 24680
+		score.best = 8800
+		score.drifting = true
+		score.current = 3456.0
+		score.mult = 2.5
+		score.angle = 38.0
+		if md == 0:
+			ui.show_callout("CLIPPING ZONE! 完美贴弯", 1)
+			ui.zone_main = "鸟居发夹"
+			ui.zone_sub = "DRIFT ZONE"
+			ui.zone_key = score.zone
+			ui.zone_t = 0.6
+			ui.wall_toast(23.0)
+		for q in 6:
+			car.in_throttle = 0.8
+			car.in_steer = -0.4
+			await get_tree().physics_frame
+		await _cap(dir, ["ui_hud_free", "ui_hud_attack", "ui_hud_race"][md], 3)
+	# 逆行
+	world.track.query(car.global_position, -1)
+	var back := Vector3(-world.track.q_dir.x, 0.0, -world.track.q_dir.y)
+	car.teleport(world.track.point(world.track.q_s, 0.0) + Vector3(0, 0.2, 0), atan2(back.z, back.x), back * 18.0)
+	cam.snap()
+	for q in 40:
+		car.in_throttle = 0.5
+		car.in_steer = 0.0
+		await get_tree().physics_frame
+	await _cap(dir, "ui_hud_wrong", 3)
+	# 手动挡：1 挡顶到红线（换挡提示）；手机前两局的触屏说明
+	Save.manual = true
+	car.manual = true
+	start_race(false)
+	count = 0.0
+	st = St.PLAY
+	car.locked = false
+	ui.touch_tip = true
+	ui.hint_t = 1.0
+	world.track.query(car.global_position, -1)
+	var fw := Vector3(world.track.q_dir.x, 0.0, world.track.q_dir.y)
+	car.teleport(car.global_position, atan2(fw.z, fw.x), fw * 20.0)
+	for q in 30:
+		car.in_throttle = 1.0
+		car.in_steer = 0.0
+		await get_tree().physics_frame
+	await _cap(dir, "ui_hud_manual", 3)
+	Save.manual = false
+	car.manual = false
+	ui.touch_tip = false
+	# 暂停（本局卡片）
+	_set_paused(true)
+	ui.pause_t = 2.0
+	await _cap(dir, "ui_pause", 3)
+	_set_paused(false)
+	# 结算：三圈竞速（新纪录）/ 三分钟挑战（成绩无效的样子）
+	for md in [2, 1]:
+		st = St.PLAY
+		cur_mode = md
+		Save.best = {}
+		score.total = 186000 if md == 2 else 95000
+		score.best = 12345
+		score.peak = 63.0
+		score.max_mult = 4.5
+		score.best_lap = 98.76
+		score.time = 312.4
+		_finish()
+		if md == 1:
+			ui.result["void"] = "车速异常"
+			ui.result["flags"] = 0
+		ui.result_t = 3.0
+		await _cap(dir, "ui_result_%s" % ("race" if md == 2 else "attack"), 3)
+	get_tree().quit(0)
 
 func _shots(dir: String) -> void:
 	external = true
