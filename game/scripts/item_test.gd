@@ -173,9 +173,9 @@ static func _table_check() -> String:
 			bad.append(String((js[i] as Dictionary).get("id", "?")))
 	if not bad.is_empty():
 		return "和 json 不一样：%s" % str(bad)
-	# v2.14 的表（content 2.14）。Net.CONTENT 和 Python 参考端的 CONTENT 合并时一起改成 2.14（规格14 §0），这里只打出来、不算失败
-	if String((j as Dictionary).get("content", "")) != "2.14" or ItemTable.CONTENT != "2.14":
-		return "内容版本不对：json %s / 表 %s（要 2.14）" % [String((j as Dictionary).get("content", "")), ItemTable.CONTENT]
+	# 内容版本：表 = json 的（表是从它生成的），v2.14 的表是 2.14（规格14 §0），且不晚于本机内容版本 Net.CONTENT
+	if String((j as Dictionary).get("content", "")) != ItemTable.CONTENT or ItemTable.CONTENT != "2.14" or not Net.version_le(ItemTable.CONTENT, Net.CONTENT):
+		return "内容版本不对：json %s / 表 %s（要 2.14）/ Net %s" % [String((j as Dictionary).get("content", "")), ItemTable.CONTENT, Net.CONTENT]
 	if ItemTable.IDS.size() != 46 or String(ItemTable.IDS[45]) != "dud" or ItemTable.find("dud")["w"] != [0, 0] or String(ItemTable.find("steal").get("target", "")) != "ahead_item":
 		return "v2.14 的表不对（45 个 + dud、dud 权重 [0, 0]、顺手牵羊的目标 ahead_item）"
 	for e2 in ItemTable.ITEMS.slice(25):
@@ -321,40 +321,45 @@ static func _case(m, id: String) -> String:
 			if not ((bits4 & 16) != 0 and float(r5["vmax"]) > top + 12.0 and oil_hit == 0 and rammed == 1 and vy > 3.0):
 				return "无敌星不对"
 		"warp":
+			# 规格14 §1.11：从自己的进度换成的样条位置沿赛道往前 70 米（保持横偏），不跨门 0，按新位置重算门的状态
 			var sc: Score = m.score
 			await _place(m, 100.0, 100.0, 2.5)
 			await _frames(m, 3)
-			var p0 := sc.progress_m(tr)
+			var s0 := Chaos._race_s(m)
+			var want := 70.0
+			if sc.race.on:
+				var u0 := sc.race.cp.u_of(s0)
+				want = minf(u0 + want, maxf(u0, sc.race.cp.L - 30.0)) - u0
 			var v0 := car.kmh
 			_give(items, id)
 			items.use()
 			await _frames(m, 3)
-			var p1 := sc.progress_m(tr)
 			tr.query(car.global_position, -1)
+			var moved := tr.ds(tr.q_s, s0)
 			var lat := tr.q_lat
-			_msg = "比赛进度 %+.1f m（要 70 ± 5），车速 %.0f → %.0f km/h，横偏 %.1f m（原来 2.5）" % [p1 - p0, v0, car.kmh, lat]
-			if not (absf(p1 - p0 - 70.0) < 5.0 and absf(car.kmh - v0) < 12.0 and absf(lat - 2.5) < 1.0):
-				return "位置 / 车速不对"
-			# 最后一圈：最远到终点线前 30 米
-			sc.lap = sc.laps_total
-			var L := tr.length
-			var q := tr.point(L - 50.0, 0.0)
-			tr.query(q, -1)
-			var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
-			car.teleport(Vector3(q.x, _gy(car, q) + 0.1, q.z), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * (60.0 / 3.6))
-			sc.half_passed = true
-			await _frames(m, 3)
-			var p2 := sc.progress_m(tr)
-			_give(items, id)
-			items.use()
-			await _frames(m, 3)
-			var p3 := sc.progress_m(tr)
-			var lap_ok := sc.lap == sc.laps_total
-			sc.reset()
-			sc.laps_total = 3
-			_msg += "；最后一圈离终点线 50 米时只往前 %.1f m（最远到终点线前 30 米），圈数不变 %s" % [p3 - p2, lap_ok]
-			if not (p3 - p2 > 15.0 and p3 - p2 < 25.0 and lap_ok):
-				return "过了终点线前 30 米"
+			var gate_ok := not sc.race.on or (sc.race.started and sc.race.last == sc.race.cp.gate_at_u(sc.race.cp.u_of(tr.q_s)))
+			_msg = "沿赛道 %+.1f m（要 %+.0f ± 5），车速 %.0f → %.0f km/h，横偏 %.1f m（原来 2.5），门的状态对 %s" % [moved, want, v0, car.kmh, lat, gate_ok]
+			if not (absf(moved - want) < 5.0 and absf(car.kmh - v0) < 12.0 and absf(lat - 2.5) < 1.0 and gate_ok):
+				return "位置 / 车速 / 门的状态不对"
+			if sc.race.on:
+				# 不跨门 0：离门 0 还有 50 米时只往前 20 米（最远门 0 前 30 米），圈数不变、下一个门还是门 0
+				var g0 := sc.race.cp.gs[0]
+				var q := tr.point(g0 - 50.0, 0.0)
+				var yaw := tr.yaw_s(g0 - 50.0)
+				car.teleport(Vector3(q.x, _gy(car, q) + 0.1, q.z), yaw, Vector3(cos(yaw), 0.0, sin(yaw)) * (60.0 / 3.6))
+				Chaos._race_sync(m, g0 - 50.0)
+				var lap0 := sc.lap
+				await _frames(m, 3)
+				var s2 := Chaos._race_s(m)
+				_give(items, id)
+				items.use()
+				await _frames(m, 3)
+				tr.query(car.global_position, -1)
+				var d2 := tr.ds(tr.q_s, s2)
+				var lap_ok := sc.lap == lap0 and sc.race.next == 0
+				_msg += "；离门 0 还有 %.0f 米时只往前 %.1f m（最远门 0 前 30 米），圈数不变、下一个门还是门 0 %s" % [tr.ds(g0, s2), d2, lap_ok]
+				if not (d2 > 15.0 and d2 < 25.0 and lap_ok):
+					return "过了门 0 前 30 米"
 		"tow":
 			# 没有前车：不能用，道具留在手里
 			items.test_recs = {}
@@ -493,20 +498,23 @@ static func _case(m, id: String) -> String:
 			var sc2: Score = m.score
 			await _place(m, 100.0, 200.0, -2.0)
 			await _frames(m, 3)
-			var p4 := sc2.progress_m(tr)
 			var v0 := car.kmh
 			items.on_event(_ev(id, {"p": _ue(_ahead(m, -30.0, 0.0)), "d": _ue(_fwd(m)), "to": [0]}))
-			var pb := p4
+			var pb := Chaos._race_s(m)
 			var t1 := Time.get_ticks_msec()
 			while Time.get_ticks_msec() - t1 < 1200 and int(items.stats.get("hit_rewind", 0)) == 0:
 				_inputs(car, 0.35, 0.0, _steer(m), false)
-				pb = sc2.progress_m(tr)          # 这一帧物理之前的进度：时光弹在这一帧生效时就是“之前”
+				pb = Chaos._race_s(m)          # 这一帧物理之前的位置（进度换成的样条位置）：时光弹在这一帧生效时就是“之前”
 				await m.get_tree().physics_frame
 			await _frames(m, 3)
-			var p5 := sc2.progress_m(tr)
 			tr.query(car.global_position, -1)
-			_msg = "飞 0.6 秒后比赛进度 %+.1f m（要 −80 ± 5）、车速 %.0f → %.0f km/h（留一半）、横偏 %.1f m（原来 −2）" % [p5 - pb, v0, car.kmh, tr.q_lat]
-			if not (int(items.stats.get("hit_rewind", 0)) == 1 and absf(p5 - pb + 80.0) < 5.0 and car.kmh < v0 * 0.65 and absf(tr.q_lat + 2.0) < 1.0):
+			var moved5 := tr.ds(tr.q_s, pb)
+			var want5 := -80.0
+			if sc2.race.on:
+				var u5 := sc2.race.cp.u_of(pb)
+				want5 = maxf(u5 + want5, minf(u5, 30.0)) - u5
+			_msg = "飞 0.6 秒后沿赛道 %+.1f m（要 %+.0f ± 5）、车速 %.0f → %.0f km/h（留一半）、横偏 %.1f m（原来 −2）" % [moved5, want5, v0, car.kmh, tr.q_lat]
+			if not (int(items.stats.get("hit_rewind", 0)) == 1 and absf(moved5 - want5) < 5.0 and car.kmh < v0 * 0.65 and absf(tr.q_lat + 2.0) < 1.0):
 				return "位置 / 车速不对"
 		"anvil":
 			var e9: String = await _target_used(m, id)
@@ -811,6 +819,7 @@ static func _place(m, kmh: float, ds := 20.0, lat := 0.0) -> void:
 	tr.query(p, -1)
 	var yaw := atan2(tr.q_dir.y, tr.q_dir.x)
 	car.teleport(Vector3(p.x, _gy(car, p) + 0.1, p.z), yaw, Chaos.dir3(tr, _s0 + ds, lat) * (kmh / 3.6))
+	Chaos._race_sync(m, _s0 + ds)
 	var cm: Variant = m.cam
 	if cm is Cam:
 		(cm as Cam).snap()

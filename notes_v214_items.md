@@ -13,7 +13,7 @@
 - 钩子集中在 items.gd / net.gd / car.gd / chaos.gd / chaos_world.gd / item_test.gd / chaos_test2.gd，新东西都在新脚本里。
 
 ## 决定（另外两端要对上的）
-- `Net.CONTENT` 和 Python 的 `CONTENT` 在分支里仍是 "2.13"（Python 参考端这一路不能改，改了 lantest 断）；合并时统一改 "2.14"。测试只核对表 / JSON 的 content "2.14"。
+- 内容版本：race 已把 `Net.CONTENT` 改成 "2.14"，Python 参考端仍是 2.13（`main._lan_py` 跑 lantest 时把它换成 Net.CONTENT）。表检查 = json 和表都是 "2.14" 且 ≤ Net.CONTENT。
 - 协议字段：手套 / 风扇 `side` ±1、回旋镖 `v`（0–200）、奶牛群 `seed`（int）；粘弹引爆 `det {ref}`；反射镜由被打的一端判定，发 `reflect {ref, from, item, p}`，房主合成一条 `refl: 1` 的使用事件转发（记 fwd 防反射链重复）。
 - 偷 / 恶作剧：房主给偷的人发 `give`（box −2），被偷的人手里的道具作废；恶作剧把对方的道具换成 dud。房主对被偷道具给一次性 grace（偷之前已经用掉的那次照收），客户端 `give_filter` 只过滤偷之前发出的拾取（box ≥ 0）。活体道具箱摸到 → `give`（box −3）+ 内部效果 `box_tag`。
 - 安全气囊（car.gd）：`bag_t` 期间 `_launch` / `_wall_penalty` 不生效，撞墙 / 撞车走 `_bag_bounce` 弹开。
