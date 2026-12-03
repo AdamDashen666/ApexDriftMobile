@@ -5,7 +5,7 @@ Godot Engine，MIT 许可，© 2014-present Godot Engine contributors，© 2007-
 https://godotengine.org/license
 
 车辆（车名均为游戏内虚构名；已修改：减面、拆件、重分材质、去除原有文字与标志、新增灯具和车牌）
-SAETTA / FALCO / BOREAS / KESTREL 改自真实拉力车的模型，已去除全部厂标、赞助商标志与文字，与原厂无任何关联
+SAETTA / FALCO / BOREAS / KESTREL / TSUBAME / TYPHON / SPERBER / OGRE 改自真实车型的模型，已去除全部厂标、字标、赞助商与经销商标志和真实车牌，与原厂无任何关联
 APEX GT：“Sportscar” by Yasutoshi Mori (@MirageYM)，CC BY 2.0，github.com/mmp/pbrt-v4-scenes
 GOBLIN：“Fictional supercar - V12 Goblin” by ollitei，CC BY 4.0，sketchfab.com/3d-models/0a20e49ad5774d778567cb5c3f345786
 AGUNTA：“hypercar Agunta” by George.Schelfaut，CC BY 4.0，sketchfab.com/3d-models/df4fec2a00c247eb9b3bd31b81f575d0
@@ -13,6 +13,10 @@ SAETTA：改自 “Lancia Stratos HF - Rally - Alitalia Livery” by JamesSlater
 FALCO：改自 “FREE Lancia Delta HF Integrale evo 2” by begemot.988888（TARANTULA），CC BY 4.0，sketchfab.com/3d-models/85614131e0dc4613a948472aaa935fc7
 BOREAS：改自 “Audi Quattro S1 E2” by chwashere123，CC BY 4.0，sketchfab.com/3d-models/8d6665b23801431caa03ebbf8c8dfd13
 KESTREL：改自 “Ford Capri Group B” by Tiaan.Pretorius，CC BY 4.0，sketchfab.com/3d-models/a8821371a98a4ccbad0beee12fd4f3e9
+TSUBAME：改自 “Toyota AE86 Sprinter Trueno Zenki” by Martin Trafas（TinoD2），CC BY 4.0，sketchfab.com/3d-models/a5737bf3cc9b4179a6e5ebe173ff70d9（去除字标、内饰与轮胎品牌字，原车牌换成虚构车牌）
+TYPHON：改自 “1970 Pontiac Firebird Trans Am” by everhard，CC BY 4.0，sketchfab.com/3d-models/192ee303d279425b974ccfe4eb3edfff（去除车身字母、火鸟徽标和轮心照片、轮胎白字，灯罩和仪表贴图换成纯色）
+SPERBER：改自 “FREE 1975 Porsche 911 (930) Turbo” by Lionsharp Studios，CC BY 4.0，sketchfab.com/3d-models/8568d9d14a994b9cae59499f0dbed21e（车身设计属于原厂；去除车标、字标、贴纸、灯具厂商字和德国车牌）
+OGRE：改自 “A Land Explorer (Free)” by Danila Davydov（XYZ School 毕业作品），CC BY 4.0，sketchfab.com/3d-models/343551d39d87444997962ed73a924917（去除 XYZ 标志、原车牌和轮胎侧壁字，车轮拆出，漆面改为可换色）
 许可全文：creativecommons.org/licenses/by/2.0  creativecommons.org/licenses/by/4.0
 
 地形高程
