@@ -2,7 +2,8 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    # v213-*：v2.13 的工作分支（并进 main 前在自己的分支上跑 CI）
+    branches: [main, 'v213-*']
   workflow_dispatch:
 
 concurrency:
@@ -20,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     # 联机测试 10 项（局域网 3、联网房间 3、随机效果 2、道具 2，时钟作弊一轮约 45 秒）加起来十几分钟；另有 --chaostest 和它的截图一遍、
     # --itemtest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
-    timeout-minutes: 90
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
 
@@ -87,6 +88,25 @@ jobs:
           [ $code -eq 124 ] && echo "::error::itemtest 超时（600 秒，卡在上面最后一项）"
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/items.log"; then echo "::error::道具测试脚本报错"; bad=1; fi
           grep -q "ITEMTEST PASS" "$OUT/items.log" || { echo "::error::道具测试没通过（退出码 $code）"; bad=1; }
+          # 单机反作弊（规格 v2.13 §3.6，guard_test.gd）：本机裁判（车速 / 瞬移 / 圈速不可能）、游戏速度（time_scale）、加密影子、存档纪录的证明和上下限，
+          # 每个用例一个进程（--fixed-fps 120，和 autotest 一样）；autotest 里另查“正常游玩裁判分最高 < 10”
+          for gc in ref_speed ref_tp ref_lap dilation shadow record; do
+            timeout 240 ~/godot/godot --headless --path game --fixed-fps 120 -- --guardtest=$gc > "$OUT/guard_$gc.log" 2>&1
+            code=$?
+            echo "==== guardtest $gc（退出码 $code）"
+            grep -E "  ok |  FAIL|GUARDTEST|\[REF\]|\[GUARD\]|SCRIPT ERROR" "$OUT/guard_$gc.log" | tail -40
+            [ $code -eq 124 ] && echo "::error::guardtest $gc 超时"
+            if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/guard_$gc.log"; then echo "::error::单机反作弊测试脚本报错（$gc）"; bad=1; fi
+            grep -q "GUARDTEST $gc PASS" "$OUT/guard_$gc.log" || { echo "::error::单机反作弊测试没通过：$gc（退出码 $code）"; bad=1; }
+          done
+          # 逐车直线（规格 v2.13 §5，car_test.gd）：平直测试路面上全油门，量 0-100、0-200 和末速，打印成表
+          timeout 400 ~/godot/godot --headless --path game --fixed-fps 120 -- --cartest > "$OUT/cars.log" 2>&1
+          code=$?
+          echo "==== 逐车直线（退出码 $code）"
+          grep -E "\[CAR\]|  ok |  FAIL|CARTEST|SCRIPT ERROR" "$OUT/cars.log" | tail -40
+          [ $code -eq 124 ] && echo "::error::cartest 超时"
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/cars.log"; then echo "::error::逐车直线测试脚本报错"; bad=1; fi
+          grep -q "CARTEST PASS" "$OUT/cars.log" || { echo "::error::逐车直线测试没通过（退出码 $code）"; bad=1; }
           exit $bad
 
       # Mac 版的键盘 / 鼠标操作（--desktest 强制打开桌面模式）
@@ -111,6 +131,10 @@ jobs:
       # chaos_client = Python 当房主，Godot 按 n 去重收到效果、生效时刻对
       # 道具（v2.13 §1，房主按 --item-seq 依次发 20 个新道具，对方拿到就用掉）：items_host = Godot 当房主、Python 客户端依次用，Godot 停在它前面当受害者；
       # items_client = Python 当房主、Godot 依次用，Python 的车当受害者。两项都查对方看到效果、被打的人中招、违规分一直是 0
+      # 房主开挂（v2.13 §4）：hostcheat_client = Python 当作弊房主（--cheat speed / teleport / 不可能的成绩，--no-self-check），Godot 客户端查房主、
+      # host_flag 到 20 自动离开、原因对、房主记进屏蔽表；正常 Python 房主（自己用道具）跑完一局 host_flag 最高 < 10；
+      # host_selfclose = Python 房主自查到 20 关房 / 模拟 tamper 关房（LEAVE 带 reason host_cheat），被房主以反作弊原因冤枉踢出时的提示；
+      # relay_report = 联网房间：Python 作弊房主 + Godot + Python 客户端，两个都举报 → 中转关房，都收到 CLOSED host_cheat
       - name: LAN multiplayer tests
         run: |
           set +e
@@ -122,13 +146,13 @@ jobs:
           echo "==== 中转自测（退出码 $code）"
           tail -30 "$OUT/relay_selftest.log"
           [ $code -eq 0 ] || { echo "::error::中转服务器自测没通过"; bad=1; }
-          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client items_host items_client; do
+          for role in host join cheat relay_host relay_client relay_bg chaos_host chaos_client items_host items_client hostcheat_client host_selfclose relay_report; do
             extra=""
             [ "$role" = items_host ] && extra="--item-seq=missile,ice_shot,anvil,thunder,ink_bomb,emp,bowling,rewind,twister,spikes,glue,fake_box,barrier,smoke,spring,ghost,star,tow,mega_nitro,warp"
             timeout 300 ~/godot/godot --headless --path game --max-fps 240 -- --lantest=$role --peer="$PWD/tools/net/apex_lan_peer.py" --relay-url=ws://127.0.0.1:4340/ws $extra > "$OUT/lan_$role.log" 2>&1
             code=$?
             echo "==== $role（退出码 $code）"
-            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|item [a-z_]+ slot=|use ok|client flag|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大)|\[CHAOS\]|\[道具\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -260
+            grep -v '"ev": "car"' "$OUT/lan_$role.log" | grep -E "  ok |  FAIL|  \.\.\.|\[帧\]|LANTEST|\[LAN\]|\[GUARD\]|\[NET\] (kick|violation|item bad|item [a-z_]+ slot=|use ok|client flag|give|regive|补记|MAC|join|leave|timeout|reject|end|relay|effect|包太大|host_cheat|屏蔽)|\[CHAOS\]|\[道具\]|提示|房间号|SCRIPT ERROR|ERROR|\"ev\"" | tail -260
             if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/lan_$role.log"; then echo "::error::联机测试脚本报错（$role）"; bad=1; fi
             grep -q "LANTEST $role PASS" "$OUT/lan_$role.log" || { echo "::error::联机测试没通过：$role（退出码 $code）"; bad=1; }
           done

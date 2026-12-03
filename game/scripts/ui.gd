@@ -43,6 +43,7 @@ var redraw_acc := 0.0
 var drag_slider := ""
 var toast := ""              # 菜单类界面底部的短提示（如“再按一次返回键退出”）
 var toast_t := 9.0
+var toast_dur := 1.8         # 显示多久（秒；房主被反作弊关房这类长一点）
 var safe_t := 0.0
 var g_flip := 1.0            # 安卓重力左右修正，见 _read_controls
 
@@ -103,9 +104,10 @@ func show_callout(s: String, k: int) -> void:
 	callout_k = k
 	callout_t = 0.0
 
-func show_toast(s: String) -> void:
+func show_toast(s: String, dur := 1.8) -> void:
 	toast = s
 	toast_t = 0.0
+	toast_dur = dur
 
 func _process(dt: float) -> void:
 	t += dt
@@ -330,8 +332,8 @@ func _draw() -> void:
 		"credits": _draw_credits()
 		"lan": _draw_lan()
 		"lanwait": _draw_lan_wait()
-	if toast != "" and toast_t < 1.8 and screen != "play":
-		var a := clampf((1.8 - toast_t) / 0.3, 0.0, 1.0)
+	if toast != "" and toast_t < toast_dur and screen != "play":
+		var a := clampf((toast_dur - toast_t) / 0.3, 0.0, 1.0)
 		var tw := f_zh.get_string_size(toast, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
 		var r := Rect2(size.x * 0.5 - tw * 0.5 - 28, size.y - 112 - safe_b, tw + 56, 46)
 		_skew(r, Color(INK, 0.9 * a))
@@ -351,6 +353,8 @@ func _draw_hud() -> void:
 	var h := size.y
 	var car: Car = main.car
 	var sc: Score = main.score
+	# 读的时候核对加密影子（规格13 §3.4：HUD 也算读）
+	sc.verify()
 	var rx := w - safe_r
 	_draw_net_tags()
 	# 顶部按钮
@@ -395,6 +399,14 @@ func _draw_hud() -> void:
 		var k := 1.0 + 0.25 * exp(-callout_t * 9.0)
 		var col: Color = [Color(1, 0.8, 0.35), Color(1, 0.62, 0.2), Color(1, 0.35, 0.3)][callout_k]
 		_txt(f_zh, callout, Vector2(w * 0.5, 152), int(30 * k), Color(col, a), HORIZONTAL_ALIGNMENT_CENTER)
+	# 本机裁判判这一局无效：HUD 上方提示一次（5 秒，规格13 §3.1）
+	var rn: String = main.referee.note() if main.referee != null else ""
+	if rn != "":
+		var rw := f_zh.get_string_size(rn, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
+		var rr := Rect2(w * 0.5 - rw * 0.5 - 30, 98, rw + 60, 38)
+		draw_rect(rr, Color(0.50, 0.06, 0.05, 0.9))
+		lan_warn_mark(Vector2(rr.position.x + 18, rr.get_center().y), 18)
+		_txt(f_zh, rn, rr.get_center() + Vector2(6, 8), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	if sc.zone != "":
 		var zw := f_zh.get_string_size(sc.zone, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
 		_skew(Rect2(safe_l, 72, zw + 30, 34), Color(INK, 0.6))
@@ -737,9 +749,11 @@ func _draw_menu() -> void:
 	_txt(f_num, c["name"], Vector2(px, 112), 44, PAPER)
 	_txt(f_zh, c["cls"], Vector2(px + 2, 136), 19, accent)
 	_txt(f_body, c["tag"], Vector2(px + 2, 160), 14, Color(PAPER, 0.8))
-	var stats := [["极速", (float(c["top"]) - 250.0) / 135.0], ["加速", (float(c["accel"]) - 0.70) / 0.50], ["抓地", (float(c["grip"]) - 0.65) / 0.48], ["漂移", (float(c["drift"]) - 0.68) / 0.54]]
-	for i in 4:
-		var y := 184.0 + i * 22.0
+	# 性能条（规格13 §5）：原来四条公式不变，加一条“操控” = clamp((agility − 0.80) / 0.45, 0, 1)；五条最长的是五辆不同的车
+	var stats := [["极速", (float(c["top"]) - 250.0) / 135.0], ["加速", (float(c["accel"]) - 0.70) / 0.50], ["抓地", (float(c["grip"]) - 0.65) / 0.48], ["漂移", (float(c["drift"]) - 0.68) / 0.54],
+		["操控", clampf((float(c.get("agility", 1.0)) - 0.80) / 0.45, 0.0, 1.0)]]
+	for i in stats.size():
+		var y := 182.0 + i * 18.0
 		_txt(f_body, stats[i][0], Vector2(px + 2, y + 6), 14, Color(PAPER, 0.7))
 		draw_rect(Rect2(px + 46, y - 4, 230, 8), Color(1, 1, 1, 0.14))
 		draw_rect(Rect2(px + 46, y - 4, 230.0 * clampf(stats[i][1], 0.1, 1.0), 8), accent)
@@ -955,6 +969,8 @@ func _draw_result() -> void:
 	_txt(f_num, Score.fmt_num(int(result.get("total", 0))), c + Vector2(0, -80), 110, accent, HORIZONTAL_ALIGNMENT_CENTER)
 	if result.get("record", false):
 		_txt(f_zh, "新纪录", c + Vector2(0, -40), 28, Color(1, 0.85, 0.3), HORIZONTAL_ALIGNMENT_CENTER)
+	elif String(result.get("void", "")) != "":
+		_txt(f_zh, "本次成绩不计入纪录：" + String(result["void"]), c + Vector2(0, -40), 24, Color(1, 0.45, 0.35), HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_body, "最佳单次 %s    最大角度 %d°" % [Score.fmt_num(int(result.get("best", 0))), int(result.get("peak", 0))], c + Vector2(0, 6), 20, Color(PAPER, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
 	_big("restart", "再来一次", Rect2(c.x - 300, c.y + 60, 280, 60), true)
 	_big("menu", "返回菜单", Rect2(c.x + 20, c.y + 60, 280, 60))
@@ -1244,8 +1260,20 @@ func _draw_relay_rooms(r: Rect2) -> void:
 		var ph := String(rm.get("phase", ""))
 		var busy := bool(rm.get("lock", false)) or (ph != "lobby" and ph != "free")
 		var badge := "比赛中" if busy else ("自由驾驶中" if ph == "free" else "等待中")
-		_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, Color(1, 0.6, 0.25) if busy else Color(0.4, 0.9, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+		# 本机屏蔽表里的房主（刚被检测到作弊，30 分钟，规格13 §4.2）
+		if HostWatch.is_blocked_relay(rm):
+			_room_blocked_badge(q)
+		else:
+			_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, Color(1, 0.6, 0.25) if busy else Color(0.4, 0.9, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
 		_txt(f_num, "%d/%d" % [int(rm.get("players", 0)), int(rm.get("max", 8))], Vector2(q.end.x - 16, q.position.y + 38), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+
+# 房间列表上被屏蔽的房主：“⚠ 房主刚被检测到作弊”（字体里没有 ⚠，画黄色三角）
+func _room_blocked_badge(q: Rect2) -> void:
+	var txt := HostWatch.BLOCKED_TEXT.trim_prefix("⚠ ")
+	var tw := f_zh.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	var x1 := q.end.x - 96
+	lan_warn_mark(Vector2(x1 - tw - 14, q.position.y + 28), 16)
+	_txt(f_zh, txt, Vector2(x1, q.position.y + 34), 16, Color(1, 0.55, 0.35), HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _draw_lan_rooms(r: Rect2) -> void:
 	var net: Net = main.net
@@ -1273,7 +1301,10 @@ func _draw_lan_rooms(r: Rect2) -> void:
 		var bad := String(rm.get("c", "")) != Net.CONTENT
 		var badge := "版本不同" if bad else ("等待中" if ph == "lobby" else ("自由驾驶中" if ph == "free" else "比赛中"))
 		var bc := Color(1, 0.3, 0.3) if bad else (Color(0.4, 0.9, 0.6) if ph == "lobby" or ph == "free" else Color(1, 0.6, 0.25))
-		_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, bc, HORIZONTAL_ALIGNMENT_RIGHT)
+		if HostWatch.is_blocked_lan(rm):
+			_room_blocked_badge(q)
+		else:
+			_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, bc, HORIZONTAL_ALIGNMENT_RIGHT)
 		_txt(f_num, "%d/%d" % [int(rm.get("players", 0)), int(rm.get("max", 8))], Vector2(q.end.x - 16, q.position.y + 38), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _draw_lan_players(r: Rect2, results: bool) -> void:

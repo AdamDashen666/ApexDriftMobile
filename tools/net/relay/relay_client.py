@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 MAGIC = b"\xe7AR"
 VER = 1
-HELLO, OPEN, LIST, JOIN, DATA, LEAVE, PING, ROOM, KICK, UDP_HELLO, UDP_ACK, UDP_OFF = range(1, 13)
+HELLO, OPEN, LIST, JOIN, DATA, LEAVE, PING, ROOM, KICK, UDP_HELLO, UDP_ACK, UDP_OFF, REPORT = range(1, 14)
 WELCOME, OPENED, ROOMS, JOINED, S_DATA, PEER, PONG, CLOSED, ERROR, UDP_CHAL, UDP_OK = range(0x81, 0x8C)
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -63,7 +63,7 @@ class _Udp(asyncio.DatagramProtocol):
 
 
 class Client:
-    def __init__(self, name="py", proto=2, c="2.12", plat="py", keepalive=True):
+    def __init__(self, name="py", proto=2, c="2.13", plat="py", keepalive=True):
         self.name, self.proto, self.c, self.plat = name, proto, c, plat
         self.keepalive = keepalive
         self.ctrl = asyncio.Queue()
@@ -234,6 +234,10 @@ class Client:
 
     def leave(self):
         self.send(jframe(LEAVE, {}))
+
+    def report(self, reason):
+        """举报所在房间的房主作弊（v2.13，0x0D REPORT）：服务器不回应"""
+        self.send(jframe(REPORT, {"reason": reason}))
 
     def put(self, to, payload, udp=False):
         self.send(frame(DATA, bytes((to,)) + payload), udp)
@@ -528,7 +532,50 @@ async def selftest_async():
         await Kb.connect(url)
         w = await Kb.hello(resume=K.tok)
         ck.ok(not w["resumed"], "过期的会话续不上（resumed:false）")
-        for cl in [B2, C, E, F, H, L, Kb, big, bad] + extra:
+
+        print("举报房主作弊（规格13 §4.4：REPORT 0x0D）")
+        Hh = await connected(url, "房主H")
+        code3 = await Hh.open(name="H 的房间", map="KuroshioCircuit", mode="race", max=8)
+        reps = []
+        for i in range(3):
+            x = await connected(url, f"R{i + 1}")
+            op, j = await x.join(code3)
+            reps.append(x)
+            await Hh.event()
+        R1, R2, R3 = reps
+        Hh.report("车速异常")
+        ck.ok(await Hh.nothing(Hh.ctrl, 0.3) and await R1.nothing(R1.events, 0.1), "房主自己发 REPORT：不理、不回应")
+        R1.report("车速异常")
+        ck.ok(await R1.nothing(R1.events, 0.4) and await R2.nothing(R2.events, 0.1) and await R1.nothing(R1.ctrl, 0.1)
+              and any(r["code"] == code3 for r in await R3.list()), "3 个客户端只有 1 个举报：不关房、不回应")
+        R1.report("车速异常")
+        ck.ok(await R3.nothing(R3.events, 0.4) and any(r["code"] == code3 for r in await R3.list()), "同一个客户端再举报一次只算一次：还是不关")
+        R2.report("瞬移")
+        evs = [await x.event() for x in (R1, R2, R3, Hh)]
+        ck.ok(all(e == (CLOSED, {"why": "host_cheat"}) for e in evs), f"3 个里 2 个举报（≥ ceil(3/2)）：所有成员（含房主）收到 CLOSED host_cheat {evs}")
+        ck.ok(not any(r["code"] == code3 for r in await R3.list()), "被举报关掉的房间不在列表里")
+        op, j = await Hh.req(OPEN, {"name": "H 再开一个"})
+        ck.ok(op == ERROR and j == {"e": "cooldown", "op": OPEN}, f"被举报关房的房主 10 分钟内再 OPEN：ERROR cooldown（{j}）")
+        Ho = await connected(url, "房主O")
+        code4 = await Ho.open(name="O 的房间", max=8)
+        S1 = await connected(url, "S1")
+        S2 = await connected(url, "S2")
+        for x in (S1, S2):
+            op, j = await x.join(code4)
+            await Ho.event()
+        Zr = await connected(url, "不在房间")
+        Zr.report("车速异常")
+        ck.ok(await Zr.nothing(Zr.ctrl, 0.3) and await Ho.nothing(Ho.events, 0.1), "不在房间里发 REPORT：不理、不回应")
+        S1.report("车速异常")
+        S1.leave()                    # 举报完马上离开（客户端查房主到 20 分就是这样，§4.2）
+        evs = [await x.event() for x in (S1, S2, Ho)]
+        ck.ok(all(e == (CLOSED, {"why": "host_cheat"}) for e in evs),
+              f"2 个客户端的房间 1 个举报就够（max(1, ceil(2/2)) = 1）：举报的人（紧接着离开）、另一个客户端、房主都收到 CLOSED host_cheat {evs}")
+        op, j = await Ho.req(OPEN, {"name": "O 再开"})
+        ck.ok(op == ERROR and j.get("e") == "cooldown", "这个房主同样 10 分钟内不能再建房")
+        h = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{wsp}/relay/health", timeout=3).read())
+        ck.ok(h.get("ok"), f"举报关房后服务正常：{h}")
+        for cl in [B2, C, E, F, H, L, Kb, big, bad, Hh, Ho, S1, S2, Zr] + extra + reps:
             await cl.close()
     finally:
         proc.terminate()
@@ -626,7 +673,7 @@ def main():
     s.add_argument("--connect-host", default="")
     s.add_argument("--insecure", action="store_true")
     s.add_argument("--proto", type=int, default=2)
-    s.add_argument("--content", default="2.12")
+    s.add_argument("--content", default="2.13")
     a = ap.parse_args()
     ok = asyncio.run(selftest_async() if a.cmd == "selftest" else smoke_async(a))
     sys.exit(0 if ok else 1)

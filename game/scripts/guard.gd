@@ -81,8 +81,13 @@ static func test_reset() -> void:
 	save_reset = false
 	_lap_prev = -1
 
+# 本机的时钟检查现在正常（没有发现变速，也没有一个超差的窗口在计数）：客户端查房主的时钟一项只在这时计分（规格13 §4.2）
+func clock_ok() -> bool:
+	return tampered != "clock" and int(_clock.get("k", 0)) == 0
+
 # ------------------------------------------------------------------ 存档纪录签名：HMAC-SHA256(SECRET, 设备盐 + 纪录内容)
-static func sign_best(salt: String, best: Dictionary) -> String:
+# meta（v2.13，规格13 §3.5）：每条纪录的车型 id、build、写入时间（Save.best_meta），一起签进去；没有 meta 时和 v2.12 算出来的完全一样（旧存档照收）
+static func sign_best(salt: String, best: Dictionary, meta := {}) -> String:
 	# 键统一成字符串再排序；值是数字按 3 位小数写，被改成别的类型也照样能算（只会对不上）
 	var byk := {}
 	for k in best:
@@ -93,6 +98,20 @@ static func sign_best(salt: String, best: Dictionary) -> String:
 	for k in keys:
 		var v: Variant = byk[k]
 		s += "%s=%s;" % [String(k), ("%.3f" % float(v)) if (v is float or v is int) else str(v)]
+	if not meta.is_empty():
+		var mk := {}
+		for k in meta:
+			mk[str(k)] = meta[k]
+		var mkeys: Array = mk.keys()
+		mkeys.sort()
+		s += "|meta|"
+		for k in mkeys:
+			var m: Variant = mk[k]
+			if m is Dictionary:
+				var md: Dictionary = m
+				s += "%s:car=%s,build=%s,t=%s;" % [String(k), str(md.get("car", "")), str(md.get("build", "")), str(md.get("t", ""))]
+			else:
+				s += "%s:%s;" % [String(k), str(m)]
 	return hmac(secret(), s.to_utf8_buffer()).hex_encode()
 
 static func new_salt() -> String:
@@ -152,6 +171,55 @@ static func check_memory() -> String:
 		if not _shadow.has(k) or int(_shadow[k]) != _mixv(e[1]):
 			return k
 	return ""
+
+# ------------------------------------------------------------------ 动态关键值的加密影子（规格13 §3.4）
+# 圈数、这一圈用时、整局用时、最快圈、漂移分（本次连击、总分、倍率）……正常修改的地方同时写一份影子：
+# 值的 64 位（float 按 IEEE 位、int 原样）异或每局随机密钥，再存一个校验（另一把密钥）。读的时候核对，对不上 = tamper memory。
+# score.gd 每次 update 开头核对、结尾写入；入账 / 360 / 擦墙 / 撞道具 / HUD / 结算也核对。shadow_rekey() 每局换密钥（score.reset）
+static var _dyn := {}                # 名字 -> [密文, 校验]
+static var _dk1 := 0
+static var _dk2 := 0
+static var _b8 := PackedByteArray()  # 取 float 的 64 位用（复用，不每帧分配）
+
+static func _bits64(v: Variant) -> int:
+	if v is int:
+		return v
+	if _b8.size() != 8:
+		_b8.resize(8)
+	_b8.encode_double(0, float(v))
+	return _b8.decode_s64(0)
+
+static func _rand63() -> int:
+	var b := Crypto.new().generate_random_bytes(8)
+	return b.decode_s64(0) & 0x7FFFFFFFFFFFFFFF
+
+static func shadow_rekey() -> void:
+	_dyn.clear()
+	_dk1 = _rand63() | 1
+	_dk2 = _rand63() | 1
+
+static func shadow_set(nm: String, v: Variant) -> void:
+	if _dk1 == 0:
+		shadow_rekey()
+	var e := _bits64(v) ^ _dk1
+	var s: Variant = _dyn.get(nm)
+	if s is Array:
+		(s as Array)[0] = e
+		(s as Array)[1] = hash(e ^ _dk2)
+	else:
+		_dyn[nm] = [e, hash(e ^ _dk2)]
+
+# 核对：没有影子的（还没写过）照收并补写；对不上就报 memory，返回 false
+static func shadow_check(nm: String, v: Variant) -> bool:
+	if not _dyn.has(nm):
+		shadow_set(nm, v)
+		return true
+	var s: Array = _dyn[nm]
+	var e := int(s[0])
+	if hash(e ^ _dk2) != int(s[1]) or (e ^ _dk1) != _bits64(v):
+		report("memory", "shadow %s" % nm)
+		return false
+	return true
 
 # 圈数（联机竞速）：只会 +1 或回到 1（新一局）。一下跳好几圈 = 内存被改。main 每个物理帧在 score.update 之前调一次
 static func check_lap(lap: int) -> void:

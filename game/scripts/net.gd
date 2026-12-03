@@ -82,8 +82,13 @@ var last_kick := {}            # 房主最近一次踢人 {slot, name, reason}
 var notices: Array = []        # 要在界面上提示的文字（反作弊踢人等），main 取走
 var notice_rev := 0            # 房主：notice 的版本号
 var notice_seen := -1          # 客户端：提示过的 notice 版本号（刚加入时把已有的记为看过）
-var self_flagged := false      # 房主自查发现自己的车数据异常（停用本机纪录、房间里提示）
+var self_flagged := false      # 房主自查发现自己的车数据异常（停用本机纪录，v2.13 起关房间，规格13 §4.1）
 var roll_fn: Callable          # 房主抽道具：Items.draw_item（带测试用的 force_next）
+# 房主开挂（规格13 §4）：房主自查 → 关房（_host_cheat_close）；客户端查房主 / 被踢 / 屏蔽表在 HostWatch（host_watch.gd）
+var watch: HostWatch           # 客户端查房主（§4.2）、被房主以反作弊原因踢出（§4.5）
+var end_to_menu := false       # 这次会话结束后回主菜单（房主自查发现异常关了房间），main 取走
+static var host_ban_until := 0.0  # 房主自己的车检查到 20 关房后，这次运行 10 分钟内不能再建房（Net.now() 时钟）
+var last_relay_closed := ""    # 最近一次中转 CLOSED 的原因（测试看：举报关房 host_cheat）
 
 # 房主
 var peers := {}                # 槽 -> {ip, port, token, heard, car, car_t, cn, hn, key}
@@ -175,6 +180,7 @@ var relax_w := {}               # 槽 -> [[开始, 结束, 速度倍率, 空中,
 func _init() -> void:
 	_clock0 = now()
 	local["plat"] = plat()
+	watch = HostWatch.new(self)
 
 func _ready() -> void:
 	guard = Guard.new()
@@ -288,10 +294,9 @@ func _process(_dt: float) -> void:
 	if sock == null and (browsing or (role != Role.NONE and not via_relay)):
 		if not _open(role == Role.HOST) and role != Role.NONE:
 			_end("无法打开网络端口")
-	# 本机自检发现修改：房主关房（客户端照常，PLAYER 带 tamper，房主会踢）
+	# 本机自检发现修改：房主关房（规格13 §4.1：LEAVE 带 reason host_cheat，客户端提示原因；客户端照常，PLAYER 带 tamper，房主会踢）
 	if role == Role.HOST and Guard.tampered != "":
-		leave()
-		end_reason = Guard.TAMPER_TEXT
+		_host_cheat_close(Referee.tamper_reason(), true)
 		return
 	_relay_tick(t)
 	_receive()
@@ -399,9 +404,14 @@ func _handle(type: int, pl: PackedByteArray, ip: String, p: int, who: int) -> vo
 			elif from_host:
 				var j := _json(pl)
 				if j.get("closed", false):
-					_end("房主关闭了房间")
+					# 房主自查发现异常关的房（规格13 §4.1）：带原因
+					if String(j.get("reason", "")) == "host_cheat":
+						_end("房主被反作弊检测到（%s），房间已关闭" % _clean_why(j.get("why", "")))
+					else:
+						_end("房主关闭了房间")
 				elif j.get("kick", false):
-					_end(String(j.get("reason", "你已被移出房间")))
+					# 被房主以反作弊原因踢出、本机自检干净：提示可以换个房间，记进屏蔽表（§4.5）
+					_end(watch.kick_text(String(j.get("reason", "你已被移出房间"))))
 		PING:
 			if role == Role.HOST and who >= 0 and pl.size() >= 4:
 				var b := StreamPeerBuffer.new()
@@ -428,6 +438,7 @@ func _handle(type: int, pl: PackedByteArray, ip: String, p: int, who: int) -> vo
 					if String(j2.get("kind", "")) != "give" or int(j2.get("to", -1)) == slot:
 						item_in.append(j2)
 						_item_relax_rx(j2, t)
+					watch.on_item(j2, t)
 		EFFECT:
 			if from_host and slot >= 0:
 				_effect_rx(_json(pl), t)
@@ -923,8 +934,18 @@ func _relay_event(k: String, d: Dictionary, t: float) -> void:
 					log_line("relay peer out slot=%d %s" % [s, String(d.get("why", ""))])
 					_remove(s)
 		"closed":
-			if via_relay and role == Role.CLIENT:
-				_relay_closed_why = String(d.get("why", ""))
+			var cwhy := String(d.get("why", ""))
+			last_relay_closed = cwhy
+			log_line("relay closed why=%s" % cwhy)
+			if via_relay and cwhy == "host_cheat" and role != Role.NONE:
+				# 中转按多数玩家的举报关了房间（规格13 §4.4）
+				if role == Role.CLIENT:
+					watch.block_current()
+					_end("房主被多数玩家举报作弊，房间已关闭")
+				else:
+					_end("你被房间里的多数玩家举报作弊，房间已关闭")
+			elif via_relay and role == Role.CLIENT:
+				_relay_closed_why = cwhy
 				_relay_closed_t = t
 		"error":
 			var e := String(d.get("e", ""))
@@ -1013,6 +1034,9 @@ func host(room_name: String, map_id: String, mode: String, weather: int, items :
 	if Guard.tampered != "":
 		end_reason = Guard.TAMPER_TEXT
 		return false
+	if host_ban_text() != "":
+		end_reason = host_ban_text()
+		return false
 	_relay_drop_link()
 	role = Role.HOST
 	if not _open(true):
@@ -1029,6 +1053,9 @@ func relay_host(room_name: String, map_id: String, mode: String, weather: int, i
 	leave()
 	if Guard.tampered != "":
 		end_reason = Guard.TAMPER_TEXT
+		return false
+	if host_ban_text() != "":
+		end_reason = host_ban_text()
 		return false
 	stop_browse()
 	role = Role.HOST
@@ -1497,6 +1524,10 @@ func _client_check(r: Dictionary, t: float) -> void:
 		if not sn.is_empty():
 			var last: Dictionary = sn[-1]
 			others.append(to_ue(last["pos"]))
+	# 房主的车：整套检查（含效果位、时钟只在本机时钟正常时计分），记 host_flag，到 20 自动离开（规格13 §4.2，HostWatch）
+	if s == 0:
+		watch.check_host(r, t, others)
+		return
 	for v in cac.check(s, r, t, _top_ms(s), track_len, _racing(), others, {}, false, true, _relax_for(s, t)):
 		cac.add(s, float(v[1]), String(v[0]), t)
 		cviol_count += 1
@@ -1514,13 +1545,38 @@ func _violation(s: int, pts: float, reason: String) -> void:
 	if sc >= AntiCheat.KICK_AT and peers.has(s):
 		_kick(s, "反作弊：" + ac.top_reason(s, t), true)
 
-# 房主自查发现自己的车数据异常：停用本机纪录、房间里提示（只一次）
+# 房主自查发现自己的车数据异常（违规分到 20 / 成绩不可能）：停用本机纪录、关房间（规格13 §4.1），这次运行 10 分钟内不能再建房
 func _self_flag(reason: String) -> void:
 	if self_flagged:
 		return
 	self_flagged = true
 	Guard.records_off = true
-	_notice("房主自查发现数据异常（%s），本机纪录已停用" % reason)
+	_host_cheat_close(reason, false)
+
+# 房主自查发现异常 → 自动关房（规格13 §4.1）：对每个客户端发 LEAVE {"closed":true,"reason":"host_cheat","why":原因} 3 次，
+# 联网房间同时离开中转的房间（中转关房）；房主自己提示“检测到异常（原因），房间已关闭”、回主菜单（end_to_menu）。
+# tamper（本机自检发现修改）本来就不能再建房；车辆检查判的这次运行 10 分钟内不能再建房
+func _host_cheat_close(why: String, tamper: bool) -> void:
+	if role != Role.HOST:
+		return
+	log_line("host_cheat close why=%s tamper=%s" % [why, str(tamper)])
+	var pl := JSON.stringify({"closed": true, "reason": "host_cheat", "why": why}).to_utf8_buffer()
+	for _k in 3:
+		for s in peers:
+			_send_peer(s, LEAVE, pl)
+	if via_relay and relay != null:
+		relay.leave_room()
+	if not tamper:
+		host_ban_until = now() + 600.0
+	_end("检测到异常（%s），房间已关闭" % why)
+	end_to_menu = true
+
+# 房主自查关房后 10 分钟内不能建房：返回提示文字（"" = 能建）
+static func host_ban_text() -> String:
+	var left := host_ban_until - now()
+	if left <= 0.0:
+		return ""
+	return "刚才检测到异常，房间已关闭：%d 分钟内不能再建房" % ceili(left / 60.0)
 
 # 名单 / 名牌上要不要标“⚠ 数据异常”
 func flagged(s: int) -> bool:
@@ -1533,6 +1589,11 @@ static func _clean(s: String) -> String:
 	if n.length() > 16:
 		n = n.substr(0, 16)
 	return n if n != "" else "玩家"
+
+# 房主发来的原因文字（关房的 why）：只要字符串，最多 24 个字
+static func _clean_why(v: Variant) -> String:
+	var s := String(v).strip_edges() if v is String else ""
+	return s.substr(0, 24) if s != "" else "数据异常"
 
 static func _seq_newer(a: int, b: int) -> bool:
 	var d := (a - b) & 0xFFFF
@@ -1579,6 +1640,8 @@ func send_item(kind: String, fields: Dictionary) -> Dictionary:
 			return {}
 	else:
 		_queue_item(raw, 0, -1)
+		# 自己用的道具的放宽窗口也给自己开一份（本机自查自己的车用，规格13 §4.5；房主那边核对通过才开它自己的）
+		_item_relax_user(me, String(j.get("item", "")) if kind == "use" else kind, now())
 	log_line("item tx %s id=%d" % [kind, int(j["id"])])
 	return j
 
@@ -2135,6 +2198,7 @@ func join(r: Dictionary) -> void:
 		_end("无法打开网络端口")
 		return
 	_join_init(r)
+	watch.reset({"ip": host_ip, "host_name": String(r.get("host_name", ""))})
 	log_line("join -> %s:%d" % [host_ip, host_port])
 
 # 按房间号加入联网房间：连上中转后 JOIN，JOINED 之后照常每 300ms 发 LAN JOIN 给 peer 0（房主），房间号从 JOIN_RESULT 拿
@@ -2157,6 +2221,7 @@ func relay_join(code: String, r := {}) -> void:
 	host_port = 0
 	relay_code = code
 	_join_init(r)
+	watch.reset({"code": code, "host": String(r.get("host", ""))})
 	var l := _relay_link()
 	_relay_want = "join:" + code
 	if l.is_ready():
@@ -2198,6 +2263,11 @@ func _client_tick(t: float, dt: float) -> void:
 			_end("连接房间超时（房主没有回应）" if via_relay else "连接房间超时：确认在同一个局域网，并允许了“查找本地网络设备”")
 		return
 	cac.decay(dt)
+	watch.decay(dt)
+	# host_flag 到 20：房主被检测到作弊，自动离开（规格13 §4.2）
+	watch.tick(t)
+	if role != Role.CLIENT:
+		return
 	var limit := 30.0 if phase() == "loading" else 8.0
 	if t - last_heard > limit:
 		_end("和房主的连接断开了")
@@ -2290,6 +2360,9 @@ func _client_state(j: Dictionary) -> void:
 		cac.reset_checks()
 		_effect_seen.clear()
 		relax_w.clear()
+		watch.new_race()
+	# 房主报了冲线：查他的成绩（规格13 §4.2）
+	watch.on_state(j, t)
 	var cn_ms := int(j.get("chaos_next", -1))
 	_chaos_next_t = t + cn_ms / 1000.0 if cn_ms >= 0 else 0.0
 	var ph := String(j.get("phase", "lobby"))
@@ -2375,6 +2448,14 @@ func submit_car(pos_g: Vector3, basis_g: Basis, vel_g: Vector3, yaw_rate_g: floa
 			_check_car(0, r, t)
 	else:
 		_send_host(CAR, write_rec(r))
+		# 自己对自己的车也查一遍（只用来判断被房主以反作弊原因踢出时本机是不是干净，规格13 §4.5）
+		var others: Array = []
+		for k in tracks:
+			var sn: Array = tracks[k]["snaps"]
+			if not sn.is_empty():
+				var last: Dictionary = sn[-1]
+				others.append(to_ue(last["pos"]))
+		watch.self_check(r, t, others)
 
 # ------------------------------------------------------------------ 离开 / 结束
 func leave() -> void:

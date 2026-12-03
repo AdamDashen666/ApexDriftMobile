@@ -18,6 +18,7 @@ static var haptics := true
 static var director := true
 static var fullscreen := true    # 只有桌面版用
 static var best: Dictionary = {}
+static var best_meta: Dictionary = {}   # 纪录的证明（规格13 §3.5）：键 -> {"car": 车型 id, "build": build, "t": 写入时间（Unix 秒）}，一起签进 best_sig
 static var net_name := ""       # 局域网联机显示的名字（第一次进联机时自动起一个）
 static var recent_hosts: Array = []   # 最近成功加入过的房主 IP（最多 8 个，新的在前；找房间时也发 DISCOVER）
 static var salt := ""           # 设备盐（第一次运行随机生成）：纪录签名 HMAC(SECRET, 盐 + 纪录) 用，见 Guard.sign_best
@@ -56,12 +57,30 @@ static func load_cfg() -> void:
 		for ip in rh:
 			if String(ip).is_valid_ip_address() and recent_hosts.size() < 8:
 				recent_hosts.append(String(ip))
-	# 纪录签名：有盐（新版写过）却对不上 = 存档被改 → 清掉纪录、界面提示一次。没有盐的旧存档照收，下次保存时补签
+	var mv: Variant = c.get_value("g", "best_meta", {})
+	best_meta = mv if mv is Dictionary else {}
+	# 纪录签名：有盐（新版写过）却对不上 = 存档被改 → 清掉纪录、界面提示一次。没有盐的旧存档照收，下次保存时补签。
+	# v2.13 起车型、build、写入时间（best_meta）也签在里面；v2.12 的存档没有 best_meta，算法和以前一样
 	salt = String(c.get_value("g", "salt", ""))
-	if salt != "" and not best.is_empty() and String(c.get_value("g", "best_sig", "")) != Guard.sign_best(salt, best):
+	if salt != "" and not best.is_empty() and String(c.get_value("g", "best_sig", "")) != Guard.sign_best(salt, best, best_meta):
 		best = {}
+		best_meta = {}
 		Guard.save_reset = true
 		print("[GUARD] ", Guard.SAVE_RESET_TEXT)
+	check_records()
+
+# 纪录的上下限（规格13 §3.5，Referee.record_ok）：读档时不合格的只清掉这一项（主菜单提示一次“存档纪录被修改，已重置”）；
+# 没有对应纪录的证明也去掉
+static func check_records() -> void:
+	for k in best.keys():
+		if not Referee.record_ok(str(k), best[k]):
+			print("[GUARD] 纪录不合理，清掉：%s = %s" % [str(k), str(best[k])])
+			best.erase(k)
+			best_meta.erase(k)
+			Guard.save_reset = true
+	for k in best_meta.keys():
+		if not best.has(k) or not (best_meta[k] is Dictionary):
+			best_meta.erase(k)
 
 static func store() -> void:
 	if not persist:
@@ -83,10 +102,11 @@ static func store() -> void:
 	c.set_value("s", "director", director)
 	c.set_value("s", "fullscreen", fullscreen)
 	c.set_value("g", "best", best)
+	c.set_value("g", "best_meta", best_meta)
 	if salt == "":
 		salt = Guard.new_salt()
 	c.set_value("g", "salt", salt)
-	c.set_value("g", "best_sig", Guard.sign_best(salt, best))
+	c.set_value("g", "best_sig", Guard.sign_best(salt, best, best_meta))
 	c.set_value("n", "name", net_name)
 	c.set_value("n", "recent", recent_hosts)
 	c.save(path)
@@ -103,11 +123,18 @@ static func add_recent_host(ip: String) -> void:
 
 static func record(key: String, v: float, lower_better := false) -> bool:
 	var old: float = best.get(key, 0.0)
-	# 本机自检发现修改（或房主自查发现自己的车数据异常）：本次运行不写纪录
-	if v <= 0.0 or Guard.records_off:
+	# 本机自检发现修改（或房主自查发现自己的车数据异常）：本次运行不写纪录；本机裁判判这一局无效（规格13 §3.1）：这一局不写
+	if v <= 0.0 or Guard.records_off or Referee.session_void != "":
+		return false
+	# 写入前也查上下限（规格13 §3.5）
+	if not Referee.record_ok(key, v):
+		print("[GUARD] 纪录不合理，不写：%s = %s" % [key, str(v)])
 		return false
 	if old <= 0.0 or (v < old if lower_better else v > old):
 		best[key] = v
+		# 纪录的证明：车型 id、build、写入时间，一起签进去（store 里的 best_sig）
+		var cid := String(GameData.cars[car].get("id", "")) if car >= 0 and car < GameData.cars.size() else ""
+		best_meta[key] = {"car": cid, "build": Referee.build_no(), "t": int(Time.get_unix_time_from_system())}
 		store()
 		return true
 	return false

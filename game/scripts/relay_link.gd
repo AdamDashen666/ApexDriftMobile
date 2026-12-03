@@ -26,6 +26,7 @@ const KICK := 0x09
 const UDP_HELLO := 0x0A
 const UDP_ACK := 0x0B
 const UDP_OFF := 0x0C            # 只走 WebSocket：服务器忘掉我们的 UDP 地址（之后可以重新握手）
+const REPORT := 0x0D             # 只走 WebSocket：举报自己所在房间的房主作弊（规格13 §4.4），{"reason"}；服务器不回应
 const WELCOME := 0x81
 const OPENED := 0x82
 const ROOMS := 0x83
@@ -53,6 +54,7 @@ const ERR_TEXT := {
 	"banned": "你已被这个房间移出，不能再加入",
 	"limit": "服务器忙，稍后再试",
 	"relay_version": "联网服务器版本不同，请更新游戏",
+	"cooldown": "你的房间刚被多数玩家举报作弊而关闭，10 分钟内不能再建联网房间",
 }
 
 static var url_override := ""    # 测试：--relay-url=ws://127.0.0.1:端口/ws
@@ -484,6 +486,13 @@ func room_info(info: Dictionary) -> void:
 
 func kick(p: int, ban: bool) -> void:
 	_ws_send(jframe(KICK, {"peer": p, "ban": ban}))
+
+# 举报所在房间的房主（客户端查房主到 20 分时，在 LEAVE 之前发，规格13 §4.4）。原因最多 60 个字
+func report(reason: String) -> void:
+	if code == "":
+		return
+	_count("report")
+	_ws_send(jframe(REPORT, {"reason": reason.substr(0, 60)}))
 
 # 离开房间（房主 = 关房），连接留着（回列表、再建 / 再加入）
 func leave_room() -> void:

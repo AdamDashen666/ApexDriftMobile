@@ -4,7 +4,8 @@
   python3 apex_relay.py --ws-port 4340 --udp-port 47850 [--advertise-udp]
 
 WebSocket 只听本机（Caddy 终结 TLS，把 /apexdrift/ws 转过来）；UDP 听所有地址，--advertise-udp 时才在 WELCOME
-里告诉客户端（阿里云控制台防火墙放行了才有用）。中转只转发房间里的 LAN v2 包，不懂游戏规则，房主判定一切。
+里告诉客户端（阿里云控制台防火墙放行了才有用）。中转只转发房间里的 LAN v2 包，不懂游戏规则，房主判定一切；
+唯一的例外是 v2.13 的举报（REPORT，规格 Tools/SPEC_v2.13.md §4.4）：房间里多数客户端举报房主作弊就关房。
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import base64
 import collections
 import hashlib
 import json
+import math
 import secrets
 import signal
 import struct
@@ -31,8 +33,8 @@ MAX_JSON = 1024
 UDP_HELLO_MIN = 96
 UDP_FRESH = 2.0           # 这么久没收到客户端的 UDP 包，就改走 WebSocket 发给它
 
-# 客户端 → 服务器
-HELLO, OPEN, LIST, JOIN, DATA, LEAVE, PING, ROOM, KICK, UDP_HELLO, UDP_ACK, UDP_OFF = range(1, 13)
+# 客户端 → 服务器（REPORT 0x0D：v2.13 举报房主作弊）
+HELLO, OPEN, LIST, JOIN, DATA, LEAVE, PING, ROOM, KICK, UDP_HELLO, UDP_ACK, UDP_OFF, REPORT = range(1, 14)
 # 服务器 → 客户端
 WELCOME, OPENED, ROOMS, JOINED, S_DATA, PEER, PONG, CLOSED, ERROR, UDP_CHAL, UDP_OK = range(0x81, 0x8C)
 
@@ -100,6 +102,7 @@ class Session:
         self.detached = None
         self.pending: list[bytes] = []
         self.over = None
+        self.cooldown = 0.0   # 当房主时因多数玩家举报被关房：到这个时刻前不能再 OPEN（规格13 §4.4）
         self.set_rate(relay.cfg.rate)
 
     def set_rate(self, r):
@@ -117,6 +120,7 @@ class Room:
         self.c = host.c
         self.banned_tok: set[str] = set()
         self.banned_ip: set[str] = set()
+        self.reports: dict[int, float] = {}   # 举报过房主的会话 sid -> 举报时刻（一个会话在一个房间只算一次）
 
 
 ROOM_STR = {"name": 24, "map": 32, "mode": 16, "phase": 16}
@@ -506,7 +510,7 @@ class Relay:
             self.err(s, "bad", op)
             return
         h = {OPEN: self.op_open, LIST: self.op_list, JOIN: self.op_join, LEAVE: self.op_leave,
-             ROOM: self.op_room, KICK: self.op_kick, UDP_OFF: self.op_udp_off}.get(op)
+             ROOM: self.op_room, KICK: self.op_kick, UDP_OFF: self.op_udp_off, REPORT: self.op_report}.get(op)
         if h is not None:
             h(s, j)
         elif op != HELLO:  # 重复的 HELLO 不理
@@ -532,6 +536,10 @@ class Relay:
             self.send(r.host, frame(S_DATA, bytes((s.peer,)) + payload), rt=True)
 
     def op_open(self, s: Session, j: dict):
+        # 刚因为多数玩家举报作弊被关了房（规格13 §4.4）：这个会话 10 分钟内不能再建房
+        if time.monotonic() < s.cooldown:
+            self.stat["open_cooldown"] += 1
+            return self.err(s, "cooldown", OPEN)
         if s.room is not None:  # 自愈：客户端以为自己已经离开了（比如断线时没发出去的 LEAVE），先离开旧房间
             self.leave_room(s, "left")
         mine = sum(1 for r in self.rooms.values() if r.host.ip == s.ip)
@@ -592,6 +600,25 @@ class Relay:
 
     def op_leave(self, s: Session, _j: dict):
         self.leave_room(s, "left")
+
+    def op_report(self, s: Session, j: dict):
+        """举报自己所在房间的房主作弊（规格13 §4.4，客户端查房主到 20 分时在 LEAVE 之前发）。
+        不在房间里的、房主自己发的都不理，不回应；一个会话在一个房间只算一次。按举报这一刻算：房间里 60 秒内举报过的不同客户端
+        （举报完已经离开的也算，规格13 §4.2 里举报的人马上就离开）≥ max(1, ceil(当前客户端数 / 2)) → 关房：所有成员（含房主）
+        收到 CLOSED {"why":"host_cheat"}，房主的这个会话 10 分钟内不能再 OPEN。日志只记计数"""
+        r = s.room
+        if r is None or s.peer == 0 or s.sid in r.reports:
+            return
+        now = time.monotonic()
+        r.reports[s.sid] = now
+        self.stat["reports"] += 1
+        n = sum(1 for t in r.reports.values() if now - t <= self.cfg.report_window)
+        clients = len(r.members) - 1
+        if n >= max(1, math.ceil(clients / 2)):
+            r.host.cooldown = now + self.cfg.cheat_cooldown
+            self.close_room(r, "host_cheat")
+            self.stat["closed_host_cheat"] += 1
+            log(f"房间因多数玩家举报房主作弊关闭（举报 {n}，客户端 {clients}）")
 
     def op_udp_off(self, s: Session, _j: dict):
         # 客户端发现下行 UDP 收不到了：立刻全部改走 WebSocket（不用等 UDP_FRESH），之后它会重新做 UDP 握手
@@ -737,6 +764,8 @@ def parse_args(argv=None):
     ap.add_argument("--per-ip", type=int, default=6)
     ap.add_argument("--rooms-per-ip", type=int, default=2)
     ap.add_argument("--log-every", type=float, default=600.0)
+    ap.add_argument("--report-window", type=float, default=60.0, help="举报房主：多少秒内的举报一起算（规格13 §4.4）")
+    ap.add_argument("--cheat-cooldown", type=float, default=600.0, help="因多数玩家举报被关房的房主多少秒内不能再建房")
     cfg = ap.parse_args(argv)
     cfg.max_players = 8
     cfg.rate = (90, 180, 128 * 1024, 256 * 1024)        # 帧/秒、帧突发、字节/秒、字节突发
