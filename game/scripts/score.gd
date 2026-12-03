@@ -4,28 +4,69 @@ extends RefCounted
 
 signal callout(text: String, kind: int)      # kind 0 普通 1 大 2 失败
 signal cue(name: String)
+signal lap_done(sec: float)                 # 完成一圈（本机裁判查“圈速不可能”，规格13 §3.1）
 
-var total := 0
+# 动态关键值带加密影子（规格13 §3.4，Guard.shadow_set / shadow_check）：圈数、这一圈用时、整局用时（3 分钟挑战的剩余时间由它算）、
+# 最快圈、本次连击的分、总分、连击倍率。脚本里不管哪里改它们都经过 setter，同时写影子（和 items.held 一样，联机 / 道具 / 测试代码改了也不会误报）；
+# 每帧 update 开头、入账 / 360 / 擦墙 / 撞道具、HUD、结算时核对。绕过脚本直接改内存（Cheat Engine）影子跟不上 → memory
+var total := 0:
+	set(v):
+		total = v
+		Guard.shadow_set("total", total)
 var best := 0
-var current := 0.0
-var mult := 1.0
+var current := 0.0:
+	set(v):
+		current = v
+		Guard.shadow_set("current", current)
+var mult := 1.0:
+	set(v):
+		mult = v
+		Guard.shadow_set("mult", mult)
 var chain := 0.0
 var drifting := false
 var grace := 0.0
 var peak := 0.0
 var angle := 0.0
 var zone := ""
-var time := 0.0
-var lap_t := 0.0
-var best_lap := 0.0
+var time := 0.0:
+	set(v):
+		time = v
+		Guard.shadow_set("time", time)
+var lap_t := 0.0:
+	set(v):
+		lap_t = v
+		Guard.shadow_set("lap_t", lap_t)
+var best_lap := 0.0:
+	set(v):
+		best_lap = v
+		Guard.shadow_set("best_lap", best_lap)
 var half_passed := false
 var last_s := 0.0
 var wrong := false
 var wall_cd := 0.0
-var lap := 1                  # 当前第几圈（1 起）
+var lap := 1:                 # 当前第几圈（1 起）
+	set(v):
+		lap = v
+		Guard.shadow_set("lap", lap)
 var laps_total := 0           # 联机竞速 3；0 = 不按圈数结束
 var finished := false
 const GRACE := 2.2
+
+# 换密钥后（每局 reset）把 7 个值重新写一遍影子
+func shadow_put() -> void:
+	Guard.shadow_set("lap", lap)
+	Guard.shadow_set("lap_t", lap_t)
+	Guard.shadow_set("time", time)
+	Guard.shadow_set("best_lap", best_lap)
+	Guard.shadow_set("current", current)
+	Guard.shadow_set("total", total)
+	Guard.shadow_set("mult", mult)
+
+# 核对一遍：对不上返回 false（Guard 已经报 memory）
+func verify() -> bool:
+	return Guard.shadow_check("lap", lap) and Guard.shadow_check("lap_t", lap_t) and Guard.shadow_check("time", time) \
+		and Guard.shadow_check("best_lap", best_lap) and Guard.shadow_check("current", current) and Guard.shadow_check("total", total) \
+		and Guard.shadow_check("mult", mult)
 
 func reset() -> void:
 	total = 0
@@ -43,6 +84,9 @@ func reset() -> void:
 	wrong = false
 	lap = 1
 	finished = false
+	# 每局换一把影子密钥
+	Guard.shadow_rekey()
+	shadow_put()
 
 # 比赛进度（米）=（圈 − 1）× 赛道长 + 沿赛道距离；发车位在起点线后面时为负（联机排名用，同 UE 的 GetRaceProgressM）
 func progress_m(track: Track) -> float:
@@ -54,6 +98,7 @@ func progress_m(track: Track) -> float:
 	return (lap - 1) * track.length + d
 
 func update(dt: float, car: Car, track: Track, free: bool) -> void:
+	verify()
 	time += dt
 	lap_t += dt
 	wall_cd = maxf(0.0, wall_cd - dt)
@@ -72,6 +117,7 @@ func update(dt: float, car: Car, track: Track, free: bool) -> void:
 		if half_passed and not off and last_s > track.length * 0.75 and track.q_s < track.length * 0.25:
 			half_passed = false
 			if lap_t > 15.0:
+				lap_done.emit(lap_t)
 				if best_lap <= 0.0 or lap_t < best_lap:
 					best_lap = lap_t
 					callout.emit("最快圈 %s" % fmt_time(lap_t), 1)
@@ -115,6 +161,7 @@ func update(dt: float, car: Car, track: Track, free: bool) -> void:
 			bank()
 
 func spin() -> void:
+	verify()
 	if drifting:
 		current += 1500.0 * mult
 	else:
@@ -125,6 +172,7 @@ func spin() -> void:
 func wall(strength: float) -> void:
 	if not drifting:
 		return
+	verify()
 	if strength > 8.0:
 		drifting = false
 		current = 0.0
@@ -138,11 +186,13 @@ func wall(strength: float) -> void:
 		callout.emit("擦墙 +500", 0)
 
 func prop_hit() -> void:
+	verify()
 	total += 50
 
 func bank() -> void:
 	if not drifting:
 		return
+	verify()
 	var b := int(round(current))
 	if b >= 100:
 		total += b

@@ -118,7 +118,8 @@ var _mine_yaw := 0.0         # 中震荡雷：这一步末尾一次性加的横�
 var _launch_cd := 0.0        # 撞击起飞的冷却
 var _bump_s := 0.0           # 下一个物理步要处理的车车互撞强度（m/s）
 var _bump_from := Vector3.ZERO
-var launches := 0            # 起飞次数（测试统计）
+var launches := 0            # 起飞次数（测试统计；本机裁判看它变了就是“撞墙起飞”）
+var teleports := 0           # teleport 次数：复位 / 摆车都走 teleport，本机裁判看它变了就“记下复位”（规格13 §3.1）
 # 每步墙接触的累计（撞墙惩罚、墙摩擦按这一步所有墙接触加起来算，v2.12 §1）
 var _w_dvn := 0.0            # 法向速度变化之和（m/s）
 var _w_away := Vector3.ZERO  # 离墙方向（按冲量加权）
@@ -467,6 +468,7 @@ func set_paint(paint: int) -> void:
 # ------------------------------------------------------------------ 位置
 func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO) -> void:
 	var b := Basis(Vector3.UP, -yaw)     # 航向角：0 朝 +X，右转为正
+	teleports += 1
 	_pending_xf = Transform3D(b, pos)
 	_pending_vel = vel
 	_pending = true

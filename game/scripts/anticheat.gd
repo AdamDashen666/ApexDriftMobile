@@ -69,9 +69,53 @@ func drop(slot: int) -> void:
 	score.erase(slot)
 	hist.erase(slot)
 
+# 每秒 −1（客户端查房主“待确认”的 2 秒里 host_flag 也照常减，同 UE，规格13 §4.2）
 func decay(dt: float) -> void:
 	for s in score.keys():
 		score[s] = maxf(0.0, float(score[s]) - dt)
+
+# 放宽信息兜底（规格13 §4.2）：已经记了的分落在放宽窗口里、正好是这个窗口放宽的那一项（车速 / 加速 / 瞬移 / 进度 / 道具效果位），
+# 按原因退回，最多追溯 10 秒。wins = [[开始, 结束, 速度倍率, 空中, 传送到期, 允许的效果位], ...]（本地时刻，同 Net.relax_w）。返回退了多少分
+func forgive(slot: int, wins: Array, t: float) -> float:
+	if wins.is_empty() or not hist.has(slot):
+		return 0.0
+	var back := 0.0
+	var keep: Array = []
+	for e in hist[slot]:
+		var et := float(e[0])
+		if t - et <= 10.0 and relaxed(String(e[1]), et, wins):
+			back += float(e[2])
+		else:
+			keep.append(e)
+	if back > 0.0:
+		hist[slot] = keep
+		score[slot] = maxf(0.0, float(score.get(slot, 0.0)) - back)
+	return back
+
+# 这一项违规（原因、时刻）在不在某个放宽窗口里、正好被它放宽（和 check() 里各项不查 / 放宽的条件一致）
+static func relaxed(reason: String, et: float, wins: Array) -> bool:
+	for w in wins:
+		if et < float(w[0]) or et > float(w[1]):
+			continue
+		var fast := float(w[2]) > 1.0
+		var tp := et <= float(w[4])
+		match reason:
+			"车速异常":
+				if fast:
+					return true
+			"加速异常":
+				if fast or bool(w[3]) or tp:
+					return true
+			"瞬移":
+				if tp:
+					return true
+			"进度异常":
+				if fast or tp:
+					return true
+			"道具异常":
+				if int(w[5]) != 0:
+					return true
+	return false
 
 func add(slot: int, pts: float, reason: String, t: float) -> float:
 	score[slot] = float(score.get(slot, 0.0)) + pts

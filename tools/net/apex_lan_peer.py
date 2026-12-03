@@ -18,6 +18,12 @@ v2 全套：
     到 20 踢人（LEAVE kick + reason），ROOM_STATE 里每人带 flag，最近一次踢人写进 notice。客户端对收到的车也跑同样的车辆检查（只记日志）。
   - 联网房间（--relay URL）：经服务器中转（relay/RELAY_PROTOCOL.md），peer 号当地址，房间里照样跑上面这套 v2；
     房主建房打印房间号，客户端按房间号（或 auto 列表里第一个能进的）加入；--relay-udp 做 UDP 加速；--relay-drop-at 模拟断线续上。
+  - 房主开挂（v2.13，Tools/SPEC_v2.13.md §4，逻辑在同目录 apex_host_watch.py）：房主自查（自己的车检查到 20 分，或 --self-tamper 模拟
+    本机自检发现 tamper）→ LEAVE {"closed":true,"reason":"host_cheat","why"} 关房；客户端对房主的车跑整套检查记 host_flag，到 20 自动离开
+    （联网房间先发中转的 REPORT）。房主带 --cheat speed|teleport|clock|items 时作用到自己的车，--no-self-check 关掉房主自查（测客户端查房主）。
+    放宽信息兜底：房主在 ROOM_STATE 里带 "fx"（还没结束的放宽窗口），客户端合进放宽表、已经记了的分落在窗口里的退回；
+    host_flag 到 20 先待确认 2 秒（照常每秒 −1，同 UE；“成绩不可能”当场离开）。--drop-effect：房主不发 / 客户端不收 EFFECT（测兜底），
+    --fx-late 秒：房主的窗口晚这么久才写进 fx。
   - 随机效果（房主 --chaos）：按 CHAOS_EFFECTS.md / chaos_effects.json 每 30 秒一个，生效前 3 秒发 EFFECT（0x13，连发 3 次）；
     客户端按 n 去重、到时间加到假车上（freeze / rocket / launch / tp_fwd / swap 有动作，其余只记日志）；
     房主按效果放宽反作弊，并核对目标的车辆记录里确实出现了效果（chaos_seen / chaos_missing）。--chaos-every / --chaos-delay /
@@ -48,6 +54,11 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlparse
+
+# 房主开挂（Tools/SPEC_v2.13.md §4）：客户端查房主、房主自查关房，在同目录的 apex_host_watch.py
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from apex_host_watch import (HostWatch, close_payload, is_host_cheat_close, REPORT_MAX, fx_encode, fx_decode, fx_merge,  # noqa: E402
+                             relaxed)
 
 # UE / 移动版看到这个为 True 才开始拿它测 v2（本文件的房主 / 客户端两两互测全部通过后才置上）
 PROTOCOL_V2_READY = True
@@ -103,8 +114,8 @@ for _k, _e in ITEM_DEF.items():
         FX_BITS[_b] = (max(_w, float(_e.get("bit_window_s", 0))), _ids + [_k])
 if not FX_BITS:
     FX_BITS = {1: (4.5, ["nitro"]), 2: (11.5, ["shield"])}
-# 车型极速（km/h），和移动版 cars.json / UE 车表一致；查不到按 400
-CAR_TOP_KMH = {"HeroCar": 368.0, "Goblin": 370.0, "Agunta": 375.0, "Saetta": 300.0, "Falco": 290.0, "Boreas": 305.0, "Kestrel": 320.0}
+# 车型极速（km/h），和移动版 cars.json / UE 车表一致（v2.13 车辆平衡，规格13 §5）；查不到按 400
+CAR_TOP_KMH = {"HeroCar": 368.0, "Goblin": 375.0, "Agunta": 360.0, "Saetta": 350.0, "Falco": 305.0, "Boreas": 355.0, "Kestrel": 335.0}
 VIRTUAL_NIC = ("vethernet", "vmware", "virtualbox", "vboxnet", "hyper-v", "docker", "wsl", "npcap", "loopback", "tap", "tun", "utun",
                "ppp", "ipsec", "zerotier", "tailscale", "clash", "meta", "mihomo", "awdl", "llw", "bridge", "vmnet")
 # 蜂窝数据网卡（iOS pdp_ip、安卓 rmnet / ccmni、电脑 wwan）：不扫、不广播、不当本机地址（运营商内网，扫了没用还费流量）
@@ -503,8 +514,20 @@ class Scores:
         self.hist = {}
 
     def decay(self, dt):
+        """每秒减 1（客户端查房主“待确认”的 2 秒里 host_flag 也照常减，同 UE，规格13 §4.2）"""
         for s in self.v:
             self.v[s] = max(0.0, self.v[s] - dt)
+
+    def forgive(self, s, wins, t):
+        """放宽信息兜底（规格13 §4.2）：已经记了的分落在放宽窗口里、正好是这个窗口放宽的那一项，按原因退回（最多追溯 10 秒）。返回退了多少分"""
+        h = self.hist.get(s)
+        if not wins or not h:
+            return 0.0
+        back = sum(p for tt, r, p in h if t - tt <= 10.0 and relaxed(r, tt, wins))
+        if back > 0:
+            self.hist[s] = [e for e in h if not (t - e[0] <= 10.0 and relaxed(e[1], e[0], wins))]
+            self.v[s] = max(0.0, self.v.get(s, 0.0) - back)
+        return back
 
     def add(self, s, pts, reason, t):
         self.v[s] = self.v.get(s, 0.0) + pts
@@ -792,7 +815,7 @@ class FakeCar:
 # ---------------------------------------------------------------- 联网房间：经服务器中转（relay/RELAY_PROTOCOL.md v1）
 R_MAGIC = b"\xe7AR"
 R_VER = 1
-R = dict(HELLO=1, OPEN=2, LIST=3, JOIN=4, DATA=5, LEAVE=6, PING=7, ROOM=8, KICK=9, UDP_HELLO=10, UDP_ACK=11, UDP_OFF=12,
+R = dict(HELLO=1, OPEN=2, LIST=3, JOIN=4, DATA=5, LEAVE=6, PING=7, ROOM=8, KICK=9, UDP_HELLO=10, UDP_ACK=11, UDP_OFF=12, REPORT=13,
          WELCOME=0x81, OPENED=0x82, ROOMS=0x83, JOINED=0x84, S_DATA=0x85, PEER=0x86, PONG=0x87, CLOSED=0x88, ERROR=0x89,
          UDP_CHAL=0x8A, UDP_OK=0x8B)
 RELAY_IP = "relay"          # 中转模式下的“地址”：(RELAY_IP, peer 号)。peer 不是 LAN 的槽号
@@ -805,7 +828,8 @@ RELAY_WS_STALE = 10.0       # 这么久没在 WebSocket 上收到任何帧 → �
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 RELAY_ERR = {"no_room": "没有这个房间号", "full": "房间已满（最多 8 人）", "locked": "房间正在比赛，结束后再加入",
              "version": "游戏版本不同，不能一起玩", "banned": "你已被这个房间移出，不能再加入", "limit": "服务器忙，稍后再试",
-             "bad": "请求格式不对", "not_host": "只有房主能这样做", "in_room": "已经在房间里了", "relay_version": "中转协议版本不同"}
+             "bad": "请求格式不对", "not_host": "只有房主能这样做", "in_room": "已经在房间里了", "relay_version": "中转协议版本不同",
+             "cooldown": "你的房间刚被多数玩家举报作弊而关闭，10 分钟内不能再建房"}
 
 
 def rframe(op, body=b""):
@@ -1244,6 +1268,8 @@ class Peer:
         self.relay = None              # 联网房间（--relay）：RelayConn；None = 局域网
         # 随机效果
         self.relax_w = {}              # 槽 -> [(开始, 结束, 速度倍率, 空中, 传送到期, 允许的效果位)]
+        self.fx_w = {}                 # 客户端：房主在 ROOM_STATE 的 fx 里给的放宽窗口（同上格式，规格13 §4.2 放宽信息兜底）
+        self.fx_sig = None             # 客户端：上次记日志的 fx（变了才记）
         self.fx_pending = []           # [(本地生效时刻, EFFECT, 对方的记录快照)]：作用到自己的（swap 用收到 EFFECT 时对方最近一条记录）
         self.fx_cur = None             # 当前作用在自己车上的效果 {id, until}
         self.effect_seen = set()
@@ -1265,7 +1291,7 @@ class Peer:
 
     def relax_for(self, sl, t):
         out = {}
-        for t0, t1, k, air, tp, fx in self.relax_w.get(sl, []):
+        for t0, t1, k, air, tp, fx in self.relax_w.get(sl, []) + self.fx_w.get(sl, []):
             if t0 <= t <= t1:
                 out["speed"] = max(out.get("speed", 1.0), k)
                 if air:
@@ -1477,6 +1503,7 @@ class Peer:
 
     def chaos_reset(self):
         self.relax_w.clear()
+        self.fx_w = {}
         self.fx_pending = []
         self.int_pending = []
         self.bomb_holder = -1
@@ -1860,6 +1887,7 @@ class Host(Peer):
         self.last_self = 0.0
         self.relay_sent = None          # 最近一次发给中转的 (phase, lock, map, mode, items)
         self.dropped = False
+        self.closing = ""               # 房主自查发现异常、已经关房（规格13 §4.1）的原因
         self.finder = None if args.relay else Finder(self, [CLIENT_PORT + k for k in range(NUM_PORTS)], CLIENT_PORT)
         self.log("host", port=bound, room=self.room["room"])
         if args.relay:
@@ -1912,10 +1940,28 @@ class Host(Peer):
                     self.touch()
             elif op == R["ERROR"]:
                 self.log("relay_error", e=j.get("e"), op=j.get("op"), text=RELAY_ERR.get(j.get("e"), j.get("e")))
+            elif op == R["CLOSED"]:
+                # 中转按多数玩家的举报关了房间（规格13 §4.4：why host_cheat，房主也收到）
+                self.log("relay_closed", why=j.get("why"))
+                return False
             elif op in ("LOST", "GONE"):
                 self.log("relay_gone", why=op)
                 return False
         return True
+
+    def host_cheat_close(self, why, tamper=False):
+        """规格13 §4.1：房主自查发现异常（本机自检 tamper，或者对自己的车跑的检查到 20 分）→ 自动关房：
+        每个客户端 LEAVE {"closed":true,"reason":"host_cheat","why":原因} 3 次（中转模式下 LEAVE 走 WebSocket，先到），
+        联网房间同时离开中转的房间（中转关房，其他人收到 CLOSED）"""
+        if self.closing:
+            return
+        self.closing = str(why) or "数据异常"
+        pl = jbytes(close_payload(self.closing))
+        for _ in range(3):
+            self.send_clients(T["LEAVE"], pl)
+        if self.relay is not None:
+            self.relay.send_json(R["LEAVE"], {})
+        self.log("host_cheat_close", why=self.closing, tamper=bool(tamper))
 
     def touch(self):
         self.room["rev"] += 1
@@ -2140,6 +2186,11 @@ class Host(Peer):
                 keep.append((due, j, act))
                 continue
             jj = dict(j, delay=max(0, int((act - t) * 1000)))
+            if self.a.drop_effect:
+                # 测试（规格13 §4.2 放宽信息兜底）：EFFECT 一份都不发，客户端只能靠 ROOM_STATE 的 fx 放宽
+                if not self.events.get("effect_dropped"):
+                    self.log("effect_dropped", n=j.get("n"), id=j.get("id"))
+                continue
             self.send_clients(T["EFFECT"], jbytes(jj))
         self.effect_q = keep
 
@@ -2321,6 +2372,8 @@ class Host(Peer):
         d["go_ms"] = go_ms
         d["end_ms"] = int((self.end - t) * 1000) if self.end > 0 else -1
         d["chaos_next"] = int((self.chaos_next - t) * 1000) if self.chaos_next and self.chaos_next >= t else -1
+        # 还没结束的放宽窗口（随机效果的、道具的，含房主自己和每个客户端）：客户端 EFFECT / use 全丢了也能按它放宽、退分（规格13 §4.2）
+        d["fx"] = fx_encode(self.relax_w, t, self.a.fx_late)
         d["players"] = [{k: v for k, v in p.items() if k not in ("token", "addr", "heard", "car_rec", "car_t", "key", "cn", "hn")} for p in
                         sorted(self.players.values(), key=lambda p: p["slot"])]
         if self.a.pad_state > 0:
@@ -2347,6 +2400,9 @@ class Host(Peer):
         sc = self.scores.add(s, pts, reason, t)
         if s == 0:
             self.log("self_violation", reason=reason, pts=pts, score=round(sc, 1))
+            # 房主自查到 20：自动关房（规格13 §4.1）。--no-self-check 模拟改过游戏、去掉了自查的房主（测客户端查房主，§4.2）
+            if sc >= KICK_AT and not self.a.no_self_check:
+                self.host_cheat_close(self.scores.reason(0, t))
             return
         self.log("violation", slot=s, reason=reason, pts=pts, score=round(sc, 1))
         if sc >= KICK_AT and s in self.players:
@@ -2363,6 +2419,8 @@ class Host(Peer):
                 self.handle(*pkt)
             if self.relay is not None and not self.relay_tick():
                 break
+            if self.closing:
+                break                            # 自查发现异常、已经关房（§4.1）
             me = self.players[0]
             ph = self.room["phase"]
             self.chaos_tick(t)
@@ -2414,6 +2472,10 @@ class Host(Peer):
                         self.violation(0, pts, why)
                 if ph == "race" and self.room.get("items"):
                     self.item_script(0, self.room["race"], race_t, me["car_rec"], self.host_own_item)
+                if ph == "race":
+                    self.host_tests(race_t)
+                if self.closing:
+                    break
                 if ph == "race" and me["finish_ms"] < 0 and self.a.finish_after > 0 and race_t > self.a.finish_after:
                     me["finish_ms"] = int(race_t * 1000)
                     me["best_ms"] = int(race_t * 1000 / 3)
@@ -2474,12 +2536,35 @@ class Host(Peer):
             if self.a.rounds and self.rounds_done >= self.a.rounds and ph == "lobby" and t - self.phase_t > 3:
                 break
             time.sleep(0.004)
-        for _ in range(3):
-            self.send_clients(T["LEAVE"], jbytes(dict(closed=True)))
+        if not self.closing:                     # 自查关房时已经发过带原因的 LEAVE
+            for _ in range(3):
+                self.send_clients(T["LEAVE"], jbytes(dict(closed=True)))
         self.log("quit", rounds=self.rounds_done, remote_cars={str(k): v for k, v in self.remote_count.items()},
                  items=[dict(kind=j.get("kind"), slot=j.get("slot"), target=j.get("target")) for j in self.items_rx],
                  remote_fx={str(k): v for k, v in self.remote_fx.items()}, mac_bad=self.mac_bad, **self.relay_stats())
         self.relay_close()
+
+    def host_tests(self, race_t):
+        """房主开挂的测试开关（规格13 §4.6，比赛中）：
+        --cheat items：不捡箱子直接用道具（每 3 秒一个氮气 use，不过自己的核对、直接转发给客户端，车辆记录带氮气位；
+          客户端要靠 §4.3 的账本才查得出，这次没做）；--self-tamper 秒：模拟房主本机自检发现 tamper → 按 §4.1 关房；
+        --false-kick 秒：以反作弊原因踢掉所有客户端（测被踢的人那边的 §4.5 提示）"""
+        a = self.a
+        if a.cheat == "items" and race_t >= 2.0 and race_t - self.fake_item_t >= 3.0:
+            self.fake_item_t = race_t
+            j = self.items.make(0, self.room["race"], "use", item="nitro")
+            self.items.first_time(j)
+            jb = jbytes(j)
+            self.items.schedule(lambda jb=jb: self.send_clients(T["ITEM"], jb))
+            self.nitro_until = now() + ip("nitro", "dur", 1.8)
+            self.log("fake_item", item="nitro", id=j["id"])
+        if a.self_tamper > 0 and race_t >= a.self_tamper and not self.closing:
+            self.log("self_tamper", why="memory")
+            self.host_cheat_close("数值被修改", tamper=True)
+        if a.false_kick > 0 and race_t >= a.false_kick and not self.events.get("false_kick"):
+            self.log("false_kick")
+            for s in [s for s in self.players if s != 0]:
+                self.kick(s, "反作弊：车速异常", anti=True)
 
     def kick(self, s, why, anti=False):
         p = self.players.pop(s, None)
@@ -2865,6 +2950,8 @@ class Client(Peer):
         self.phases = []
         self.cc = CarCheck()   # 对收到的每辆车（含房主）跑同样的车辆检查，只记日志
         self.cs = Scores()
+        # 查房主（规格13 §4.2）：房主的车跑整套检查（含效果位、知道赛道长时的进度和成绩），host_flag 到 20 自动离开（联网房间先 REPORT）
+        self.hw = HostWatch(self.cc, self.cs, args.track_len, check_finish=not args.no_host_finish_check, log=self.log)
         self.flagged = set()
         self.flags_seen = {}
         self.notice_rev = 0
@@ -2976,6 +3063,7 @@ class Client(Peer):
         seen_self = False
         join_t = 0.0
         tamper_sent = False
+        left = False                       # 查房主到 20 已经离开（§4.2，LEAVE 已经发过）
         if self.a.relay:
             if not self.relay_join():
                 self.log("quit", phases=self.phases, **self.relay_stats())
@@ -2985,7 +3073,7 @@ class Client(Peer):
         while True:
             t = now()
             dt, last_tick = t - last_tick, t
-            self.cs.decay(dt)
+            self.cs.decay(dt)                  # host_flag（槽 0）待确认时也照常减（规格13 §4.2，同 UE）
             if self.relay is not None and not self.relay_tick():
                 break
             for ptype, pl, mac, signed, addr in self.recv_all():
@@ -3095,6 +3183,13 @@ class Client(Peer):
                         self.cc.reset()
                         self.flagged.clear()
                         self.chaos_reset()
+                        self.hw.new_race()
+                    # 房主报了冲线：查他的成绩（规格13 §4.2）
+                    host_car = next((p.get("car") for p in j.get("players", []) if p.get("slot") == 0), None)
+                    for why, pts in self.hw.on_state(j, t, top_ms(host_car)):
+                        self.log("host_flag", reason=why, pts=pts, flag=round(self.hw.flag(), 1))
+                    # 房主给的放宽窗口：合进放宽表，已经记了的分落在窗口里的退回（规格13 §4.2 放宽信息兜底）
+                    self.fx_rx(j.get("fx"), t)
                     if j.get("chaos_next", -1) >= 0 and not self.events.get("chaos_next"):
                         self.log("chaos_next", ms=j.get("chaos_next"), chaos=j.get("chaos"))
                     if ph in ("loading", "countdown", "race", "free") and self.loaded != j.get("map"):
@@ -3116,9 +3211,18 @@ class Client(Peer):
                             continue
                         self.on_car(rec)
                         s = rec["slot"]
-                        others = [v[1]["pos"] for k, v in self.remote.items() if k != s]
-                        for why, pts in self.cc.check(s, rec, t, tops.get(s, 400 / 3.6), 0.0, racing, others, relax=self.relax_for(s, t)):
-                            sc = self.cs.add(s, pts, why, t)
+                        others = [v[1]["pos"] for k, v in self.remote.items() if k != s] + [self.car.pos_fwd()[0]]
+                        if s == 0:
+                            # 房主的车：整套检查（含效果位；知道赛道长时查进度），记 host_flag（规格13 §4.2）
+                            vs = self.hw.check(rec, t, tops.get(0, 400 / 3.6), racing, others, self.relax_for(0, t))
+                            for why, pts in vs:
+                                self.log("host_flag", reason=why, pts=pts, flag=round(self.hw.flag(), 1))
+                        else:
+                            vs = self.cc.check(s, rec, t, tops.get(s, 400 / 3.6), 0.0, racing, others, relax=self.relax_for(s, t))
+                            for why, pts in vs:
+                                self.cs.add(s, pts, why, t)
+                        for why, pts in vs:
+                            sc = self.cs.get(s)
                             if sc >= 10 and s not in self.flagged:
                                 self.flagged.add(s)
                                 self.log("local_flag", slot=s, reason=why, score=round(sc, 1))
@@ -3131,6 +3235,7 @@ class Client(Peer):
                         self.log("give_lost", id=j.get("id"))           # 测试：当这个 give 丢了（不去重、不处理）
                         continue
                     if isinstance(j, dict) and int(j.get("race", -1)) == self.race and self.items.first_time(j):
+                        self.hw.on_item(j, t)            # 房主自己合法的 use（效果位核对；§4.3 的入口）
                         if j.get("kind") == "give" and int(j.get("to", -1)) != self.slot:
                             continue
                         self.on_item_rx(j, self.slot)
@@ -3139,6 +3244,10 @@ class Client(Peer):
                     try:
                         j = json.loads(pl.decode("utf-8"))
                     except ValueError:
+                        continue
+                    if self.a.drop_effect:
+                        if not self.events.get("effect_dropped"):
+                            self.log("effect_dropped", n=j.get("n") if isinstance(j, dict) else None)
                         continue
                     self.effect_rx(j, t, self.slot, self.race)
                 elif ptype == T["PONG"] and len(pl) >= 8:
@@ -3149,6 +3258,9 @@ class Client(Peer):
                 elif ptype == T["LEAVE"]:
                     if j.get("kick"):
                         self.log("kicked", reason=j.get("reason", ""))
+                    elif is_host_cheat_close(j):
+                        # 房主自查发现异常关的房（规格13 §4.1）
+                        self.log("host_cheat_closed", why=j.get("why", ""), text="房主被反作弊检测到（%s），房间已关闭" % j.get("why", ""))
                     else:
                         self.log("host_left", **j)
                     return
@@ -3246,13 +3358,19 @@ class Client(Peer):
                         self.send_host(T["CAR"], car_pack(st))
                     if ph == "race" and self.room.get("items"):
                         self.item_script(self.slot, self.race, race_t, st, self.send_item)
-                    if self.a.cheat == "item" and ph == "race" and race_t - self.fake_item_t >= 0.5:
+                    if self.a.cheat in ("item", "items") and ph == "race" and race_t - self.fake_item_t >= 0.5:
                         # 和 UE 的 -ApexNetCheat=item 一样：手里没道具也每 0.5 秒报一次“放油渍”（房主每次 +4，约 2.5 秒踢掉）
                         self.fake_item_t = race_t
                         j = self.items.make(self.slot, self.race, "oil", p=[round(v, 3) for v in st["pos"]])
                         self.send_item(j)
                         self.log("fake_item", id=j["id"])
                 self.items.pump()
+                # 查房主（规格13 §4.2）：host_flag 到 20 → 联网房间先 REPORT，再 LEAVE 3 次离开
+                why = self.hw.due(t)
+                if why:
+                    self.host_cheat_leave(why)
+                    left = True
+                    break
                 if t - last_heard > (30 if self.room.get("phase") == "loading" else 8):
                     self.log("host_timeout")
                     return
@@ -3261,13 +3379,46 @@ class Client(Peer):
             if self.a.quit_after and t - self.start > self.a.quit_after:
                 break
             time.sleep(0.004)
-        if self.host and self.slot >= 0:
+        if self.host and self.slot >= 0 and not left:
             for _ in range(3):
                 self.send_host(T["LEAVE"], jbytes(dict(slot=self.slot, token=self.token)))
         self.log("quit", phases=self.phases, remote_cars={str(k): v for k, v in self.remote_count.items()},
                  items=[dict(kind=j.get("kind"), slot=j.get("slot"), target=j.get("target")) for j in self.items_rx],
-                 remote_fx={str(k): v for k, v in self.remote_fx.items()}, mac_bad=self.mac_bad, **self.relay_stats())
+                 remote_fx={str(k): v for k, v in self.remote_fx.items()}, mac_bad=self.mac_bad, host_flag_max=round(self.hw.peak, 1),
+                 **self.relay_stats())
         self.relay_close()
+
+    def fx_rx(self, v, t):
+        """ROOM_STATE 的 "fx"（规格13 §4.2 放宽信息兜底）：换成本地时刻合进 fx_w，每个槽（含房主）已经记了的分落在窗口里的退回"""
+        self.fx_w = fx_merge(self.fx_w, fx_decode(v, t), t)
+        sig = sorted((s, round(k, 2), air, tp > 0, fx) for s, ws in self.fx_w.items() for a, b, k, air, tp, fx in ws if b >= t)
+        if sig != self.fx_sig:
+            self.fx_sig = sig
+            self.log("fx_rx", fx=v if isinstance(v, list) else None)
+        for s, ws in self.fx_w.items():
+            back = self.cs.forgive(s, ws, t)
+            if back > 0:
+                self.log("fx_forgive", slot=s, pts=round(back, 1), score=round(self.cs.get(s), 1))
+
+    def host_cheat_leave(self, why):
+        """规格13 §4.2：host_flag 到 20 → 联网房间先在中转上举报房主（REPORT，§4.4），再 LEAVE 3 次离开。
+        举报后等一下中转：多数玩家举报就关房，所有人（含自己）收到 CLOSED host_cheat"""
+        self.log("host_cheat_leave", reason=why, flag=round(self.hw.flag(), 1))
+        if self.relay is not None:
+            self.relay.send_json(R["REPORT"], {"reason": str(why)[:REPORT_MAX]})
+            self.log("report_tx", reason=why)
+            t_end = now() + 1.5
+            while now() < t_end:
+                self.relay.poll()
+                fr, self.relay.frames = self.relay.frames, []
+                self.relay.data = []
+                closed = [j for op, j in fr if op == R["CLOSED"]]
+                if closed:
+                    self.log("relay_closed", why=closed[0].get("why"))
+                    break
+                time.sleep(0.01)
+        for _ in range(3):
+            self.send_host(T["LEAVE"], jbytes(dict(slot=self.slot, token=self.token)))
 
     def a_phase(self):
         return self.a.phase if self.a.phase is not None else math.pi
@@ -3334,10 +3485,23 @@ def main():
     ap.add_argument("--oil-at", type=vec, default=None, help="拿到的第一个油渍放在这个点（UE 米，要离车 15 米内）；默认车后 6 米")
     ap.add_argument("--fake-pulse-at", type=float, default=0, help="开跑这么多秒后发一个手里没有的冲击波（应被房主拒绝）")
     ap.add_argument("--hit-own-at", type=float, default=0, help="开跑这么多秒后报自己吃掉了自己最近放的油渍 / 雷")
-    ap.add_argument("--cheat", choices=["speed", "accel", "clock", "teleport", "item", "fxbits", "progress", "badmac", "tamper", "badrec"], default="",
+    ap.add_argument("--cheat", choices=["speed", "accel", "clock", "teleport", "item", "items", "fxbits", "progress", "badmac", "tamper", "badrec"], default="",
                     help="故意发异常数据：speed 1.5 倍极速、accel 车速来回跳、clock 时钟快 10%%、teleport 每 1.5 秒平移 60 米、"
-                         "item 手里没道具也每 0.5 秒报一次放油渍（同 UE）、fxbits 不用道具就一直带氮气 / 护盾位、progress 进度乱跳、badmac 另发签错的包、tamper PLAYER 带 tamper、"
-                         "badrec 每 10 条发一条数值不合格的记录（应被整条丢掉）")
+                         "item / items 手里没道具也每 0.5 秒报一次放油渍（同 UE；房主是每 3 秒不捡箱子直接转发一个氮气 use）、fxbits 不用道具就一直带氮气 / 护盾位、"
+                         "progress 进度乱跳、badmac 另发签错的包、tamper PLAYER 带 tamper、badrec 每 10 条发一条数值不合格的记录（应被整条丢掉）。"
+                         "speed / accel / clock / teleport / progress 当房主时作用到房主自己的车（规格13 §4.6，客户端查房主）")
+    ap.add_argument("--no-self-check", action="store_true",
+                    help="房主：自己的车检查到 20 分时不自动关房（模拟改过游戏、去掉了自查的房主，测客户端查房主 §4.2）")
+    ap.add_argument("--self-tamper", type=float, default=0,
+                    help="房主测试：开跑这么多秒后模拟本机自检发现 tamper，按规格13 §4.1 关房（LEAVE 带 reason host_cheat）")
+    ap.add_argument("--false-kick", type=float, default=0,
+                    help="房主测试：开跑这么多秒后以“反作弊：车速异常”踢掉所有客户端（测被踢的人那边的 §4.5 提示）")
+    ap.add_argument("--no-host-finish-check", action="store_true",
+                    help="客户端：查房主时不查他报的冲线成绩（测试比赛只跑二十几秒时用）")
+    ap.add_argument("--drop-effect", action="store_true",
+                    help="测试（规格13 §4.2 放宽信息兜底）：房主一份 EFFECT 都不发 / 客户端收到的 EFFECT 全丢掉，只能靠 ROOM_STATE 的 fx 放宽")
+    ap.add_argument("--fx-late", type=float, default=0,
+                    help="房主测试：放宽窗口开始这么多秒以后才写进 ROOM_STATE 的 fx（模拟带着它的包一直丢，测客户端退分和 2 秒待确认）")
     ap.add_argument("--chaos", action="store_true", help="房主：开随机效果（每 30 秒一个，CHAOS_EFFECTS.md）")
     ap.add_argument("--chaos-every", type=float, default=0, help="测试：随机效果间隔（秒，默认 30）")
     ap.add_argument("--chaos-delay", type=int, default=-1, help="测试：轮盘时间 = 生效前多久发 EFFECT（毫秒，默认 3000）")
