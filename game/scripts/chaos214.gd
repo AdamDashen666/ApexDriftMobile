@@ -235,7 +235,6 @@ var _sw_w := PackedFloat64Array()
 var _sw_ph := PackedFloat64Array()
 var _sw_on := PackedByteArray()
 var _sw_cd := PackedFloat64Array()
-var _sw_pcd := PackedFloat64Array()
 var _sw_geo := {}                 # 编号 -> [中心（地面上）, 切线（水平单位）]
 # ---- 一二三木头人
 var _rl_caught := -1              # 已经抓过的那次红灯（第几个周期）
@@ -938,7 +937,6 @@ func _hide_effect() -> void:
 	_sw_ph.clear()
 	_sw_on.clear()
 	_sw_cd.clear()
-	_sw_pcd.clear()
 	_sw_geo.clear()
 	_slip_in = false
 	_slip_hot = -1
@@ -1253,7 +1251,6 @@ func _sweep_begin() -> void:
 	_sw_ph.clear()
 	_sw_on.clear()
 	_sw_cd.clear()
-	_sw_pcd.clear()
 	_sw_geo.clear()
 	var tr := _track()
 	if tr == null:
@@ -1266,7 +1263,6 @@ func _sweep_begin() -> void:
 		_sw_ph.append(float(rw[2]))
 		_sw_on.append(1 if bool(rw[3]) else 0)
 		_sw_cd.append(-1e9)
-		_sw_pcd.append(-1e9)
 	stat["bars"] = _sw_s.size()
 
 # 第 i 根的柱心（地面上）和那里的赛道切线（水平单位），第一次用时打射线算
@@ -1301,11 +1297,7 @@ func _sweep_tick(now: float) -> void:
 		var c: Vector3 = g[0]
 		var h := cp.y - c.y
 		var rel := Vector3(cp.x - c.x, 0.0, cp.z - c.z)
-		var dl := rel.length()
-		# 立柱：车中心离柱心 < post_r + 1 米 = 撞墙
-		if dl < _f("post_r", 0.8) + 1.0 and h > -2.0 and h < 4.0:
-			_post_hit(i, rel, dl, now)
-			continue
+		# 立柱只是画面、不碰撞（三端一致：车能从立柱处穿过去），只有横杆扫人
 		# 横杆：车中心到横杆线段的水平距离 < hit_w、车中心离地 < car_hi
 		if h >= _f("car_hi", 2.2) or h < -2.0:
 			continue
@@ -1314,6 +1306,10 @@ func _sweep_tick(now: float) -> void:
 		if absf(along) > arm:
 			continue
 		if (rel - b * along).length() >= _f("hit_w", 1.6) or now - _sw_cd[i] < _f("cooldown", 1.5):
+			continue
+		if car.star_t > 0.0 or car.ghost_t > 0.0 or car.cx_immune or car.iframe_t > 0.0:
+			# 免疫的穿过去（规格14 §8.1 的免疫表：子弹头 = bit5 / 幽灵道具、无敌星、地狱火、侧闪的无敌）：不被杆子打、不推、不算冷却
+			_st("bar_immune")
 			continue
 		_sw_cd[i] = now
 		_bar_hit(b, along, _sw_w[i])
@@ -1342,28 +1338,6 @@ func _bar_hit(b: Vector3, along: float, w: float) -> void:
 		return
 	car.strike(_f("speed_mul", 0.6), _f("vy", 5.0), _f("yaw", 2.0), _f("no_throttle", 0.6), side)
 	_st("bar")
-
-# 撞立柱：按 v2.12 撞墙公式（hit = 朝柱心的速度 × post_k，hit_barrier）；柱子不是碰撞体，朝柱心的速度去掉（安全气囊按 bag_rest 弹开）
-func _post_hit(i: int, rel: Vector3, dl: float, now: float) -> void:
-	var car := _car()
-	var away := rel / dl
-	if dl <= 0.05:
-		var f := car.global_transform.basis.x
-		away = -Vector3(f.x, 0.0, f.z).normalized()
-	var v := car.linear_velocity
-	var into := -Vector3(v.x, 0.0, v.z).dot(away)
-	if into <= 0.0:
-		return
-	if into > 1.0 and now - _sw_pcd[i] >= 0.5:
-		_sw_pcd[i] = now
-		car.hit_barrier(into * _f("post_k", 0.6), away)
-		_st("post")
-		var fxi := _fx()
-		if fxi != null:
-			fxi.sparks_burst(car.global_position + Vector3(0, 0.6, 0), 14, Color(1.0, 0.7, 0.3))
-		_sfx("SFX_Impact_Heavy", -2.0, 0.9)
-	var rest := car.bag_rest if car.bag_t > 0.0 else 0.0
-	car.chaos_kick(away * into * (1.0 + rest))
 
 func _sweep_frame() -> void:
 	var tr := _track()
