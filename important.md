@@ -32,4 +32,4 @@
 - 随机效果 / 任何玩法改动都不能改 `GameData.cars` / `car.info`（同一个字典，Guard 内存影子会判“内存被改”）、`Engine.time_scale`（联机时 Guard 盯着）、ProjectSettings 的重力：只用单独的倍率变量（`car.gd` 的 `cx_*`、这辆车的 `gravity_scale`）。
 - GDScript 里没有着色器函数（`step()` 等），`match` 的模式也不能换行写；`--import` 不编译脚本，脚本错误要靠导入后的 `--check-only` 那一步才能马上报出（v2.13 有一轮 CI 因此白等 32 分钟）。
 - 测试里停车别一直按刹车：停住后再按会挂倒挡往后开（最快 13 m/s），改成往前动才刹、快停住就松开。随机效果每帧设整个速度会把这一步的重力抵掉（车一直往上飞），只设水平速度（`Car.chaos_set_hvel`）。
-- 用户要求（2026-12-02，v2.13）：大的更新能并行就并行，各阶段只编译 + 自测，最后合并后统一测一遍，不要每个阶段都跑全套。移动版并行时用分支 + worktree（`.wt/`，写进 `.git/info/exclude`）；CI 的 push 只认 main，分支上要临时把 `on.push.branches` 加上分支名，合并后删分支。
+- 用户要求（2026-12-02 / 12-03）：大的更新能并行就并行；各路只写代码、自查、在本地提交，不单独推 CI，“全部做完一起编译测试”（合并到 main 后统一跑 CI，问题那时再改）。移动版并行时用分支 + worktree（`.wt/`，写进 `.git/info/exclude`）；workflow 的 `on.push.branches` 认 main 和 `v214-*`，合并后删分支。
