@@ -3336,15 +3336,16 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 		await _lan_wait_sec(0.3)
 		var p0 := score.progress_m(tr)
 		_on_action("item")
+		if it == "warp":
+			warp_d = score.progress_m(tr) - p0        # 瞬移当场换位置（Score 的进度跟着改）
 		if items.held != "":
 			_ck(false, "用不掉 %s" % items.held)
 			break
-		while Net.now() - t0 < 1.7:
+		# 牵引光束 / 超级氮气用完再拿下一个：两个叠在一起（+11 和 +14 m/s²）会顶过刹车把车开走
+		while Net.now() - t0 < 1.7 or car.tow_t > 0.0 or car.mega_t > 0.0:
 			await get_tree().process_frame
 			_items_seen(sn, net.slot)
 			flag_max = maxi(flag_max, int(net._player(net.slot).get("flag", 0)))
-		if it == "warp":
-			warp_d = score.progress_m(tr) - p0
 	await _lan_wait_sec(2.0)
 	print("  [道具] 本机：%s 统计 %s" % [str(sn), str(items.stats)])
 	_ck(got == ITEM_SEQ20, "房主按 --item-seq 的顺序发：%s" % str(got))
