@@ -2700,7 +2700,7 @@ func _help_rules(a: Rect2) -> void:
 		["越野", "离开路面就是越野（草地、雪地、沙地、冰面都算）：越野的车轮抓地降到约七成，阻力加大，平地极速只有路面的七成左右。至少两个车轮在路上才累计漂移分；四个车轮都越野超过 1 秒，正在攒的这串漂移照常入账。漂移区、贴弯加成只在路上（离中线 12 米内）。悬崖、水边留着的护栏照样能撞。出了比赛区域有 5 秒倒计时，掉进深水或掉出地图立即复位。"],
 		["漂移计分", "角度越大、车速越快得分越高，连着漂倍率最高到 ×5；两段漂移间隔 2.4 秒以内连击不断。漂移区得分 ×1.25，贴着弯心的贴弯点 ×1.65；漂移中擦墙 +500 × 倍率，重撞会断掉这串连击；逆行不计分。"],
 		["模式", "自由漂移不限时；三分钟挑战 180 秒冲最高分；三圈竞速跑满三圈，比圈速和得分（最快圈存纪录）。自动漂移每个弯都漂、带 360°，按任意驾驶键接管（这一局不计成绩），跑完一圈回到起点。"],
-		["联机道具和随机效果", "联机竞速开过道具箱拿到道具，点“道具”键用（键盘 %s、手柄 B）：25 种，导弹、无敌星、瞬移、路障墙……房主还可以开随机效果，每 30 秒一个。" % Keys.name("item")],
+		["联机道具和随机效果", "联机竞速开过道具箱拿到道具，点“道具”键用（键盘 %s、手柄 B）：45 种，导弹、无敌星、瞬移、路障墙……房主还可以开随机效果，每 30 秒一个。" % Keys.name("item")],
 	]
 	var colw := (a.size.x - 24.0) * 0.5
 	var y := [a.position.y, a.position.y]
@@ -3081,7 +3081,7 @@ func _draw_lan_room_side(rx: float) -> void:
 	else:
 		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 3 圈"), Vector2(rx + 4, 244), 19, PAPER)
 		_txt(f_zh, "天气：%s" % m["weathers"][wi], Vector2(rx + 4, 270), 19, PAPER)
-		var itx := ("道具：开（25 种：导弹、无敌星、瞬移、路障墙…）" if items_on else "道具：关") if not mode_free else "道具：自由驾驶没有道具"
+		var itx := ("道具：开（45 种：导弹、无敌星、瞬移、路障墙…）" if items_on else "道具：关") if not mode_free else "道具：自由驾驶没有道具"
 		_txt_fit(f_zh, itx, Vector2(rx + 4, 296), 17, 288.0, PAPER)
 		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(ChaosTable.EVERY)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
 		_txt(f_body, "地图、模式、道具和随机效果由房主选", Vector2(rx + 4, 346), 12, Color(PAPER, 0.6))
@@ -3140,7 +3140,7 @@ func _draw_lan_modal() -> void:
 			_txt(f_body, "模式", Vector2(x0, pr3.position.y + 86), 14, Color(PAPER, 0.75))
 			_seg("lan_c_mode", ["竞速 3 圈", "自由驾驶"], 1 if lan_c["free"] else 0, Rect2(x0, pr3.position.y + 96, 420, 42))
 			if not lan_c["free"]:
-				_txt(f_body, "竞速道具（25 种：导弹、无敌星、瞬移…）", Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.75))
+				_txt(f_body, "竞速道具（45 种：导弹、无敌星、瞬移…）", Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.75))
 				_seg("lan_c_items", ["关", "开"], 1 if lan_c.get("items", true) else 0, Rect2(x0 + 450, pr3.position.y + 96, 220, 42))
 			else:
 				_txt(f_body, "道具（自由驾驶没有）", Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.45))
