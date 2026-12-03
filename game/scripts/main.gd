@@ -2145,7 +2145,9 @@ func _autotest() -> void:
 		var bad := false
 		var ymin := 1e9
 		var gap := 0.0
-		for i in 120 * 200:
+		# 最多等 200 秒（老图自动一圈 57–90 秒）；v2.14 的两张新图 6.2–6.5 km、发夹 R≈26 m，按平均 25 m/s 放宽（银岭峠约 261 秒）
+		var cap_s := maxf(200.0, world.track.length / 25.0)
+		for i in int(120.0 * cap_s):
 			await get_tree().physics_frame
 			if car.auto == null or a.done:
 				break

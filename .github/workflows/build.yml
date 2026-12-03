@@ -216,7 +216,8 @@ jobs:
         run: |
           mkdir -p "$OUT/shots"
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
-          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+          # --shots 在软件 Vulkan 上很慢（约 0.6 秒一帧）：v2.14 加了离路截图和两张新图，四张老图就跑满了 600 秒（run 47110743046 停在 train_390），六张图约 20 分钟
+          timeout 1800 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/shots" > "$OUT/shots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/shots.log" | head -60 || true
           # v2.14 界面（ui_parity A–I）：手机 1334x616 一遍、Mac（--desktop 桌面模式，16:10）一遍，ui_*.jpg
@@ -371,13 +372,14 @@ jobs:
           system_profiler SPDisplaysDataType | head -20; sysctl -n machdep.cpu.brand_string
           mkdir -p "$OUT/screenshots/metal"
           run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
-          run 420 "$OUT/logs/metal-shots.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/screenshots/metal"
+          # v2.14：六张图 + 离路截图，截图张数约是 v2.13 的两倍（v2.13 四张图 189 秒），放宽到 900 秒
+          run 900 "$OUT/logs/metal-shots.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/screenshots/metal"
           grep -E "\[APEX\]|ERROR|SHADER|SCRIPT" "$OUT/logs/metal-shots.log" | head -50 || true
           # 直接跑导出的 pck（和 IPA 里的是同一份），确认资源打全了
           mkdir -p "$OUT/screenshots/pck"; ls -la build/ios/*.pck "$DEVICE_APP"/*.pck || true
           run 300 "$OUT/logs/metal-pck.log" "$G" --main-pack "$DEVICE_APP/ApexDrift.pck" --rendering-method mobile --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/screenshots/pck"
           grep -E "\[APEX\]|ERROR|SCRIPT" "$OUT/logs/metal-pck.log" | head -40 || true
-          run 200 "$OUT/logs/metal-bench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
+          run 300 "$OUT/logs/metal-bench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
           grep -E "\[BENCH\]|\[APEX\]|ERROR" "$OUT/logs/metal-bench.log" | head -30 || true
           # 规格14 §4.2 画质 A/B：同一机位 v2.13 / 新画面截图（Metal），同一进程里 v2.13 / 新画面交替跑分（ABBAAB）
           mkdir -p "$OUT/screenshots/gfx"
@@ -613,7 +615,8 @@ jobs:
           X="$RUNNER_TEMP/apk_x"; rm -rf "$X"; mkdir -p "$X" "$OUT/screenshots/apk-pck"
           unzip -q build/android/ApexDriftMobile.apk 'assets/*' -d "$X"
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
-          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --main-pack "$X/assets/assets.sparsepck" --rendering-method mobile --rendering-driver vulkan \
+          # 和 preview 的 --shots 一样慢（软件 Vulkan），这里还要跑到 ui_pause 才算过：v2.14 六张图放宽到 1800 秒
+          timeout 1800 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --main-pack "$X/assets/assets.sparsepck" --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/screenshots/apk-pck" > "$OUT/logs/apk-pck.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/logs/apk-pck.log" | head -60 || true
           ls "$OUT/screenshots/apk-pck"
@@ -820,9 +823,9 @@ jobs:
           run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
           run 300 "$OUT/logs/desk.log" "$EXE" --headless --fixed-fps 120 -- --desktest
           grep -E "  ok |  FAIL|DESKTEST|SCRIPT ERROR" "$OUT/logs/desk.log" | tail -60 || true
-          run 420 "$OUT/logs/shots.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1280x800 --fixed-fps 60 -- --shots="$OUT/screenshots"
+          run 900 "$OUT/logs/shots.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1280x800 --fixed-fps 60 -- --shots="$OUT/screenshots"
           grep -E "\[APEX\]|ERROR|SHADER|SCRIPT" "$OUT/logs/shots.log" | head -50 || true
-          run 200 "$OUT/logs/bench.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1920x1200 -- --bench
+          run 300 "$OUT/logs/bench.log" "$EXE" --rendering-method mobile --rendering-driver metal --resolution 1920x1200 -- --bench
           grep -E "\[BENCH\]|\[APEX\]|ERROR" "$OUT/logs/bench.log" | head -30 || true
           # 不带任何测试参数正常启动（走全屏和存档读写）。让游戏跑够帧数自己退出：强杀会丢掉缓冲里的日志
           run 240 "$OUT/logs/startup.log" "$EXE" --quit-after 600
