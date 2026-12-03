@@ -207,22 +207,20 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			c2._sw_ph[bi] = 0.0
 			await Chaos._run(m, 2.0, 0.3, 0.0, 0.0)
 			var hit2 := int(c2.stat.get("bar", 0))
-			# 3) 正对立柱开过去 → 按撞墙算（失速、车停在柱子前）
+			# 3) 正对立柱开过去：立柱只是画面、不碰撞（三端一致），车从柱子那里穿过去（横杆照样扫一下）
 			await Chaos._place(m, c, 60.0, dsb - 22.0, 0.0)
 			Chaos._apply(c, id, [0], {"seed": sd})
 			c2._sw_w[bi] = 0.0
 			c2._sw_ph[bi] = PI * 0.5
-			var st_max := 0.0
-			var v_end := 0.0
+			var s_post := float((lay[bi] as Array)[0])
 			for i in 240:
 				Chaos._inputs(car, 0.3, 0.0, 0.0, false)
 				await m.get_tree().physics_frame
-				st_max = maxf(st_max, car.stun_t)
-			v_end = car.kmh
-			var posts := int(c2.stat.get("post", 0))
-			_msg("seed %d 第 %d 根（测试路段起点后 %.0f 米）：横跨路面时开过去中招 %d 次、离地 %.1f m，和路平行时中招 %d 次，正对立柱撞上 %d 次、失速最长 %.2f 秒、2 秒后 %.0f km/h，画出来 %s" % [
-				sd, bi, dsb, hit1, float(r1["hmax"]), hit2, posts, st_max, v_end, drawn])
-			if not (hit1 == 1 and float(r1["hmax"]) > 0.5 and hit2 == 0 and posts >= 1 and st_max > 0.3 and v_end < 25.0 and drawn):
+			tr.query(car.global_position, car.hint)
+			var past := tr.ds(tr.q_s, s_post)
+			_msg("seed %d 第 %d 根（测试路段起点后 %.0f 米）：横跨路面时开过去中招 %d 次、离地 %.1f m，和路平行时中招 %d 次，正对立柱开过去 2 秒后在柱子前方 %.1f m（穿过去了），画出来 %s" % [
+				sd, bi, dsb, hit1, float(r1["hmax"]), hit2, past, drawn])
+			if not (hit1 == 1 and float(r1["hmax"]) > 0.5 and hit2 == 0 and past > 3.0 and drawn):
 				return "风车阵不对"
 		"red_light":
 			# 绿 4 + 黄 1 秒滑行；红灯亮了 0.8 秒还松着油门（不抓）；之后踩油门 → 被抓（车速 × 0.35、不能给油）
