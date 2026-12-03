@@ -56,8 +56,10 @@ static func run(m) -> void:
 	# ---- 25 个道具
 	for id in ItemTable.IDS:
 		var err: String = await _case(m, String(id))
+		# 没过也要清掉：不然这一项留下的效果 / 地上的东西会让后面几项跟着错
+		var rerr: String = await _restore(m)
 		if err == "":
-			err = await _restore(m)
+			err = rerr
 		ntot += 1
 		if err == "":
 			npass += 1
@@ -123,7 +125,7 @@ static func _num(v: Variant) -> Variant:
 	if v is Dictionary:
 		var d := {}
 		for k in v:
-			d[String(k)] = _num(v[k])
+			d[str(k)] = _num(v[k])
 		return d
 	return v
 
@@ -165,7 +167,10 @@ static func _table_check() -> String:
 		return "分类表不对：%s" % str(cls_bad)
 	var ok_fx := AntiCheat.fx_ok()
 	var want_fx := {1: 4.5, 2: 11.5, 8: 7.0, 16: 9.5, 32: 8.0}
-	if var_to_str(_num(ok_fx)) != var_to_str(_num(want_fx)):
+	var fx_same := ok_fx.size() == want_fx.size()
+	for bit in want_fx:
+		fx_same = fx_same and ok_fx.has(bit) and absf(float(ok_fx[bit]) - float(want_fx[bit])) < 1e-6
+	if not fx_same:
 		return "效果位窗口不对：%s" % str(ok_fx)
 	_msg = "25 个道具和 tools/net/items.json 逐项一样（内容版本 %s），分类 / 名字 / 说明 / 效果位窗口 %s 对" % [Net.CONTENT, str(ok_fx)]
 	return ""
@@ -250,11 +255,13 @@ static func _case(m, id: String) -> String:
 			await _frames(m, 3)
 			var a1 := _alpha(car.vis)
 			var bits3 := car.fx_bits()
+			var ho0 := int(items.stats.get("hit_oil", 0))         # 统计是整场累计的：看这一项里加了几次
 			_drop_ahead(m, "oil", 18.0, 0.0)
 			var r4: Dictionary = await _run(m, 1.0, 1.0, 0.0, true, true)
 			var oil_left := items.hazards.size() == 1
-			_msg = "半透明 %.2f，效果位 %d，压过油渍没中招（%s、油渍还在 %s），最低 %.0f km/h" % [a1, bits3, int(items.stats.get("hit_oil", 0)) == 0, oil_left, float(r4["vmin"])]
-			if not (a1 > 0.5 and (bits3 & 32) != 0 and (bits3 & 1) == 0 and int(items.stats.get("hit_oil", 0)) == 0 and oil_left):
+			var ghost_hit := int(items.stats.get("hit_oil", 0)) - ho0
+			_msg = "半透明 %.2f，效果位 %d，压过油渍没中招（中招 %d 次、油渍还在 %s），最低 %.0f km/h" % [a1, bits3, ghost_hit, oil_left, float(r4["vmin"])]
+			if not (a1 > 0.5 and (bits3 & 32) != 0 and (bits3 & 1) == 0 and ghost_hit == 0 and oil_left):
 				return "不是幽灵"
 		"star":
 			await _place(m, top - 5.0)
@@ -263,9 +270,10 @@ static func _case(m, id: String) -> String:
 			var bits4 := car.fx_bits()
 			var r5: Dictionary = await _run(m, 2.0, 1.0, 0.0, true, false, true)
 			await _place(m, 100.0)
+			var ho1 := int(items.stats.get("hit_oil", 0))
 			_drop_ahead(m, "oil", 18.0, 0.0)
 			await _run(m, 1.0, 1.0, 0.0, true, true)
-			var oil_hit := int(items.stats.get("hit_oil", 0))
+			var oil_hit := int(items.stats.get("hit_oil", 0)) - ho1
 			# 被别人的无敌星撞：假傀儡（槽 1）带无敌星位，停在右边 2.5 米
 			var hs0: int = int(items.stats.get("hit_star", 0))
 			car.star_t = 0.0
@@ -347,9 +355,11 @@ static func _case(m, id: String) -> String:
 				return e1
 			await _place(m, 100.0)
 			var v0 := car.kmh
+			var hs1 := int(items.stats.get("hit_spikes", 0))
 			_drop_ahead(m, id, 25.0, 1.5)
-			var r6: Dictionary = await _run(m, 1.2, 1.0, 0.0, true, true)
-			var hit2 := int(items.stats.get("hit_spikes", 0))
+			# 松油门滑过去：给油的话压上去之前已经从 100 加到 120 多，×0.65 看不出来
+			var r6: Dictionary = await _run(m, 1.2, 0.0, 0.0, true, true)
+			var hit2 := int(items.stats.get("hit_spikes", 0)) - hs1
 			var yr := float(r6["yawmax"])
 			# 爆胎期间：拿 0.85 倍极速放上去全油门 2 秒，要被压回 0.7 倍极速附近
 			var sp_t := car.spike_t
@@ -383,7 +393,8 @@ static func _case(m, id: String) -> String:
 			await _place(m, 80.0)
 			var v0 := car.kmh
 			_drop_ahead(m, id, 20.0, 0.0)
-			var r8: Dictionary = await _run(m, 1.5, 1.0, 0.0, true, true)
+			# 松油门滑过去（同钉刺带）：给油的话撞上之前已经加到 100 多，×0.5 量不出来
+			var r8: Dictionary = await _run(m, 1.5, 0.0, 0.0, true, true)
 			_msg = "80 km/h 撞上：中招 %d、离地 %.1f m、最低 %.0f km/h；被吃掉删掉 %s" % [int(items.stats.get("hit_fake_box", 0)), float(r8["hmax"]), float(r8["vmin"]), items.hazards.is_empty()]
 			if not (int(items.stats.get("hit_fake_box", 0)) == 1 and float(r8["hmax"]) > 1.0 and float(r8["vmin"]) < v0 * 0.6 and items.hazards.is_empty()):
 				return "没炸"
@@ -585,6 +596,7 @@ static func _shield_case(m, k: String) -> String:
 	await _place(m, 70.0)
 	car.use_shield()
 	var b0 := int(items.stats.get("blocked_" + k, 0))
+	var h0 := int(items.stats.get("hit_" + k, 0))           # 统计是整场累计的：只看这一次加了几
 	var v0 := car.kmh
 	await _trigger(m, k)
 	var blocked := int(items.stats.get("blocked_" + k, 0)) - b0
@@ -592,7 +604,7 @@ static func _shield_case(m, k: String) -> String:
 		return "没挡下（%d）" % blocked
 	if car.shield_t > 0.0:
 		return "挡下后护盾没消失"
-	if int(items.stats.get("hit_" + k, 0)) > 0 or car.ice_t > 0.0 or car.emp_t > 0.0 or car.spike_t > 0.0 or car.thunder_t > 0.0 or car.squash_t > 0.0 or car.glue_t > 0.0 or items.fx.ink_active():
+	if int(items.stats.get("hit_" + k, 0)) > h0 or car.ice_t > 0.0 or car.emp_t > 0.0 or car.spike_t > 0.0 or car.thunder_t > 0.0 or car.squash_t > 0.0 or car.glue_t > 0.0 or items.fx.ink_active():
 		return "挡下了还有效果"
 	if car.kmh < v0 * 0.7 and k != "barrier" and k != "twister":
 		return "挡下了还掉速（%.0f → %.0f）" % [v0, car.kmh]
@@ -607,8 +619,9 @@ static func _immune_case(m, who: String, k: String) -> String:
 		car.use_star(6.0, 1.15, 1.3)
 	else:
 		car.use_ghost(5.0)
+	var h0 := int(items.stats.get("hit_" + k, 0))
 	await _trigger(m, k)
-	if int(items.stats.get("hit_" + k, 0)) > 0:
+	if int(items.stats.get("hit_" + k, 0)) > h0:
 		return "中招了"
 	if (who == "star" and car.star_t <= 0.0) or (who == "ghost" and car.ghost_t <= 0.0):
 		return "免疫一次就没了"
