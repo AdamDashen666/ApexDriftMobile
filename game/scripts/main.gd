@@ -126,6 +126,13 @@ func _ready() -> void:
 		if Desk.active:
 			perf.setup(Save.quality))
 	for a in args:
+		# 规格14 §4.2 画质 A/B（gfx_test.gd）：同一机位 v2.13 / 新画面截图；同一进程里交替跑分
+		if a.begins_with("--gfxshots="):
+			GfxTest.shots(self, a.substr(11))
+			return
+		if a == "--gfxbench":
+			GfxTest.bench(self)
+			return
 		if a == "--autotest":
 			_autotest()
 			return
@@ -197,6 +204,8 @@ func _perf_step() -> void:
 		# Mac 掉帧：关抗锯齿之后、降分辨率之前先换便宜阴影（perf.cheap；world.cheap_shadows 由画面那边提供，还没有时跳过）
 		if world.has_method("cheap_shadows"):
 			world.call("cheap_shadows", perf.cheap)
+		# 规格14 §4.2 G8：掉帧先减负（树的低模距离、散布半径、手机夜里的泛光；MSAA 在 perf.apply 里），分辨率不动
+		world.lod_trim(perf.trim)
 
 func free_map() -> bool:
 	return world != null and world.meta.get("free", false)
@@ -2039,19 +2048,62 @@ func _autotest() -> void:
 	_ck(world.moved_props() == 0, "连按两次复位：道具复原 %d" % world.moved_props())
 	car.in_brake = 0.0
 	_ck(car.global_position.distance_to(Vector3(125, 0.1, -10)) > 20.0, "连按两次复位：回到起点 %s" % str(car.global_position))
-	# 动态分辨率与兜底档
+	# 动态分辨率与兜底档（规格14 §4.2 G8：掉帧先减负——4 倍 MSAA 降 2 倍、树的低模距离和散布半径缩短——分辨率不动；
+	# 还掉帧才降分辨率，到底再关抗锯齿、再降分辨率、关阴影）
+	var vp3 := get_viewport()
 	perf.fixed_scale = 0.0
-	perf.setup(1)
+	perf.setup(2)
 	perf.native = 120.0
 	perf.target = 120.0
 	perf.lo = 0.5
 	perf.hi = 0.9
 	perf.scale = 0.9
-	for q in 120:
+	perf._cap = 0.9
+	for q in 4:
+		perf.fps = 85.0
+		perf.low_fps = 60.0
+		perf._decide()
+	_ck(perf.trim == 1 and is_equal_approx(perf.scale, 0.9) and vp3.msaa_3d == Viewport.MSAA_2X and world.lod_k < 0.9,
+		"掉帧先减负：减负 %d、比例 %.2f（不动）、MSAA %d（4 倍降 2 倍）、树的低模距离 ×%.2f" % [perf.trim, perf.scale, vp3.msaa_3d, world.lod_k])
+	for q in 116:
 		perf.fps = 85.0
 		perf.low_fps = 60.0
 		perf._decide()
 	_ck(perf.scale < 0.45 and perf.step == 3 and not world.sun.shadow_enabled, "掉帧兜底：比例 %.2f 档 %d" % [perf.scale, perf.step])
+	# 减负的还原：分辨率回满、稳了 8 秒（离减负 20 秒以上）才把 MSAA、树的距离还回去；还回去马上又掉帧 → 再减负，60 秒内不再试
+	perf.setup(2)
+	perf.native = 120.0
+	perf.target = 120.0
+	perf.lo = 0.5
+	perf.hi = 0.9
+	perf.scale = 0.9
+	perf._cap = 0.9
+	for q in 4:
+		perf.fps = 100.0
+		perf.low_fps = 80.0
+		perf._decide()
+	var tr1 := perf.trim
+	var back_q := -1
+	for q in 80:
+		perf.fps = 125.0
+		perf.low_fps = 110.0
+		perf._slow = 0
+		perf._decide()
+		if perf.trim == 0:
+			back_q = q
+			break
+	_ck(tr1 == 1 and perf.trim == 0 and back_q >= 39 and vp3.msaa_3d == Viewport.MSAA_4X and is_equal_approx(world.lod_k, 1.0) and is_equal_approx(perf.scale, 0.9),
+		"减负还原：第 %d 次判断（%.1f 秒）还回去，MSAA %d、树的距离 ×%.2f、比例 %.2f" % [back_q, back_q * 0.5, vp3.msaa_3d, world.lod_k, perf.scale])
+	for q in 4:
+		perf.fps = 100.0
+		perf.low_fps = 80.0
+		perf._decide()
+	for q in 60:
+		perf.fps = 125.0
+		perf.low_fps = 110.0
+		perf._slow = 0
+		perf._decide()
+	_ck(perf.trim == 1 and perf._trim_hold > 0.0 and is_equal_approx(perf.scale, 0.9), "还原后马上又掉帧：再减负，还要 %.0f 秒才再试，比例 %.2f 不动" % [perf._trim_hold, perf.scale])
 	perf.setup(1)
 	perf.native = 120.0
 	perf.target = 120.0

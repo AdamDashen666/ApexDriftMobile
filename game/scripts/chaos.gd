@@ -2599,7 +2599,7 @@ static func _neutral(m, c: Chaos, strict := true) -> String:
 		bad.append("光照没还原")
 	if absf(w.env.fog_density - float(w.wx["fog_d"])) > 0.000001 or w.env.fog_sky_affect != 0.0:
 		bad.append("雾没还原")
-	if w.env.adjustment_enabled != Desk.hq(w.quality):
+	if w.env.adjustment_enabled != w.adjust_base():    # 平时开不开色彩调整按 world（规格14 §4.2 G4 手机也调色）
 		bad.append("色彩调整没还原")
 	var iv: Variant = (w.mats["Road"] as ShaderMaterial).get_shader_parameter("ice")
 	if iv != null and float(iv) != 0.0:

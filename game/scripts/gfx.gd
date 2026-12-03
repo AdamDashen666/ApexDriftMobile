@@ -1,0 +1,143 @@
+class_name Gfx
+extends RefCounted
+# v2.14 移动版画质的开关和按天气的参数（规格14 §4.2：G1 雾、G2 车漆、G4 调色、G5 树叶、G7 MetalFX、G8 掉帧、G10 夜里泛光；§2.5 地表散布）
+# 只影响画面，不影响玩法、联机和判定。world.gd（环境 / 雾 / 后期）、mats.gd（车漆 / 树叶）、perf.gd、scatter.gd 读这里。
+# A/B 测试（gfx_test.gd 的 --gfxshots / --gfxbench）把 on 切成 false = v2.13 的画面，同一个进程里前后对比；正式版 on 永远是 true。
+
+static var on := true
+
+# G4 调色（AgX 还是调过的 ACES：合并后统一测试时出前后截图给用户选，见 notes_v214_gfx.md）。
+# 三版都在，随时能切：代码里改这个默认值，或者命令行 --gfxtone=v213|agx|aces（统一测试时整套截图换着出）；
+# --gfxshots 一次出 v2.13 / AgX / 调过的 ACES 三张
+const TONE_V213 := 0     # v2.13：ACES、white 6，手机不做色彩调整
+const TONE_AGX := 1      # AgX（用它自带的对比度参数）+ 按天气的饱和度
+const TONE_ACES := 2     # ACES + 按天气的饱和度 / 对比度
+static var tone := _arg_tone(TONE_AGX)
+
+static func _arg_tone(dflt: int) -> int:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--gfxtone="):
+			var v := a.substr(10)
+			if v == "v213":
+				return TONE_V213
+			if v == "agx":
+				return TONE_AGX
+			if v == "aces":
+				return TONE_ACES
+	return dflt
+
+# G7 iOS MetalFX 空间超分：设置项，默认关。存档和设置页那一行归界面（Save 存、设置页只在 metalfx_ok() 为真时显示），
+# 切换后调 perf.apply()。CI 的 macOS 虚拟显卡跑不到，只能用户真机试
+static var metalfx := false
+static var _mfx := -1    # -1 还没查；0 不支持；1 支持
+
+# ---------------------------------------------------------------- G7
+# A14 及以后（含 M 系列 iPad）、Metal 驱动、引擎报告支持 MetalFX 空间超分（MTLFXSpatialScalerDescriptor.supportsDevice）才算
+static func metalfx_ok() -> bool:
+	if _mfx < 0:
+		_mfx = 0
+		if OS.get_name() == "iOS" and RenderingServer.get_current_rendering_driver_name() == "metal" and apple_gen() >= 14:
+			var rd := RenderingServer.get_rendering_device()
+			if rd != null and rd.has_feature(RenderingDevice.SUPPORTS_METALFX_SPATIAL):
+				_mfx = 1
+	return _mfx == 1
+
+static func metalfx_on() -> bool:
+	return on and metalfx and metalfx_ok()
+
+# 苹果 GPU 的芯片代数：“Apple A14 GPU” → 14，“Apple A17 Pro GPU” → 17；M 系列算 99；认不出（含 CI 的虚拟显卡）0
+static func apple_gen(adapter := "") -> int:
+	var n := (adapter if adapter != "" else RenderingServer.get_video_adapter_name()).to_lower()
+	var i := n.find("apple a")
+	if i >= 0:
+		var s := n.substr(i + 7)
+		var k := 0
+		while k < s.length() and s.unicode_at(k) >= 48 and s.unicode_at(k) <= 57:
+			k += 1
+		return s.substr(0, k).to_int() if k > 0 else 0
+	if n.find("apple m") >= 0:
+		return 99
+	return 0
+
+# ---------------------------------------------------------------- G1 / G4 / G10：按天气的参数
+# ap 空气透视；sun 太阳散射；hf 高度雾密度（0 = 不开）：hf_h 雾顶的绝对高度（Godot y），hf_cam > 0 时雾顶 = 相机高度 − hf_cam（每帧跟）；
+# sat / con：ACES 方案的饱和度 / 对比度；agx_sat / agx_con：AgX 方案的饱和度和 AgX 对比度参数（引擎默认 1.25）
+# Godot 的高度雾只看像素的世界高度、不看距离：雾顶以下的东西不管多近都一样雾。所以红枫晨雾的雾顶跟着相机（总在路面以下十来米，
+# 往下看山谷是一层雾，脚下的路和路边不雾）；富士湖面的薄雾用绝对高度，只盖住湖面和湖岸，雾顶低于湖边的路
+static func look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictionary:
+	var l := {"ap": 0.5, "sun": 0.0, "hf": 0.0, "hf_h": 0.0, "hf_cam": 0.0, "sat": 1.06, "con": 1.03, "agx_sat": 1.14, "agx_con": 1.33}
+	match map_id:
+		"MomijiTouge":
+			match idx:
+				1:   # 山谷晨雾：雾本来就浓，空气透视少一点（浓雾里透出天空不好看），朝太阳的雾发亮，山谷里一层雾
+					l.merge({"ap": 0.35, "sun": 0.30, "hf": 0.025, "hf_cam": 14.0, "sat": 0.97, "con": 1.0, "agx_sat": 1.03, "agx_con": 1.25}, true)
+				2:   # 夕照红叶
+					l.merge({"ap": 0.55, "sun": 0.25, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
+				_:
+					l.merge({"sat": 1.07, "agx_sat": 1.15, "agx_con": 1.35}, true)
+		"KuroshioCircuit":
+			match idx:
+				1:   # 午夜霓虹（夜里开泛光，_post）
+					l.merge({"ap": 0.4, "sat": 1.10, "con": 1.06, "agx_sat": 1.20, "agx_con": 1.40}, true)
+				2:
+					l.merge({"sat": 1.07, "agx_sat": 1.15}, true)
+				_:   # 黄金日落
+					l.merge({"sun": 0.25, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.35}, true)
+		"TrainingPark":
+			match idx:
+				1:   # 湖畔日落
+					l.merge({"ap": 0.55, "sun": 0.22, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
+				2:   # 夜间灯光
+					l.merge({"ap": 0.4, "sat": 1.06, "con": 1.04, "agx_sat": 1.15, "agx_con": 1.37}, true)
+				_:
+					l.merge({"sat": 1.08, "agx_sat": 1.16}, true)
+		"FujiSakura":
+			match idx:
+				1:   # 金色黄昏：朝太阳的雾发暖，湖面一层薄雾
+					l.merge({"ap": 0.55, "sun": 0.22, "hf": 0.12, "hf_h": 1.0, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
+				2:   # 雨后初霁：湖面的雾更明显
+					l.merge({"sun": 0.06, "hf": 0.16, "hf_h": 1.4, "sat": 1.0, "con": 1.04, "agx_sat": 1.06, "agx_con": 1.31}, true)
+				_:
+					l.merge({"sat": 1.08, "agx_sat": 1.16}, true)
+		_:   # 表里没写的图（新图）：不开高度雾（不知道哪里是水、雾顶会不会盖到路）；按天气的夜里 / 暖色调一个大概，新图定稿后照上面加一段
+			if wx.get("night", false):
+				l.merge({"ap": 0.4, "sat": 1.08, "con": 1.05, "agx_sat": 1.18, "agx_con": 1.40}, true)
+			elif float(wx.get("warm", 0.0)) > 0.3:
+				l.merge({"ap": 0.55, "sun": 0.22, "sat": 1.05, "con": 1.05, "agx_sat": 1.12, "agx_con": 1.37}, true)
+	return l
+
+# 天空辐射度图在水平方向（最模糊几层）的平均色，sky_gain = 1 时。scripts/gfx_sky_ap.py 从 assets/sky/<天空>_rad.png
+# （assets-godot 的 1024×512 RGBE；旧的 256×128 .hdr 算出来差 1% 以内）算出；换天空图、加新图的天空后重跑替换
+const SKY_AVG := {
+	"FujiClear": Color(0.384, 0.454, 0.603),
+	"FujiCloudy": Color(0.370, 0.397, 0.416),
+	"FujiSunset": Color(0.438, 0.351, 0.389),
+	"KuroNight": Color(0.082, 0.099, 0.126),
+	"KuroSunset": Color(0.383, 0.439, 0.470),
+	"MomijiClear": Color(0.453, 0.477, 0.445),
+	"MomijiMist": Color(0.440, 0.436, 0.442),
+	"MomijiSunset": Color(0.342, 0.354, 0.399),
+}
+
+# 打开空气透视后的雾色：辐射度图地平线以下是照片里的地面，平均比可见的地平线暗一半；不补偿的话远山整体变暗、按方向忽明忽暗。
+# 雾色' = (天气雾色 − ap × 平均色) / (1 − ap)：各方向平均起来还是原来的雾色，只留下方向差（朝太阳暖、背太阳冷）
+static func fog_base(wx: Dictionary, ap: float) -> Color:
+	var f: Color = wx["fog"]
+	if ap <= 0.0:
+		return f
+	# 表里没有的天空（新图）：按现有几张的典型比例（平均色约为雾色的 0.6）估；新天空应该用脚本算好加进表
+	var r: Color = SKY_AVG.get(String(wx.get("sky", "")), f * 0.6)
+	var g := float(wx.get("sky_gain", 1.0))
+	var k := 1.0 / (1.0 - ap)
+	return Color(clampf((f.r - ap * r.r * g) * k, 0.0, 1.8), clampf((f.g - ap * r.g * g) * k, 0.0, 1.8), clampf((f.b - ap * r.b * g) * k, 0.0, 1.8))
+
+# ---------------------------------------------------------------- §2.5 地表散布
+# 半径（米，按画质档）：手机 流畅 不放 / 均衡 36 / 精致 50；Mac 36 / 50 / 60
+static func scatter_radius(q: int) -> float:
+	if Desk.active:
+		return [36.0, 50.0, 60.0][clampi(q, 0, 2)]
+	return [0.0, 36.0, 50.0][clampi(q, 0, 2)]
+
+# 密度倍数（按画质档）
+static func scatter_density(q: int) -> float:
+	return [0.6, 0.85, 1.0][clampi(q, 0, 2)]
