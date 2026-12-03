@@ -146,10 +146,10 @@ func tick(dt: float, playing: bool, paused: bool) -> void:
 	if gt - _launch_t < LAUNCH_GRACE or gt - _air_t < LAND_GRACE:
 		relax["air"] = true
 	# 竞速模式（按顺序过检查点，规格14）：进度检查按 L_route 和路线米的进度（和联机房主同一套）；别的模式不查进度 / 加速
-	var sc: Score = main.score
-	var racing := sc.race.on and not sc.finished
-	var tl: float = sc.race.cp.route_m if racing else 0.0
-	var dist: float = sc.progress_m(main.world.track) if racing else 0.0
+	var sco: Score = main.score
+	var racing := sco.race.on and not sco.finished
+	var tl: float = sco.race.cp.route_m if racing else 0.0
+	var dist: float = sco.progress_m(main.world.track) if racing else 0.0
 	var r := {"slot": 0, "flags": Net.F_GROUNDED if car.grounded >= 2 else 0, "time": int(gt * 1000.0) & 0xFFFFFFFF, "pos": Net.to_ue(car.global_position),
 		"vel": Net.to_ue(car.visual_vel()), "dist": dist, "fx": 0}
 	for v in ac.check(0, r, gt, top_ms(car), tl, racing, [], {}, false, false, relax):

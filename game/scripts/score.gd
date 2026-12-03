@@ -121,6 +121,9 @@ func race_check(track: Track, car: Car, free: bool) -> void:
 	var want := laps_total > 0 and not free and track != null and track.cp != null and track.cp.k >= 2
 	if want and not race.on:
 		race.begin(track.cp, car.global_position, car.teleports)
+	elif want and not race.started and car.teleports != race._tp:
+		# 还没出发时车被摆过（倒计时里摆到发车格等）：按新位置重新开始，倒计时里报的进度（−到门 0 的距离）跟着对
+		race.begin(track.cp, car.global_position, car.teleports)
 	elif not want and race.on:
 		race.on = false
 

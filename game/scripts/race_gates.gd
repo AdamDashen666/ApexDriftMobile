@@ -55,9 +55,9 @@ func begin(c: Checkpoints, p: Vector3, teleports: int) -> void:
 	if on and cp.gzone[0] == 0:
 		var a := cp.along(0, p)
 		if a >= 0.0 and a <= START_AHEAD_M and absf(cp.lateral(0, p)) <= cp.ghw[0]:
-			_set(0, true, p)
+			_set_gate(0, true, p)
 
-func _set(g: int, st: bool, p: Vector3) -> void:
+func _set_gate(g: int, st: bool, p: Vector3) -> void:
 	started = st
 	last = g if st else 0
 	next = (g + 1) % cp.k if st else 0
@@ -76,16 +76,16 @@ func step(p: Vector3, teleports: int, lap_ok: bool) -> int:
 	pos = p
 	if cp.passed(next, p0, p):
 		if not started:
-			_set(0, true, p)
+			_set_gate(0, true, p)
 			events += 1
 			return START
 		if next == 0:
 			if not lap_ok:
 				return SHORT
-			_set(0, true, p)
+			_set_gate(0, true, p)
 			events += 1
 			return LAP
-		_set(next, true, p)
+		_set_gate(next, true, p)
 		events += 1
 		return GATE
 	if started and next != 0 and cp.gzone[0] == 0 and cp.passed(0, p0, p):
@@ -107,7 +107,7 @@ func progress(lap: int) -> float:
 func put(g: int, st: bool, p: Vector3, teleports: int) -> void:
 	if not on:
 		return
-	_set(clampi(g, 0, cp.k - 1), st, p)
+	_set_gate(clampi(g, 0, cp.k - 1), st, p)
 	_tp = teleports
 	wrong_t = 0.0
 	miss = false
@@ -184,13 +184,22 @@ func wrong_way(dt: float, near: bool, tan_wrong: bool, p: Vector3, vel: Vector3,
 	wrong_t = wrong_t + dt if bad else 0.0
 	return wrong_t > WRONG_HOLD
 
-# §1.13 错过门：车的样条位置（最近样条点）已经超过下一个门 60 m 以上而门还没过。只在路附近判（抄近路时最近样条点会在路段间跳）
+# §1.13 错过门：车的样条位置（最近样条点）沿样条已经过了下一个门 60 m 以上而门还没过。只在路附近判（抄近路时最近样条点会在路段间跳）。
+# 按“最后过的门 → 下一个门”这一段算：车在这段之后、离下一个门不到剩下那段弧的一半才算错过（再往后是倒着开回了最后过的门后面，归逆行）。
+# 规格原文是“进度换算的样条位置”，但进度在过门前封顶在下一个门上，按它永远到不了门后 60 m，所以用最近样条点
 func check_miss(q_s: float, near: bool) -> void:
 	if not on or not near or cp.L <= 0.0:
 		miss = false
 		return
-	var un := cp.gu[next] if next != 0 else 0.0
-	miss = wrapf(cp.u_of(q_s) - un, -cp.L * 0.5, cp.L * 0.5) > MISS_M
+	var u := cp.u_of(q_s)
+	if not started:
+		# 还没出发：车在门 0 后面；沿样条过了门 0 位置 60 m 以上（半圈以内）还没过门 0 = 错过
+		miss = wrapf(u, -cp.L * 0.5, cp.L * 0.5) > MISS_M
+		return
+	var u0 := cp.gu[last]
+	var seg_u := (cp.gu[next] if next != 0 else cp.L) - u0
+	var past := fposmod(u - u0, cp.L) - seg_u
+	miss = past > MISS_M and past < (cp.L - seg_u) * 0.5
 
 # HUD：下一个门的中心、离它多远（到门线段 / 点区边的水平距离）
 func next_pos() -> Vector3:

@@ -461,6 +461,11 @@ func _race_world_setup() -> void:
 		gate_marks.name = "GateMarks"
 		add_child(gate_marks)
 	gate_marks.setup(world.track.cp)
+	# §1.8 路面判断：素材那一路的 world.gd 把路面 / 游乐场平台 / Solid_ 放在 world.road_body（地形是 terrain_body，meta offroad），
+	# 整个 body 标成路面（Car.is_road_hit 先看碰撞体的 road 元数据，再看形状的）；没有这个属性（老 world.gd）时形状上已经标了
+	var rb: Variant = world.get("road_body")
+	if rb is Node:
+		(rb as Node).set_meta("road", true)
 	if obstacles == null:
 		obstacles = ObstaclePool.new()
 		obstacles.name = "ObstaclePool"
@@ -493,7 +498,7 @@ func _ground_y(p: Vector3, above: float, below: float) -> float:
 # 规格14 §1.7（所有模式都判）：出界 5 秒倒计时 / 越出 hard_m 立即、落水（低于水面 0.5 m 连续 1 秒）、掉落（低于 floor_z 或脚下地形 5 m）→ 复位。
 # 水的阻力一直加（car.in_water）；测试脚本直接控车（external）时不自动复位（测试自己摆车），除非打开 area_force
 func _area_tick(dt: float) -> void:
-	var why := area.tick(dt, car, world)
+	var why: String = area.tick(dt, car, world)
 	if why != "" and (not external or area_force):
 		_auto_reset(why)
 

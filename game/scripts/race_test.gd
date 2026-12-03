@@ -185,6 +185,31 @@ static func _unit_misc() -> void:
 	var c := cp.place_s(990.0)
 	var d := cp.place_s(1150.0)
 	_ck(is_equal_approx(a, 265.0) and is_equal_approx(b, 50.0) and is_equal_approx(c, 1035.0) and is_equal_approx(d, 1265.0), "no_place：150 → %.0f（顺延进下一个区间再顺延），50 不动，990 → %.0f（跨过终点的区间），1150 → %.0f" % [a, c, d])
+	# 错过门（§1.13）：样条长 1700，门在 0 / 400 / 800 / 1300。按“最后过的门 → 下一个门”这一段之后、剩下那段弧的前一半判
+	var cm := _fake_cp()
+	cm.L = 1700.0
+	cm.gs = PackedFloat32Array([0.0, 400.0, 800.0, 1300.0])
+	cm.gu = PackedFloat32Array([0.0, 400.0, 800.0, 1300.0])
+	var rg := RaceGates.new()
+	rg.begin(cm, _g(-500, 0), 0)
+	var res: Array = []
+	for q in [[1, 2, 500.0], [1, 2, 900.0], [1, 2, 350.0], [3, 0, 1500.0], [3, 0, 100.0], [3, 0, 1200.0]]:
+		var qa: Array = q
+		rg.started = true
+		rg.last = int(qa[0])
+		rg.next = int(qa[1])
+		rg.check_miss(float(qa[2]), true)
+		res.append(rg.miss)
+	rg.started = false
+	rg.last = 0
+	rg.next = 0
+	rg.check_miss(1650.0, true)
+	res.append(rg.miss)
+	rg.check_miss(120.0, true)
+	res.append(rg.miss)
+	rg.check_miss(120.0, false)
+	res.append(rg.miss)
+	_ck(res == [false, true, false, false, true, false, false, true, false], "错过门：门 1→2 段里 / 过门 2 100 m / 退回门 1 后：%s；门 3→0（终点）段里 / 过终点 100 m / 退回门 3 后：%s；没出发时门 0 前 / 过门 0 120 m / 不在路附近：%s" % [str(res.slice(0, 3)), str(res.slice(3, 6)), str(res.slice(6, 9))])
 
 # ------------------------------------------------------------------ 真实数据（各竞速图）
 static func _race_maps() -> Array:
@@ -419,6 +444,42 @@ static func _plate(nm: String, center: Vector3, size: Vector3, road: bool, tilt 
 	w.add_child(body)
 	return body
 
+# 测试平台顶面的高度：默认 dflt；有地形数据（素材那一路的 World.terrain_height(x, z)）时至少比这几个点（Godot x, z）的地形高 1.5 m
+# （车在地形下面 5 m 以上会被判“掉落”，富士区域边上的山有 370–410 m）
+static func _pad_top(dflt: float, pts: Array) -> float:
+	var y := dflt
+	var w: Node = m.world
+	if w != null and w.has_method("terrain_height"):
+		for q in pts:
+			var v: Vector2 = q
+			var th: float = w.call("terrain_height", v.x, v.y)
+			if is_finite(th):
+				y = maxf(y, th + 1.5)
+	return y
+
+# 有地形数据时：比赛区域里（离区域外接矩形的边 100 m 以上、不在干区）最深的水底（Godot 坐标，y = 地形高度）；没有地形或水不到 1.5 m 深返回 INF
+static func _lake_point(cp: Checkpoints) -> Vector3:
+	var w: Node = m.world
+	if w == null or not w.has_method("terrain_height") or cp.area.size() < 3 or not cp.has_water:
+		return Vector3.INF
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for q in cp.area:
+		var v: Vector2 = q
+		lo = Vector2(minf(lo.x, v.x), minf(lo.y, v.y))
+		hi = Vector2(maxf(hi.x, v.x), maxf(hi.y, v.y))
+	var best := Vector3.INF
+	var x := lo.x + 100.0
+	while x <= hi.x - 100.0:
+		var z := lo.y + 100.0
+		while z <= hi.y - 100.0:
+			var th: float = w.call("terrain_height", x, z)
+			if is_finite(th) and th < best.y and not cp.in_dry(Vector3(x, th + 0.6, z)):
+				best = Vector3(x, th, z)
+			z += 20.0
+		x += 20.0
+	return best if best.y < cp.water_y - 1.5 else Vector3.INF
+
 static func _offroad() -> void:
 	m.load_map(GameData.map_index("TrainingPark"))
 	m.goto_menu()
@@ -446,7 +507,8 @@ static func _offroad() -> void:
 				rw = mini(rw, car.road_wheels)
 				ow = maxi(ow, car.off_wheels)
 		var ratio := car.speed / top
-		var dflt := not c.has("off_grip") and not c.has("off_drag")
+		# 默认越野参数（cars.json 没写或写的就是 0.72 / 1.6）的车按 §1.8 查 70%–75%；单独调过的车只打印（按 §6 各车的目标）
+		var dflt := is_equal_approx(float(c.get("off_grip", Car.OFF_GRIP)), Car.OFF_GRIP) and is_equal_approx(float(c.get("off_drag", Car.OFF_DRAG)), Car.OFF_DRAG)
 		var msg := "%s：草上 %.0f km/h / 极速 %.0f km/h = %.1f%%（着地车轮都算越野：路面 %d、越野 %d）" % [String(c["name"]), car.kmh, float(c["top"]), ratio * 100.0, rw, ow]
 		if dflt:
 			_ck(ratio >= 0.70 and ratio <= 0.75 and rw == 0 and ow == 4, msg)
@@ -506,10 +568,10 @@ static func _offroad() -> void:
 	var banked_at := -1.0
 	var off_at := -1.0
 	var total0 := sc.total
-	var lost := false
+	var lost := [false]          # 数组：GDScript 的 lambda 按值捕获局部变量，直接给 bool 赋值改不到外面
 	sc.callout.connect(func(s: String, _k: int):
 		if s.begins_with("撞墙"):
-			lost = true)
+			lost[0] = true)
 	for k in int(4.0 * 120.0):
 		var tt := float(k) / 120.0
 		car.in_throttle = 1.0
@@ -525,7 +587,7 @@ static func _offroad() -> void:
 		if banked_at < 0.0 and off_at >= 0.0 and not sc.drifting and sc.total > total0:
 			banked_at = tt
 	var gap := banked_at - off_at if banked_at >= 0.0 and off_at >= 0.0 else -1.0
-	_ck(cur_max > 100.0 and off_at >= 0.0 and gap > 0.95 and gap < 1.6 and not lost, "路面上起漂（攒到 %.0f 分），%.2f 秒时四个车轮都开进越野地，%.2f 秒后这串结算入账（总分 +%d），没有算断连击" % [cur_max, off_at, gap, sc.total - total0])
+	_ck(cur_max > 100.0 and off_at >= 0.0 and gap > 0.95 and gap < 1.6 and not bool(lost[0]), "路面上起漂（攒到 %.0f 分），%.2f 秒时四个车轮都开进越野地，%.2f 秒后这串结算入账（总分 +%d），没有算断连击" % [cur_max, off_at, gap, sc.total - total0])
 	off_half.queue_free()
 	# 全在越野地上：漂不出分
 	sc.reset()
@@ -629,7 +691,7 @@ static func _resets() -> void:
 	var s: Array = (m.world as World).meta["start"]
 	_ck(not rg.started and car.global_position.distance_to(Vector3(float(s[0]), float(s[1]), float(s[2]))) < 1.0, "还没出发时按复位：回发车位")
 	# 过门 0 出发；开到别处按 R：回门 0（门中心、朝 d、车速 0）
-	var ok := await _cross(0)
+	var ok: bool = await _cross(0)
 	await _stop()
 	var mid := cp.prog_to_s(cp.R[0] + cp.seg[0] * 0.4)
 	var q := (m.world as World).track.point(mid, 3.0)
@@ -642,7 +704,8 @@ static func _resets() -> void:
 	# 碰到折返点（门 1 …）后按 R：回那个门
 	var all_ok := true
 	for g in range(1, cp.k):
-		all_ok = all_ok and await _cross(g)
+		var okg: bool = await _cross(g)
+		all_ok = all_ok and okg
 	await _stop()
 	m._on_action("reset")
 	await _frames(4)
@@ -659,16 +722,17 @@ static func _resets() -> void:
 	for v in cp.area:
 		ctr += v
 	ctr /= float(cp.area.size())
-	_plate("OutPad", Vector3(ax, 60.0, ctr.y), Vector3(120.0, 2.0, 40.0), false)
+	var oy := _pad_top(60.0, [Vector2(ax + 10.0, ctr.y), Vector2(ax - 30.0, ctr.y)])
+	_plate("OutPad", Vector3(ax, oy - 1.0, ctr.y), Vector3(120.0, 2.0, 40.0), false)
 	await _frames(2)
 	var n_out := int(area.resets.get("out", 0))
-	car.teleport(Vector3(ax + 10.0, 61.1, ctr.y), 0.0)
+	car.teleport(Vector3(ax + 10.0, oy + 0.1, ctr.y), 0.0)
 	await _frames(int(2.0 * 120.0))
 	var left2 := area.out_left()
-	car.teleport(Vector3(ax - 30.0, 61.1, ctr.y), 0.0)
+	car.teleport(Vector3(ax - 30.0, oy + 0.1, ctr.y), 0.0)
 	await _frames(int(0.5 * 120.0))
 	var cancel_ok := area.out_left() < 0.0 and int(area.resets.get("out", 0)) == n_out
-	car.teleport(Vector3(ax + 10.0, 61.1, ctr.y), 0.0)
+	car.teleport(Vector3(ax + 10.0, oy + 0.1, ctr.y), 0.0)
 	var t_out := -1.0
 	for k in int(7.0 * 120.0):
 		await m.get_tree().physics_frame
@@ -678,10 +742,11 @@ static func _resets() -> void:
 	await _frames(3)
 	_ck(left2 > 2.8 and left2 < 3.2 and cancel_ok and t_out > 4.9 and t_out < 5.2 and _at_gate(lastg), "出界：区域外 2 秒时倒计时还剩 %.1f 秒，回到区域里取消 %s，再出去 %.2f 秒后复位回门 %d" % [left2, cancel_ok, t_out, lastg])
 	# 越出区域超过 hard_m：立即复位
-	_plate("HardPad", Vector3(ax + cp.hard_m + 40.0, 60.0, ctr.y), Vector3(60.0, 2.0, 40.0), false)
+	var hy := _pad_top(60.0, [Vector2(ax + cp.hard_m + 20.0, ctr.y)])
+	_plate("HardPad", Vector3(ax + cp.hard_m + 40.0, hy - 1.0, ctr.y), Vector3(60.0, 2.0, 40.0), false)
 	await _frames(2)
 	var n_hard := int(area.resets.get("hard", 0))
-	car.teleport(Vector3(ax + cp.hard_m + 20.0, 61.1, ctr.y), 0.0)
+	car.teleport(Vector3(ax + cp.hard_m + 20.0, hy + 0.1, ctr.y), 0.0)
 	var t_h := -1
 	for k in 30:
 		await m.get_tree().physics_frame
@@ -692,11 +757,15 @@ static func _resets() -> void:
 	_ck(t_h > 0 and t_h <= 3 and _at_gate(lastg), "越出区域 %.0f m（hard_m %.0f）：%d 个物理帧内复位回门" % [cp.hard_m + 20.0, cp.hard_m, t_h])
 	# 落水：水面下 3 m 的测试平台上，车中心比水面低 0.5 m 以上连续 1 秒复位；在水里有水的阻力
 	if cp.has_water:
-		var wp := Vector3(ctr.x, cp.water_y - 3.0, ctr.y)
-		_plate("LakeBed", wp - Vector3(0, 1.0, 0), Vector3(400.0, 2.0, 60.0), false)
+		# 有地形（素材那一路的 World.terrain_height）时直接放在区域里最深的水底（地形就是湖底）；没有地形时用水面下 3 m 的测试平台
+		var wp := _lake_point(cp)
+		if not wp.is_finite():
+			wp = Vector3(ctr.x, cp.water_y - 3.0, ctr.y)
+			_plate("LakeBed", wp - Vector3(0, 1.0, 0), Vector3(400.0, 2.0, 60.0), false)
+			wp.x -= 150.0
 		await _frames(2)
 		var n_w := int(area.resets.get("water", 0))
-		car.teleport(wp + Vector3(-150.0, 0.1, 0.0), 0.0, Vector3(30.0, 0.0, 0.0))
+		car.teleport(wp + Vector3(0.0, 0.1, 0.0), 0.0, Vector3(30.0, 0.0, 0.0))
 		await _frames(3)
 		var v0 := car.speed
 		await _frames(30)
@@ -716,11 +785,12 @@ static func _resets() -> void:
 	_ck(int(area.resets.get("fall", 0)) > n_f and _at_gate(lastg), "掉落：低于 floor_z（%.1f）立即复位回门" % cp.floor_y)
 	m.area_force = false
 	# 翻车 2.2 秒：自动复位回门（main 只在玩家开车时判，这一段让 main 照常处理：external 关掉）
-	_plate("FlipPad", Vector3(ctr.x, 300.0, ctr.y), Vector3(60.0, 2.0, 60.0), false)
+	var fy := _pad_top(301.0, [ctr])
+	_plate("FlipPad", Vector3(ctr.x, fy - 1.0, ctr.y), Vector3(60.0, 2.0, 60.0), false)
 	await _frames(2)
-	car.teleport(Vector3(ctr.x, 301.5, ctr.y), 0.0)
+	car.teleport(Vector3(ctr.x, fy + 0.5, ctr.y), 0.0)
 	await _frames(3)
-	car.global_transform = Transform3D(Basis(Vector3(1, 0, 0), PI), Vector3(ctr.x, 303.0, ctr.y))
+	car.global_transform = Transform3D(Basis(Vector3(1, 0, 0), PI), Vector3(ctr.x, fy + 2.0, ctr.y))
 	m.external = false
 	var t_f := -1.0
 	for k in int(5.0 * 120.0):
@@ -734,11 +804,11 @@ static func _resets() -> void:
 	var lap0 := sc.lap
 	while sc.lap_t < 15.5:
 		await m.get_tree().physics_frame
-	var ok2 := await _cross(0)
+	var ok2: bool = await _cross(0)
 	_ck(ok2 and sc.lap == lap0 + 1 and rg.next == 1, "过完门 1…%d 再过门 0：完成一圈（第 %d 圈）" % [lastg, sc.lap])
 	# 小地图：车开出赛道包围盒时整张缩小（车点不出圈）
 	(m.ui as Ui).screen = "play"
-	car.teleport(Vector3(ax - 5.0, 400.0, ctr.y), 0.0)
+	car.teleport(Vector3(ax - 5.0, _pad_top(400.0, [Vector2(ax - 5.0, ctr.y)]) + 5.0, ctr.y), 0.0)
 	for k in 6:
 		await m.get_tree().process_frame
 	_ck((m.ui as Ui).mm_zoom < 1.0, "小地图：车在离赛道很远的地方，地图缩小到 %.2f 倍（车点不出圈）" % (m.ui as Ui).mm_zoom)

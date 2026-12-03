@@ -317,7 +317,7 @@ func out_m(pos: Vector3) -> float:
 		return 0.0
 	var best := 1e18
 	for i in area.size():
-		var c := Geometry2D.get_closest_point_to_segment_2d(q, area[i], area[(i + 1) % area.size()])
+		var c: Vector2 = Geometry2D.get_closest_point_to_segment(q, area[i], area[(i + 1) % area.size()])
 		best = minf(best, q.distance_to(c))
 	return best
 
