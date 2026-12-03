@@ -32,17 +32,18 @@ var hg_z0 := 0.0             # （Godot z = UE y0）
 # 地形分级距离（乘 dist_mul）：250 m 小块中心 300 m 内 5 m 网格、外面 10 m；500 m 中块中心 650 m 外换 25 m；1000 m 大块中心 1500 m 外换 50 m
 const TERRAIN_LOD := [300.0, 650.0, 1500.0]
 
-# 树（规格14 §2.7）：全区域分块。近处低模按镜头位置重建（每种树一个 MultiMesh，镜头每走 TREE_STEP 米重选一次 tree_lod 米内的树），
-# 中格（256 m）画全部树的 impostor，远格（1024 m）画一部分树的 impostor；两两互补（impostor 着色器里把交给别的一级画的实例收掉）
+# 树（规格14 §2.7）：全区域分块。近处低模按镜头位置重建（每种树按镜头四个象限各一个 MultiMesh，镜头每走 TREE_STEP 米重选一次 tree_lod 米内的树），
+# 中格（256 m）画全部树的 impostor，远格（512 m）画一部分树（导出时抽的 44%）的 impostor；两两互补（impostor 着色器里把交给别的一级画的实例收掉）。
+# 距离按 v2.14 的树量定（红枫 4.4 万棵）：低模 60 m、中格 500 m、远格 1500 m，离线估算红枫沿赛道每帧 树+地形 约 23 万三角形（v2.13 约 21 万）
 const TREE_IDX := 32.0
 const TREE_MID := 256.0
-const TREE_FAR := 1024.0
-const TREE_STEP := 12.0
+const TREE_FAR := 512.0
+const TREE_STEP := 10.0
 var tree_data := PackedFloat32Array()   # trees.bin：每棵 8 个数 x, y, z（UE 米）, yaw, scale, 树种, 变体, 远处保留
 var tree_idx := {}                      # Vector2i(32 m 格) -> Array[int]
-var tree_near := {}                     # 树种 -> MultiMeshInstance3D（近处低模）
+var tree_near := {}                     # 树种 × 4 + 象限 -> MultiMeshInstance3D（近处低模）
 var tree_c := Vector3(INF, INF, INF)    # 上次选近处低模时的镜头位置
-var tree_lod := 92.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
+var tree_lod := 60.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
 var _tree_shadow := false
 var _tree_lod_used := 0.0
 var imp_mid: ShaderMaterial
@@ -497,8 +498,8 @@ func _tree_mesh(sp: String) -> Mesh:
 func _trees(dir: String) -> void:
 	tree_data = _bin(dir + "trees.bin")
 	var cnt := tree_data.size() / 8
-	tree_lod = 92.0 * dist_mul
-	var mid_r := 800.0 * dist_mul      # 中格（全部树）中心离镜头多远以内画
+	tree_lod = 60.0 * dist_mul
+	var mid_r := 500.0 * dist_mul      # 中格（全部树）中心离镜头多远以内画
 	var far_r := 1500.0 * dist_mul     # 远格（一部分树）逐棵画到多远
 	var tm: Dictionary = meta.get("terrain", {})
 	var hlo := float(tm.get("hmin", -50.0))
@@ -593,7 +594,8 @@ static func _imp_code(far: bool) -> String:
 	return code.substr(0, at) + u + head + "\n" + body + code.substr(at + head.length())
 
 # 近处低模：镜头离上次重选的位置超过 TREE_STEP 米（或低模距离变了）就重选 低模距离 + TREE_STEP 米内的树（保证低模距离内一直是低模），
-# 每种树一个 MultiMesh，容量不够才扩（2 的幂），平时只改 visible_instance_count 和实例数据。由 follow()（main 每帧调）触发，
+# 每种树按相对重选位置的四个象限各一个 MultiMesh（包围盒只有四分之一圆，镜头背后的象限被视锥剔掉，离线估算少画三成多三角形），
+# 容量不够才扩（2 的幂），平时只改 visible_instance_count 和实例数据。由 follow()（main 每帧调）触发，
 # 用的是上一帧的镜头位置：镜头瞬移后差一帧，那一帧离新位置近的树是 impostor（低模和 impostor 用同一个中心，不会缺树）
 func _tree_update(cam: Vector3, force := false) -> void:
 	if tree_data.is_empty() or not cam.is_finite():
@@ -612,17 +614,19 @@ func _tree_update(cam: Vector3, force := false) -> void:
 				continue
 			for t in tree_idx[key]:
 				var b: int = t * 8
-				if Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1]).distance_to(cam) < r:
-					var sp := int(tree_data[b + 5])
-					if not lists.has(sp):
-						lists[sp] = []
-					lists[sp].append(t)
-	for sp in tree_near:
-		if not lists.has(sp):
-			(tree_near[sp] as MultiMeshInstance3D).multimesh.visible_instance_count = 0
-	for sp in lists:
-		var l: Array = lists[sp]
-		var mi: MultiMeshInstance3D = tree_near.get(sp)
+				var p := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
+				if p.distance_to(cam) < r:
+					var qk := int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)
+					if not lists.has(qk):
+						lists[qk] = []
+					lists[qk].append(t)
+	for qk in tree_near:
+		if not lists.has(qk):
+			(tree_near[qk] as MultiMeshInstance3D).multimesh.visible_instance_count = 0
+	for qk in lists:
+		var l: Array = lists[qk]
+		var sp: int = qk >> 2
+		var mi: MultiMeshInstance3D = tree_near.get(qk)
 		if mi == null:
 			mi = MultiMeshInstance3D.new()
 			var mm0 := MultiMesh.new()
@@ -632,7 +636,7 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			mi.multimesh = mm0
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			tree_root.add_child(mi)
-			tree_near[sp] = mi
+			tree_near[qk] = mi
 			tree_lod0.append(mi)
 		var mm := mi.multimesh
 		if mm.instance_count < l.size():
@@ -647,7 +651,7 @@ func _tree_update(cam: Vector3, force := false) -> void:
 		imp_mid.set_shader_parameter("near_c", cam)
 		imp_mid.set_shader_parameter("near_r", r)
 
-# 低模距离（米，默认 92 × dist_mul）。G8 掉帧兜底另有 lod_k（gfx 那一路的 world.lod_k，< 1 时低模距离跟着乘，见 _lod_k）
+# 低模距离（米，默认 60 × dist_mul）。G8 掉帧兜底另有 lod_k（gfx 那一路的 world.lod_k，< 1 时低模距离跟着乘，见 _lod_k）
 func set_tree_lod(d: float) -> void:
 	tree_lod = d
 	if tree_c.is_finite():

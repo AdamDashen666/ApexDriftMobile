@@ -12,11 +12,14 @@
   - 游乐场：场地平台（边界外扩 2 m、顶面 0）下面的地形压到 −0.14 m（和场外一圈的地形一样高，平台边是 UE 那样的 14 cm 台阶）。
 - `maps/<图>/terrain_lod.bin`：远处 10 / 25 / 50 m 三级的高度（float16，同样按行存，`map.json` 的 `terrain.lods[k] = {f, nx, ny, off}`，第 c 个点在 5 m 网格的 min(c·f, n−1) 处）；路下额外压低 30 cm，只给画面用。
   `terrain.aabb` 每块（50 格 = 250 m，行优先：块 (a, b) = 第 b 行第 a 列）各级合起来的高度范围；`terrain.skip` 不画的块（游乐场场地下面）；`terrain.hmin/hmax`。
-- `maps/<图>/trees.bin`：全部的树（不再按离赛道取舍），每棵 8 个 float32：x, y, z（UE 米）、yaw（弧度）、scale、树种（GameData.TREE_ORDER）、变体、远处保留（0/1）。`trees_near.bin` / `trees_far.bin` 删了。
+- `maps/<图>/trees.bin`：全部的树（不再按离赛道取舍），每棵 8 个 float32：x, y, z（UE 米）、yaw（弧度）、scale、树种（GameData.TREE_ORDER）、变体、远处保留（0/1，抽 44%，游乐场 40%）。`trees_near.bin` / `trees_far.bin` 删了。
+  树数：富士 24148、红枫 43672、黑潮 6606、游乐场 29107。
+- `map.json` 的 `zones`：每项 `{name, a, b, mult}`，UE 数据有贴弯点时加 `clip`（Godot 坐标 [x, y, z]，米）和 `cr`（半径，米）；四张老图都有（贴弯点离赛道中心线 4.2–4.6 m）。ui 那一路的贴弯判定用。
 - `data/checkpoints.json`：主工程 `Tools/net/checkpoints.json` 原样拷来（`data` 这一步；合并时以最新的为准，race-godot 也拷同一份）。
-- `maps/<图>/obstacles.json`：场景代理生成 `RawAssets/Maps/<图>/obstacles.json` 后重跑那张图就会拷进来（现在四张老图都还没有）。
-  导出时逐条对“画没画”：树干对树（全部画了），长方体按 `kinds`/`box_k` 对移动版本来就画的道具；没画的写进 `map.json` 的 `obs_vis`（`cyl` / `box` + `box_kind` / `cont` 集装箱），world.gd 用简单外形补画（集装箱用自己的箱子网格，其余按网格名上色的长方体 / 圆柱）。黑潮有障碍表后不再随机摆集装箱。
-- 护栏 / 墙 / 水泥墩碰撞带（规格14 §2.3，场景代理出 `SM_<前缀>_RailCol.glb`、`SM_Train_BarrierCol.glb`）：有就原样放进 map.glb（节点 `Col_*`），world.gd 只建碰撞不画；黑潮有 `props.json` 时护栏只画留下的。现在这些文件都还没有。
+- `maps/<图>/obstacles.json`：场景代理的 `RawAssets/Maps/<图>/obstacles.json` 原样拷来（富士 圆柱 24186 + 长方体 32、红枫 43722 + 877、黑潮 6606 + 471、游乐场 29107 + 38）。
+  导出时逐条对“画没画”：树干对树（全部画了），长方体按 `kinds`/`box_k` 对移动版本来就画的道具；没画的写进 `map.json` 的 `obs_vis`（`cyl` / `box` + `box_kind` / `cont` 集装箱），world.gd 用简单外形补画（集装箱用自己的箱子网格，石头用凹凸石头网格，其余按网格名上色的长方体 / 圆柱）。
+  现在补画的：红枫 852 块石头（boulder / coast_rocks）、黑潮 447 个长方体 + 24 个集装箱、游乐场 30 座灯塔；圆柱全部对上了树或道具。黑潮有障碍表后不再随机摆集装箱。
+- 护栏 / 墙 / 水泥墩碰撞带（规格14 §2.3，场景代理出 `SM_<前缀>_RailCol.glb`、`SM_Train_BarrierCol.glb`，富士 / 红枫 / 黑潮按 `rail_strips`、游乐场按 `barrier_runs` / `exits` 生成）：原样放进 map.glb（节点 `Col_*`），world.gd 只建碰撞不画；黑潮按 `props.json` 只画留下的护栏。
 
 ## 合并时要注意（和 gfx / race 两路的 world.gd 改动）
 - World 自己**不定义 `_process`**（gfx 那一路加了 `_process` 跟雾）：树的近处低模由 `follow()` 触发（main 每帧调）。
@@ -35,27 +38,38 @@
   `off3_1`（游乐场南边 45° 的坡上车头朝下坡）追车镜头钻进了山体（从山体里面往外看，地形背面不画，看到下面的湖面）：cam.gd（ui 那一路）要按 `world.terrain_height` 把镜头抬到地形以上。
 - 截图那一遍的 lanshots（软件渲染约 4 帧/秒，倒计时 / 等 Python 车超时）、chaosshots 3 项“不算数”的失败，没和 main 对比过。
 - 三角形：截图里富士 17.8–20.8 万、红枫 19.9–26.6 万（树林里离路）、黑潮 15.0–17.1 万、游乐场 16.6–20.2 万，draws 137–340（v2.13 是 9–19 万三角、140–330 draws）。iOS / A/B 跑分这次没跑到（前一步失败就跳过了）。
-  帧数不够时先调：树的低模距离 92 m（`_trees` 里的 `tree_lod`）、中格距离 800 m（`mid_r`）、远格保留比例 0.55（build_maps.py `trees_all(keep_far)`）。
+  这是树加量（红枫 +1.25 万棵等）和调距离之前的数，合并后统一测时以新的为准。
+
+## 树的距离和三角形（离线估算）
+- 现在：低模 60 m（镜头每走 10 m 重选 70 m 内的，四个象限各一个 MultiMesh）、中格 500 m、远格 512 m 格 / 保留 44% / 画到 1500 m（都乘 dist_mul）。
+- 估算方法：按运行时的分级规则（地形四级 + 树三级，110° 水平视角剔除）沿赛道 40 个追车镜头 + 离路 20 个随机点算每帧提交的三角形；旧的按 v2.13 的 trees_near/far 和 map.glb 里的地形块算。
+  地形 + 树每帧平均（最多）：富士 8.2 万（17.9 万）← v2.13 9.5 万（16.3 万）；红枫 22.5 万（31.8 万）← 21.0 万（30.6 万）；黑潮 5.1 万（7.8 万）← 4.7 万（7.5 万）；游乐场 1.6 万（3.2 万）← 1.3 万（1.9 万）。
+  离路（v2.13 离路没有树）：富士 8.2 万、红枫 13.7 万（最多 37.4 万，树林里）、黑潮 5.7 万、游乐场 7.1 万。树 + 地形 draws 20–80（v2.13 的树 16–139）。
+  按原来的 92 m / 800 m / 1024 m 格 / 55%，红枫沿赛道是 47.6 万（低模 33 万），所以改了。
+- 帧数还不够时先调：`_trees` 里的 `tree_lod`（低模距离，红枫每少 5 m 约少 2 万）、`mid_r`；远格保留比例在 build_maps.py `trees_all(keep_far)`（改了要重导）。帧数有富余想换画质，低模先回到 70 m（红枫沿赛道 +4.5 万）。
 
 ## world.gd 给别人用的接口
 - `world.terrain_height(x, z)`：Godot 坐标的地形高度（和碰撞同一套数据、同一种三角化），不在网格里返回 NAN。
 - `world.terrain_body`（地形，meta `offroad` = true）、`world.road_body`（路面 / 平台 / Solid_）、`world.wall_body`（护栏碰撞带，meta `wall`）：三个 StaticBody3D，都在第 1 层。越野判断（§1.8）按车轮射线打到的 collider 分。
-- `world.set_tree_lod(d)`：近处低模距离（默认 92 × dist_mul）；`world.set_walls_enabled(on)`：测试里临时关掉护栏碰撞带。
+- `world.set_tree_lod(d)`：近处低模距离（默认 60 × dist_mul）；`world.set_walls_enabled(on)`：测试里临时关掉护栏碰撞带。
 - `world.hdata` / `hg_*`：高度网格本身。
 
 ## 实现要点（不看代码不容易知道的）
 - 地形碰撞：一整张 HeightMapShape3D。Godot 4.7.2 的 Jolt（`modules/jolt_physics/shapes/jolt_height_map_shape_3d.cpp`）只要宽 = 深 ≥ 4 就建真正的高度场，不要求 2 的幂（Jolt 自己把边补到块大小 2 的倍数，补的点无碰撞）；宽 ≠ 深退回三角网格。所以长方形的图（黑潮）补成正方形（补的部分在 y > 780，比赛区域外）。
   格距靠节点缩放：数据存 1/5 高度（`update_map_data_from_image(img, 0, 0.2)`）、CollisionShape3D 等比缩放 5——Jolt 在形状自己的坐标里判“有效边”，不等比缩放（5,1,5）会把坡度放大 5 倍、平缓处的边也当成硬边。
 - 可见地形：每级一个共用网格（`_grid_mesh`），块节点只是位置不同；顶点高度在 `Mats.TERRAIN` 的 vertex() 里 texelFetch 高度图，块在数据边外的顶点收到边上；四级的 MeshInstance3D 用同一个 custom_aabb，visibility_range 互补（300 / 600 / 1300 m，乘 dist_mul，margin 0——有 margin 时刚建出来的块在过渡带里会两级都不画）。可见距离按包围盒中心的三维距离算。
-- 树：近处低模每种一个 MultiMesh，镜头每走 12 m 重选 104 m 内的树（`_process`，process_priority 200 排在镜头后面）；中格 256 m 是全部树的 impostor（中心离镜头 800 m 内），远格 1024 m 只画 55%（游乐场 50%）放大 1.12 倍，逐棵画到 1500 m。
+- 树：近处低模每种树按重选位置的四个象限各一个 MultiMesh（包围盒四分之一圆，镜头背后的被剔掉），镜头每走 10 m 重选 70 m 内的树（`follow()` 触发）；中格 256 m 是全部树的 impostor（中心离镜头 500 m 内），远格 512 m 只画 44%（游乐场 40%）放大 1.12 倍，逐棵画到 1500 m。
   互补靠 impostor 着色器（运行时在 `Mats.IMPOSTOR` 的 vertex() 开头插代码，原文不动）：中格收掉离 `near_c` < `near_r` 的实例；远格收掉“所在中格可见”的实例（中格包围盒中心的高度统一放在 `mid_y`，着色器用同一个点算）和 1500 m 外的。镜头位置用 `MAIN_CAM_INV_VIEW_MATRIX`（阴影那一遍也是主镜头）。
 - G2：天空反射源 `sky/<名>_rad.png` = 1024×512 RGBE（Godot 把 .hdr 原样存成 RGBE9995、每张进 pck 2 MB；PNG 0.23–0.52 MB），无损导入（write_imports.py 特判 `_rad.png`），`Mats.SKY` 立方图分支 texelFetch 解码 + 手动双线性。手机辐射度贴图还是 128（`set_weather` 里的 `radiance_size` 归 gfx 那一路，规格 G2 要 256）。
 - G3：路面 / 路肩顶点色 = 烘焙 AO（树冠下 −42%、护栏脚 0.70），着色器 `pow(COLOR.r, 2.2)`；`ground.jpg` 乘地形天空可见度（16 个方位最大仰角，线性 0.35 + 0.65·V^1.5）。
 - G6：`tex/asphalt_n.png`（R 细节、G/B 法线 X/Y，OpenGL 约定，源图 asphalt_04 nor_dx 绿通道取反），ASTC 高质量；路面着色器 `NORMAL_MAP`，标线 / 积水 / 冰面处更平；平场、标线只用 R。采样器数量没变。
 
 ## 状态 / 待办
-- 四张老图已按场景代理 2026-12-03 08:00 的数据导出（obstacles.json、RailCol / BarrierCol、只留危险段的护栏、红枫修过断崖的地形和重撒的树、黑潮新 height.npz / props.json / SM_Kuro_Far 远景）。
-  场景代理还在修观察点，最后以它的回报为准：数据再变就重跑 `python Tools/mobile/build_maps.py <game/assets> data Fuji Momiji Kuro Train` + `write_imports.py`（约 1 分钟，日志里会打路面比地形高多少、障碍补画了多少）。
+- 四张老图已按场景代理的最终数据（UE 分支 v214-scenery 4e03ead）导出：黑潮 12 块建筑平台 + 码头的地形、props.json 的道具 / 集装箱；红枫 +12506 棵树 +852 块石头；富士 +898 棵树；游乐场 +2020 棵树；四张的 obstacles.json、碰撞带、漂移区 clip / cr。
+  数据再变就重跑 `python Tools/mobile/build_maps.py <game/assets> data Fuji Momiji Kuro Train` + `write_imports.py`（约 40 秒，日志里会打路面比地形高多少、障碍补画了多少）。两张新图（GinreiPass、HoshishioBay）还没导，等场景那边建完。
+- 富士的茶篱（`SM_TeaHedge_4m`，2328 段，不能撞）移动版一直不画（build_maps.py `japan()` 的 skip），这次也没加。
 - 黑潮的仓库、维修区、看台、龙门架、起重机脚移动版没有模型，按障碍表用上色的长方体画；悬崖 / 礁石 / 大石头用包住碰撞盒的凹凸石头网格。要好看得把 UE 的源网格（`RawAssets/Models/{overhead_crane,coastal_cliff_*,boulder_01,coast_rocks_05}` 等）减面转成移动版道具。游乐场的 30 座灯塔同样是长方体柱子。
 - 2026-12-03 起按用户要求本路不再推 CI：截图（含离路 `off<图>_<k>.jpg`，日志 `[APEX] offroad` 打车和地形的高差）、`--bench`（多打三角形数）、A/B 跑分、包体积对比合并后统一做。
-- 包体积（估算，没出包）：map.glb 去掉地形网格 −约 9 MB，height5 + terrain_lod +约 3 MB，trees.bin（全部的树）+约 1.3 MB，obstacles.json 四张 3.1 MB（压缩后约 0.9 MB），天空 PNG +约 2.6 MB → APK 大致持平（−2 ~ +1 MB）。
+- 包体积（估算，没出包；按源文件 deflate 压缩后的大小比 main）：四张图的目录 +0.4 MB（富士 −0.5、黑潮 −0.5、红枫 +0.3、游乐场 +1.1：去掉地形网格，加 height5 / terrain_lod / 全部的树 / obstacles.json），
+  天空反射源 PNG +1.6 ~ 2.6 MB（旧的 256×128 .hdr 导入后约 0.13 MB 一张），路面法线 +0.2 MB → 整包约 +2.5 ~ 3.5 MB。
+  新文件大小（MB）：trees.bin 富士 0.77 / 红枫 1.40 / 黑潮 0.21 / 游乐场 0.93；obstacles.json 0.85 / 1.57 / 0.25 / 1.06；height5 0.72 / 0.62 / 0.27 / 1.28。
