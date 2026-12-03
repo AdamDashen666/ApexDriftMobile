@@ -1058,6 +1058,9 @@ func _draw_hud() -> void:
 	# 区段名从左侧滑入（3.2 秒，中文主行 + 英文副行）
 	_hud_zone(safe_l + 6, zy)
 	_hud_wrong(w)
+	# 检查点（race-godot 的 race_hud.gd，规格14 §1.13）：下一个门的箭头和距离、错过门、没碰折返点、出界倒计时
+	if not auto_on and race_hud() != null:
+		race_hud().call("draw", self, main, w, h)
 	# 随机效果：轮盘 / 生效横幅 / 上方一行 / 短提示（chaos.gd 的 hud_state，只读）
 	if main.chaos != null:
 		_draw_chaos(main.chaos.hud_state(), w, h)
@@ -1138,7 +1141,8 @@ func _hud_mode(x: float, auto_on: bool, net_on: bool, net_race: bool) -> float:
 		va = tot
 		var k := clampf(left / 180.0, 0.0, 1.0)
 		_skew(Rect2(x + 4, 102, 190, 3), Color(PAPER, 0.2), 0.5)
-		_skew(Rect2(x + 4, 102, 190 * k, 3), RED if left < 15.0 else accent, 0.5)
+		if k > 0.0:
+			_skew(Rect2(x + 4, 102, 190 * k, 3), RED if left < 15.0 else accent, 0.5)
 	elif race:
 		var n := sc.laps_total if sc.laps_total > 0 else 3
 		big = "%d/%d" % [mini(sc.lap, n), n]
@@ -1734,9 +1738,10 @@ func _speedo(c: Vector2, car: Car) -> void:
 # ---- 小地图（右上；补漂移区高亮、起终点、车头箭头；可选车头朝上）
 # 地图坐标 = (世界 z, −世界 x)（北朝上），_mm_pt 把世界坐标换成小地图上相对中心的像素（车头朝上时再转）
 var _mm_rot := 0.0
+var mm_zoom := 1.0           # 规格14 §1.13：车开出赛道包围盒时整张小地图缩小，车点留在圈里（_minimap 每帧按车的位置算）
 
 func _mm_k() -> float:
-	return 58.0 * 1.62 * map_scale
+	return 58.0 * 1.62 * map_scale * mm_zoom
 
 func _mm_pt(p: Vector3) -> Vector2:
 	var q := (Vector2(p.z, -p.x) - map_min) * _mm_k()
@@ -1785,6 +1790,11 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 	if map_pts.is_empty():
 		return
 	var xf := car.visual_xf()
+	var cpos := car.global_position
+	var zw := minf(1.0, (r - 7.0) / maxf(((Vector2(cpos.z, -cpos.x) - map_min) * 58.0 * 1.62 * map_scale).length(), 1.0))
+	if absf(zw - mm_zoom) > 0.004:
+		mm_zoom = zw
+		mm.queue_redraw()
 	_mm_rot = 0.0
 	if Save.map_heading:
 		var fw := xf.basis.x
@@ -1807,7 +1817,16 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 				if mp.distance_to(c) < r + 6.0:
 					draw_circle(mp, 4.4, INK)
 					draw_circle(mp, 3.2, ORANGE)
-	var m := c + _mm_pt(car.global_position)
+	# 检查点的门（RaceHud.minimap_gates 按北朝上画；车头朝上时用画布变换绕圆心转同样的角度）
+	var rh := race_hud()
+	if rh != null:
+		if _mm_rot != 0.0:
+			draw_set_transform(c, _mm_rot, Vector2.ONE)
+			rh.call("minimap_gates", self, main, Vector2.ZERO, _mm_k(), map_min)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		else:
+			rh.call("minimap_gates", self, main, c, _mm_k(), map_min)
+	var m := c + _mm_pt(cpos)
 	if m.distance_to(c) < r + 6.0:
 		# 车头箭头
 		var f := xf.basis.x
@@ -2128,6 +2147,41 @@ func _draw_settings() -> void:
 			_set_page_keys(x, y, ww)
 	_draw_settings_foot(x, ww)
 
+# 别的工作路新加的类（合并前这个分支里没有）：按类名动态找，找不到就跳过对应的功能
+#   Gfx（gfx-godot，G7 iOS MetalFX 空间超分：metalfx_ok() / 静态变量 metalfx）
+#   RaceHud（race-godot，检查点 HUD 和小地图上的门：draw() / minimap_gates()）
+static var _gfx_script: Script = null
+static var _gfx_looked := false
+static var _race_hud_script: Script = null
+static var _race_hud_looked := false
+
+static func _global_script(cls: String) -> Script:
+	for c in ProjectSettings.get_global_class_list():
+		if String(c.get("class", "")) == cls:
+			return load(String(c.get("path", ""))) as Script
+	return null
+
+static func gfx_cls() -> Script:
+	if not _gfx_looked:
+		_gfx_looked = true
+		_gfx_script = _global_script("Gfx")
+	return _gfx_script
+
+static func race_hud() -> Script:
+	if not _race_hud_looked:
+		_race_hud_looked = true
+		_race_hud_script = _global_script("RaceHud")
+	return _race_hud_script
+
+static func metalfx_ok() -> bool:
+	var g := gfx_cls()
+	return g != null and bool(g.call("metalfx_ok"))
+
+static func set_metalfx(on: bool) -> void:
+	var g := gfx_cls()
+	if g != null:
+		g.set("metalfx", on)
+
 func _set_page_gfx(x: float, y: float, ww: float, cx: float, cw: float) -> void:
 	_set_row(x, y, ww, "画质", ("均衡起 %s、4 倍抗锯齿；掉帧自动降分辨率" % _upscale_text()) if Desk.active else "流畅最省电；动态分辨率会自动保住帧率")
 	_seg("set_q", ["流畅", "均衡", "精致"], Save.quality, Rect2(cx, y + 7, cw, 36))
@@ -2138,6 +2192,10 @@ func _set_page_gfx(x: float, y: float, ww: float, cx: float, cw: float) -> void:
 	_set_row(x, y, ww, "小地图", "车头朝上时地图跟着车转")
 	_seg("set_mapdir", ["北朝上", "车头朝上"], int(Save.map_heading), Rect2(cx, y + 7, cw * 0.6, 36))
 	y += 54.0
+	if metalfx_ok():
+		_set_row(x, y, ww, "MetalFX 超分", "低于原生分辨率时用苹果的空间超分放大，画面更清楚")
+		_seg("set_mfx", ["关", "开"], int(Save.metalfx), Rect2(cx, y + 7, cw * 0.6, 36))
+		y += 54.0
 	if Desk.active:
 		_set_row(x, y, ww, "全屏", "F11 或 Control + Command + F 随时切换")
 		_seg("set_full", ["关", "开"], int(Save.fullscreen), Rect2(cx, y + 7, cw * 0.6, 36))
@@ -2276,7 +2334,7 @@ func _session_card(r0: Rect2) -> void:
 	var by := cy + 150.0 + 36.0
 	_txt(f_body, "本局得分", Vector2(cx + 18, by - 12), 12, Color(PAPER, 0.55))
 	_txt(f_num, Score.fmt_num(sc.total), Vector2(cx + 16, by + 30), 40, PAPER)
-	var three := mode == 1 and main.car.auto == null and not main.net_on()
+	var three: bool = mode == 1 and main.car.auto == null and not main.net_on()
 	_txt(f_body, "剩余时间" if three else "当前圈", Vector2(cx + cw - 18, by - 12), 12, Color(PAPER, 0.55), HORIZONTAL_ALIGNMENT_RIGHT)
 	_txt(f_num2, Score.fmt_lap(maxf(0.0, 180.0 - sc.time)) if three else Score.fmt_lap(sc.lap_t), Vector2(cx + cw - 18, by + 26), 30, accent, HORIZONTAL_ALIGNMENT_RIGHT)
 	draw_rect(Rect2(cx + 18, by + 46, cw - 36, 1), Color(PAPER, 0.14))

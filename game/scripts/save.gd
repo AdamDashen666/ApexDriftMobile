@@ -13,7 +13,8 @@ static var steer_sens := 1.0
 static var auto_throttle := false
 static var quality := 1
 static var show_fps := false     # 规格14 §3：两端默认关
-static var sound := true         # 声音总开关（= 主音量 > 0；旧存档的“声音 关”读成主音量 0）
+static var metalfx := false      # G7：iOS MetalFX 空间超分（A14 及以后的 iPhone / iPad 才显示这一项），默认关
+static var sound := true        # 声音总开关（= 主音量 > 0；旧存档的“声音 关”读成主音量 0）
 static var haptics := true
 static var director := true
 static var fullscreen := true    # 只有桌面版用
@@ -53,6 +54,7 @@ static func load_cfg() -> void:
 	auto_throttle = c.get_value("s", "auto_throttle", auto_throttle)
 	quality = clampi(c.get_value("s", "quality", quality), 0, 2)
 	show_fps = c.get_value("s", "show_fps", show_fps)
+	metalfx = bool(c.get_value("s", "metalfx", metalfx))
 	sound = c.get_value("s", "sound", sound)
 	vol_master = clampf(float(c.get_value("s", "vol_master", 1.0 if sound else 0.0)), 0.0, 1.0)
 	vol_engine = clampf(float(c.get_value("s", "vol_engine", vol_engine)), 0.0, 1.0)
@@ -117,6 +119,7 @@ static func store() -> void:
 	c.set_value("s", "auto_throttle", auto_throttle)
 	c.set_value("s", "quality", quality)
 	c.set_value("s", "show_fps", show_fps)
+	c.set_value("s", "metalfx", metalfx)
 	c.set_value("s", "sound", sound)
 	c.set_value("s", "vol_master", vol_master)
 	c.set_value("s", "vol_engine", vol_engine)

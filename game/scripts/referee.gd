@@ -143,12 +143,9 @@ func tick(dt: float, playing: bool, paused: bool) -> void:
 		relax["teleport"] = true
 	if gt - _launch_t < LAUNCH_GRACE or gt - _air_t < LAND_GRACE:
 		relax["air"] = true
-	# 单机三圈竞速（ui_parity A1）：和联机房主一样查加速和比赛进度（赛道长 / 进度由计圈那边给）
-	var racing: bool = main.solo_race()
-	var tl: float = main.world.track.length if racing and main.world != null and main.world.track != null else 0.0
 	var r := {"slot": 0, "flags": 0, "time": int(gt * 1000.0) & 0xFFFFFFFF, "pos": Net.to_ue(car.global_position),
-		"vel": Net.to_ue(car.visual_vel()), "dist": (main.score as Score).progress_m(main.world.track) if tl > 0.0 else 0.0, "fx": 0}
-	for v in ac.check(0, r, gt, top_ms(car), tl, tl > 0.0, [], {}, false, false, relax):
+		"vel": Net.to_ue(car.visual_vel()), "dist": 0.0, "fx": 0}
+	for v in ac.check(0, r, gt, top_ms(car), 0.0, false, [], {}, false, false, relax):
 		var sc := ac.add(0, float(v[1]), String(v[0]), gt)
 		if log_on:
 			print("[REF] %s +%d -> %.1f" % [String(v[0]), int(v[1]), sc])

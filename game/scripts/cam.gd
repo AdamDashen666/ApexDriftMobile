@@ -23,6 +23,23 @@ var _y := 0.0
 var _base_fov := 62.0
 var _ls := 1.0               # 追车镜头距离 / 高度的倍数：随机效果“巨无霸”把车模放大时跟着拉远（max(look_scale, 1)，平滑过渡）
 var item_fov_add := 0.0      # 道具“超级氮气”加的水平视野（度，ItemFx 平滑设）；按画面宽高比换成竖直的加到追车 / 引擎盖镜头上
+var world: Node = null       # 当前地图（main 载图时设）：有 terrain_height(x, z) 就把机位抬到地形以上
+const GROUND_CLEAR := 0.6    # 机位离地形至少这么高（米）
+
+# 追车 / 后视 / 运镜 / 菜单环绕的机位不钻进山体（例：游乐场 45° 坡上车头朝下坡，追车机位在坡上）。
+# 地形高度接口 world.terrain_height(x, z)（地形范围外返回 NAN）是 assets-godot 加的，合并前没有就不处理。
+# 车自己在地形下面（隧道里、桥下）时不抬：那里查到的是山顶 / 地面的高度，不是镜头该在的地方
+func _above_ground(p: Vector3) -> Vector3:
+	if car == null or world == null or not is_instance_valid(world) or not world.has_method("terrain_height"):
+		return p
+	var cp := car.global_position
+	var tc := float(world.call("terrain_height", cp.x, cp.z))
+	if not is_finite(tc) or cp.y < tc - 1.5:
+		return p
+	var th := float(world.call("terrain_height", p.x, p.z))
+	if is_finite(th) and p.y < th + GROUND_CLEAR:
+		p.y = th + GROUND_CLEAR
+	return p
 
 func snap() -> void:
 	_init_done = false
@@ -56,7 +73,7 @@ func _process(dt: float) -> void:
 		orbit_yaw += dt * 0.16
 		var r := 6.4
 		var c := pos + Vector3(0, 0.62, 0)
-		global_position = c + Vector3(cos(orbit_yaw) * r, orbit_h, sin(orbit_yaw) * r)
+		global_position = _above_ground(c + Vector3(cos(orbit_yaw) * r, orbit_h, sin(orbit_yaw) * r))
 		look_at(c + Vector3(0, 0.15, 0), Vector3.UP)
 		# 给右侧面板让位
 		h_offset = 0.0
@@ -106,7 +123,7 @@ func _process(dt: float) -> void:
 	if look_back and not (director and car.auto != null):
 		# 按住后视：不管哪个机位，镜头放到车前面朝后看（UE 是追车臂转 180°）
 		var fwd := Vector3(cos(hy), 0, sin(hy))
-		global_position = base + fwd * (dist * 0.92) + Vector3(0, height * 0.9, 0)
+		global_position = _above_ground(base + fwd * (dist * 0.92) + Vector3(0, height * 0.9, 0))
 		look_at(base + Vector3(0, look_h, 0) - fwd * 3.0, Vector3.UP)
 		fov = _with_add(_base_fov + 6.0)
 		_init_done = false
@@ -125,13 +142,19 @@ func _process(dt: float) -> void:
 	if director and car.auto != null:
 		if _director(dt, base, vel, sp):
 			return
+	elif _cine != 0 or _cine_t != 0.0:
+		# 运镜关了 / 自动漂移结束：回到“追车至少看 3 秒”的初始状态（同 UE UpdateDirector 关掉时）
+		_cine = 0
+		_cine_t = 0.0
+		_cine_dur = 3.0
+		_cine_seq = 0
 	var want := base + back * dist + Vector3(0, height, 0)
 	var look := base + Vector3(0, look_h, 0) - back * (2.2 + 2.5 * spd)
 	_shake = maxf(0.0, _shake - dt * 2.5)
 	if _shake > 0.0:
 		var t := Time.get_ticks_msec() * 0.001
 		want += Vector3(sin(t * 47.0), sin(t * 61.0), sin(t * 53.0)) * 0.06 * _shake
-	global_position = want
+	global_position = _above_ground(want)
 	look_at(look, Vector3.UP)
 	_fov = lerpf(_fov, _base_fov + 20.0 * spd, 1.0 - exp(-4.0 * dt))
 	fov = _with_add(_fov)
@@ -263,6 +286,7 @@ func _director(dt: float, base: Vector3, _vel: Vector3, sp: float) -> bool:
 		var lp := tr.point(s0 + look_ahead, lat0)
 		look = Vector3(lp.x, c0.y, lp.z)
 	look.y += sin(Time.get_ticks_msec() * 0.007) * 0.035 * clampf(sp / 72.0, 0.0, 1.0)
+	cam_p = _above_ground(cam_p)
 	global_position = cam_p
 	if cam_p.distance_squared_to(look) > 0.01:
 		look_at(look, Vector3.UP)

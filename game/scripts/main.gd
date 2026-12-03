@@ -30,6 +30,7 @@ var auto_session := false    # 这一局有自动漂移参与：接管后整局�
 var auto_neutral := false    # 自动漂移中松开过所有驾驶键（之后再按任何驾驶键才算接管，同 UE PollDrivingInput）
 var auto_stuck := 0.0        # 自动漂移卡住计时：开跑 4 秒后车速 < 3 m/s 持续 2.5 秒就中断回起点（同 UE ApexAutoRun）
 var lights_on := false       # 车灯：夜间天气默认开，键盘 H / 手柄十字键 ↑ 手动开关（ui_parity A11）
+var race_best := 0.0         # 这一局三圈竞速拿到的最快圈（秒，race-godot 的 Score.race_lap 信号；合并前没有这个信号时用 score.best_lap）
 const REC_SCORE := 1         # 一局刷新了哪些纪录（同 UE ApexRecordFlags）
 const REC_SINGLE := 2
 const REC_LAP := 4
@@ -80,6 +81,8 @@ func _ready() -> void:
 		DisplayServer.screen_get_refresh_rate(), Engine.max_fps, str(DisplayServer.window_get_size())])
 	perf = Perf.new()
 	add_child(perf)
+	# G7：iOS MetalFX 空间超分（Gfx 在 gfx-godot 的分支里，合并前没有就跳过），要在第一次 perf.apply 之前设好
+	Ui.set_metalfx(Save.metalfx and Ui.metalfx_ok())
 	perf.setup(Save.quality)
 	perf.step_changed.connect(_perf_step)
 	car = Car.new()
@@ -113,6 +116,9 @@ func _ready() -> void:
 	items.car = car
 	add_child(items)
 	items.message.connect(func(s: String, k: int): ui.item_msg(s, k))
+	# 竞速最快圈纪录：race-godot 的检查点计圈每拿到一圈发 Score.race_lap(秒, 第几圈)（合并前没有这个信号）
+	if score.has_signal("race_lap"):
+		score.connect("race_lap", _on_race_lap)
 	referee = Referee.new()
 	referee.name = "Referee"
 	referee.main = self
@@ -214,9 +220,9 @@ func _perf_step() -> void:
 func free_map() -> bool:
 	return world != null and world.meta.get("free", false)
 
-# 单机三圈竞速进行中（本机裁判查加速 / 进度用）
+# 单机三圈竞速进行中（不含游乐场，同 UE ApexReferee：自由图 TrackLenM = 0）。本机裁判的竞速检查由 race-godot 按 score.race.on 判，这里只给测试用
 func solo_race() -> bool:
-	return cur_mode == 2 and not net_on() and car.auto == null and (st == St.PLAY or st == St.COUNT)
+	return cur_mode == 2 and not free_map() and not net_on() and car.auto == null and (st == St.PLAY or st == St.COUNT)
 
 # 声音四个滑条 → Sfx（主音量 0 = 静音，旧的“声音 关”）
 func apply_audio() -> void:
@@ -249,6 +255,7 @@ func load_map(i: int) -> void:
 	loaded_map = i
 	score.map_id = String(GameData.MAPS[i]["id"])
 	lights_on = bool(world.wx["night"])
+	cam.world = world
 	car.track = world.track
 	car.wall_lat = float(world.meta.get("wall", 0.0))
 	car.free_roam = free_map()
@@ -319,6 +326,7 @@ func start_race(auto: bool) -> void:
 	fx.clear()
 	score.reset()
 	score.laps_total = 3 if cur_mode == 2 else 0
+	race_best = 0.0
 	# 新的一局：本机裁判的分、“本次成绩无效”清零
 	referee.new_session()
 	car.assist = Save.assist
@@ -495,11 +503,20 @@ func _commit_records(finished: bool) -> int:
 		Save.record("peak", score.peak, false, false)
 	if score.max_mult > 1.0:
 		Save.record("combo", score.max_mult, false, false)
-	if cur_mode == 2 and score.best_lap > 0.1 and Save.record(GameData.rec_key(mi, GameData.LAP_KEY), score.best_lap, true, false):
+	var lap := best_race_lap()
+	if cur_mode == 2 and lap > 0.1 and Save.record(GameData.rec_key(mi, GameData.LAP_KEY), lap, true, false):
 		flags |= REC_LAP
 	if flags != 0 or score.peak > 0.0:
 		Save.store()
 	return flags
+
+# 这一局竞速的最快圈：有 Score.race_lap 信号（race-godot 的检查点计圈）就用它报的圈，没有就用 score.best_lap
+func best_race_lap() -> float:
+	return race_best if score.has_signal("race_lap") else score.best_lap
+
+func _on_race_lap(sec: float, _lap_no: int) -> void:
+	if sec > 0.0 and (race_best <= 0.0 or sec < race_best):
+		race_best = sec
 
 func _finish() -> void:
 	score.bank()
@@ -511,7 +528,7 @@ func _finish() -> void:
 	var why := Referee.session_void
 	if why == "" and Guard.tampered != "":
 		why = Referee.tamper_reason()
-	ui.result = {"total": score.total, "best": score.best, "peak": score.peak, "combo": score.max_mult, "time": score.time, "lap": score.best_lap,
+	ui.result = {"total": score.total, "best": score.best, "peak": score.peak, "combo": score.max_mult, "time": score.time, "lap": best_race_lap(),
 		"laps": score.laps_total, "mode": cur_mode, "map": Save.map, "flags": flags, "record": flags != 0, "void": why}
 	ui.result_t = 0.0
 	ui.screen = "result"
@@ -673,7 +690,10 @@ func _unhandled_input(ev: InputEvent) -> void:
 					go_back()
 			KEY_ENTER, KEY_KP_ENTER:
 				match ui.screen:
-					"menu": _on_action("start")
+					"menu":
+						# “退出游戏？”开着时回车只给框里的焦点按钮用（ui.gd 的导航），不在框后面开局
+						if not ui.quit_modal:
+							_on_action("start")
 					"pause": _on_action("resume")
 					"result": _on_action("restart")
 	# 手柄（D2，照 UE；手机接手柄时同样生效）：A / X 手刹、RT 油门、LT 刹车、左摇杆转向（ui._read_controls）；
@@ -683,7 +703,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			JOY_BUTTON_START:
 				if ui.screen == "play" or ui.screen == "pause":
 					go_back()
-				elif ui.screen == "menu":
+				elif ui.screen == "menu" and not ui.quit_modal:
 					_on_action("start")
 			JOY_BUTTON_BACK:
 				if playing:
@@ -905,6 +925,12 @@ func _on_action(id: String) -> void:
 		"set_fps":
 			Save.show_fps = v == 1
 			Save.store()
+		"set_mfx":
+			# G7：iOS MetalFX 空间超分（这一行只在 Gfx.metalfx_ok() 时显示）
+			Save.metalfx = v == 1 and Ui.metalfx_ok()
+			Ui.set_metalfx(Save.metalfx)
+			perf.apply()
+			Save.store()
 		"set_snd":
 			# 旧的声音开关 = 主音量 0 / 100
 			Save.vol_master = 1.0 if v == 1 else 0.0
@@ -940,6 +966,8 @@ func _restore_defaults(tab: int) -> void:
 				_on_action("set_q:1")
 			Save.show_fps = false
 			Save.map_heading = false
+			if Save.metalfx:
+				_on_action("set_mfx:0")
 			if Desk.active and not Save.fullscreen:
 				_on_action("set_full:1")
 		1:
@@ -2370,6 +2398,7 @@ func _v214_ui_tests() -> void:
 	# 用 main 的 score（影子是全局按名字存的，另建一个 Score 会让两边的影子打架）
 	var sc := score
 	sc.reset()
+	sc.wall_cd = 0.0          # reset() 不清擦墙冷却：前面开局时若刚擦过墙，这里的 +500 会被冷却挡掉
 	sc.drifting = true
 	sc.current = 1000.0
 	sc.mult = 2.0
@@ -2402,6 +2431,7 @@ func _v214_ui_tests() -> void:
 	score.peak = 47.0
 	score.max_mult = 3.5
 	score.best_lap = 150.0
+	_on_race_lap(150.0, 1)     # 合并 race-godot 以后纪录读 Score.race_lap 报的圈
 	score.time = 455.0
 	score.finished = true
 	await ticks(2)
@@ -2409,7 +2439,7 @@ func _v214_ui_tests() -> void:
 	_ck(st == St.RESULT and ui.screen == "result" and (int(ui.result.get("flags", 0)) & (REC_SINGLE | REC_LAP)) == (REC_SINGLE | REC_LAP), "冲线 → 结算：%s" % str(ui.result))
 	_ck(is_equal_approx(float(Save.best.get(lk, 0.0)), 150.0) and is_equal_approx(float(Save.best.get("single", 0.0)), 2100.0) and is_equal_approx(float(Save.best.get("combo", 0.0)), 3.5)
 		and String(Save.best_meta.get(lk, {}).get("car", "")) == String(car.info["id"]), "纪录：最快圈（%s）%s、最佳单漂 %s、最高倍率 %s" % [lk, str(Save.best.get(lk)), str(Save.best.get("single")), str(Save.best.get("combo"))])
-	_ck(not Referee.record_ok(lk, 20.0, {"car": "HeroCar"}) and Referee.record_ok(lk, 150.0, {"car": "HeroCar"}) and not Referee.record_ok("combo", 6.0) and not Referee.record_ok("peak", 200.0),
+	_ck(not Referee.record_ok(lk, 5.0, {"car": "HeroCar"}) and Referee.record_ok(lk, 150.0, {"car": "HeroCar"}) and not Referee.record_ok("combo", 6.0) and not Referee.record_ok("peak", 200.0),
 		"纪录的上下限：最快圈按 L_min 和车型查下限，倍率 ≤ 5、角度 ≤ 180")
 	_ck(ui._grade(ui.result) in ["S", "A", "B", "C"], "评级 %s" % ui._grade(ui.result))
 	# 自由漂移：离开时写总分（同 UE CommitSessionRecord）
