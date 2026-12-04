@@ -5210,6 +5210,8 @@ func _bench() -> void:
 	add_child(probe)
 	# 全部地图（规格14 §0：新图的帧数不低于老图平均，两张新图也要跑）
 	for mi in GameData.MAPS.size():
+		if probe.skip_map(mi):
+			continue
 		load_map(mi)
 		goto_menu()
 		st = St.PLAY
@@ -5241,8 +5243,11 @@ func _bench() -> void:
 		dts.sort()
 		print("[BENCH] %s 帧数 %d 平均 %.2fms(%.0ffps) 中位 %.2f 99%% %.2f 最差 %.1f | 渲染CPU %.2f GPU %.2f | 窗口 %s 3D 比例 %.2f draws %d 三角形 %d" % [GameData.MAPS[mi]["id"], n, sum / n, 1000.0 * n / sum, dts[n / 2], dts[int(n * 0.99)], dts[n - 1], rc / n, rg / n, str(DisplayServer.window_get_size()), perf.fixed_scale, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
 		print(px)
+		if probe.full_run():
+			print(await probe.hud_ab(self, rid, String(GameData.MAPS[mi]["id"])))
 		car.stop_auto(false)
-	await probe.car_pool_mem(self)
+	if probe.full_run():
+		await probe.car_pool_mem(self)
 	get_tree().quit(0)
 
 # 规格14 §2.6 / §2.7：离路的地方各拍几张（地形按相机分块、全区域的树、地形碰撞）。车放到离路几十到两百米的地形上，

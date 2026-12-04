@@ -452,11 +452,23 @@ jobs:
           python3 scripts/bench_base_patch.py "$RUNNER_TEMP/base/game" game/scripts/bench_probe.gd
           "$G" --headless --path "$RUNNER_TEMP/base/game" --import > "$OUT/logs/base-import.log" 2>&1 || true
           run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
-          for r in 1 2; do
-            run 300 "$OUT/logs/ab-new-$r.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
-            run 300 "$OUT/logs/ab-base-$r.log" "$G" --path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
+          NEW=(--path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
+          BASE=(--path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
+          # 先各跑一遍全部地图：[BENCHX] 每帧分脚本 / 渲染 / 物理等、[BENCHHUD] 界面开 / 关、[BENCHMEM] 随机效果车模池的内存
+          run 420 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
+          run 300 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
+          # 再一张图一张图交替（新 / 旧 / 旧 / 新，每次 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
+          for mi in 0 1 2 3; do
+            k=0
+            for side in new base base new; do
+              k=$((k + 1))
+              if [ "$side" = new ]; then run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi
+              else run 150 "$OUT/logs/ab-m$mi-$k-base.log" "$G" "${BASE[@]}" --benchmap=$mi; fi
+            done
           done
-          for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep -E "\[BENCH(X|MEM)?\]" "$f" || tail -5 "$f"; done
+          # 两张新图只有新版：跑两遍（规格14 §0：不慢于老图平均）
+          for mi in 4 5; do for k in 1 2; do run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi; done; done
+          for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep -E "\[BENCH(X|MEM|HUD)?\]" "$f" || tail -5 "$f"; done
 
       - uses: actions/upload-artifact@v6
         if: always()

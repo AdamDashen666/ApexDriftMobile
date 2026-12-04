@@ -133,6 +133,67 @@ static func mem_line() -> String:
 	return "内存 静态 %.1f MB（峰值 %.1f）显存 %.1f MB（纹理 %.1f 缓冲 %.1f）对象 %d 节点 %d 资源 %d" % [float(d["static"]), float(d["static_max"]),
 		float(d["video"]), float(d["tex"]), float(d["buf"]), int(d["objs"]), int(d["nodes"]), int(d["res"])]
 
+# --bench --benchmap=N：只跑第 N 张图（CI 的 A/B 按图交替 新 / 旧 / 旧 / 新，机器快慢的变化两边一样），不量 HUD 开关和车模池内存
+static func bench_map() -> int:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--benchmap="):
+			return int(a.substr(11))
+	return -1
+
+func skip_map(mi: int) -> bool:
+	var b := bench_map()
+	return b >= 0 and mi != b
+
+func full_run() -> bool:
+	return bench_map() < 0
+
+# 界面（HUD）开 / 关：同一段自动漂移（每段 seek 回 SEEK_T 秒、追车镜头、不开运镜，两边的运镜不一样），开关开 / 关关开各量 HUD_US。
+# 关掉 HUD 的那两段就是“只有 3D 和脚本”的帧时间，两边一比能分出新增的帧时间有多少在界面上
+const SEEK_T := 3.0
+const HUD_US := 3000000
+
+func hud_ab(m: Node, vrid: RID, tag: String) -> String:
+	var car: Node = m.get("car")
+	var cam: Node = m.get("cam")
+	var ui: CanvasItem = m.get("ui")
+	var auto: Variant = car.get("auto") if car != null else null
+	if auto == null or ui == null or cam == null:
+		return "[BENCHHUD] %s 没有自动漂移 / 界面，跳过" % tag
+	var dir0: Variant = cam.get("director")
+	cam.set("director", false)
+	var res := {true: [], false: []}
+	for on in [true, false, false, true]:
+		auto = car.get("auto")
+		if auto == null:
+			break
+		auto.call("seek", SEEK_T)
+		cam.call("snap")
+		ui.visible = on
+		for i in 20:
+			await get_tree().process_frame
+		begin(vrid)
+		var ts := Time.get_ticks_usec()
+		while Time.get_ticks_usec() - ts < HUD_US:
+			await get_tree().process_frame
+		stop()
+		(res[on] as Array).append(result())
+	ui.visible = true
+	cam.set("director", dir0)
+	var out := "[BENCHHUD] %s" % tag
+	for on in [true, false]:
+		var rs: Array = res[on]
+		if rs.is_empty():
+			continue
+		var s := {}
+		for k in ["ms", "proc", "rend", "other", "rcpu", "draws", "prims"]:
+			var v := 0.0
+			for r in rs:
+				v += float((r as Dictionary)[k])
+			s[k] = v / float(rs.size())
+		out += " | HUD %s %.2fms 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f draws %.0f 三角形 %.0f" % ["开" if on else "关", float(s["ms"]), float(s["proc"]),
+			float(s["rend"]), float(s["other"]), float(s["rcpu"]), float(s["draws"]), float(s["prims"])]
+	return out
+
 # 随机效果的车模池（ChaosWorld._cv_prewarm，两边都有）：大换车预载（v2.14，每种车 1 辆）和路人车预热（每种车 3 辆）各多占多少内存。
 # 在当前地图上量；建的车模是隐藏的，量完留在池里（跑分到此结束）
 func car_pool_mem(m: Node) -> void:

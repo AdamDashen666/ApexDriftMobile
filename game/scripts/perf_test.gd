@@ -12,9 +12,9 @@ const BenchProbe := preload("res://scripts/bench_probe.gd")
 const SEEK := [4.0, 12.0]
 const SEG_US := 1500000
 const WARM := 20
-# all = 全开；其余每项 = 只关这一样
-const ITEMS := ["all", "terrain", "tree_near", "tree_mid", "tree_far", "glb_far", "glb_rest", "props", "obs_vis", "clutter", "scatter",
-	"env", "shadow", "lava", "a2c", "road", "car", "hud", "scripts", "obst"]
+# all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
+const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_imp_scissor", "v_lod45", "terrain", "props", "scatter",
+	"env", "shadow", "lava", "scripts", "car"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -33,6 +33,9 @@ const NOTE := {
 	"road": "G6 路面法线贴图 + 新图的路灯光斑（换成不带法线的路面着色器）",
 	"car": "自己的车（车模、清漆车漆）",
 	"hud": "界面 HUD（含小地图、检查点 HUD）",
+	"hud_batch": "HUD 形状合批（canvas_batch.gd；关 = 原来每个弧 / 圆 / 多边形各一个 draw call）",
+	"v_imp_scissor": "候选：树的中格 / 远格 impostor 改回 alpha scissor（近处低模的树叶照旧 alpha-to-coverage）",
+	"v_lod45": "候选：树的近处低模 60 m → 45 m（G8 掉帧减负的距离）",
 	"scripts": "随机效果 / 道具 / 特效节点的 _process（chaos、items、fx）",
 	"obst": "可撞障碍的碰撞池（obstacle_pool.gd，物理）",
 }
@@ -170,7 +173,7 @@ static func _director_ab(m, probe: Node, vrid: RID, id: String) -> void:
 			await m.get_tree().process_frame
 		probe.call("begin", vrid)
 		var ts := Time.get_ticks_usec()
-		while Time.get_ticks_usec() - ts < 6000000:
+		while Time.get_ticks_usec() - ts < 4000000:
 			await m.get_tree().process_frame
 		probe.call("stop")
 		var r: Dictionary = probe.call("result")
@@ -247,11 +250,18 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 			w.sun.shadow_enabled = on
 		"lava", "a2c", "road":
 			_swap(item, off)
+		"v_imp_scissor":
+			_swap("a2c", off, [w.imp_mid, w.imp_far])
+		"v_lod45":
+			w.set_tree_lod(45.0 if off else 60.0 * w.dist_mul)
 		"car":
 			if m.car.vis != null:
 				m.car.vis.visible = on
 		"hud":
 			m.ui.visible = on
+		"hud_batch":
+			CanvasBatch.enabled = on
+			m.ui.queue_redraw()
 		"scripts":
 			var pm := Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
 			for n in [m.chaos, m.items, m.fx]:
@@ -295,8 +305,8 @@ static func _add_mat(seen: Dictionary, mat: Variant) -> void:
 		seen[sm.get_instance_id()] = sm
 
 # 换着色器：off 时换成去掉那一样的版本（同名 uniform 的值留在材质上），否则换回原来的
-static func _swap(kind: String, off: bool) -> void:
-	for x in _mats_cache:
+static func _swap(kind: String, off: bool, only: Array = []) -> void:
+	for x in (only if not only.is_empty() else _mats_cache):
 		var mat := x as ShaderMaterial
 		if mat == null:
 			continue

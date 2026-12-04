@@ -27,10 +27,11 @@ def main() -> int:
     # (锚点, 插入的行, 插在锚点前 / 后)
     edits = [
         ("\tRenderingServer.viewport_set_measure_render_time(rid, true)\n", "\tvar probe := BenchProbe.new()\n\tadd_child(probe)\n", "after"),
+        ("\tfor mi in 4:\n", "\t\tif probe.skip_map(mi):\n\t\t\tcontinue\n", "after"),
         ("\t\tvar dts: Array[float] = []\n", "\t\tprobe.begin(rid)\n", "before"),
         ("\t\tvar n := dts.size()\n", "\t\tvar px := probe.finish(String(GameData.MAPS[mi][\"id\"]))\n", "before"),
-        ("\t\tcar.stop_auto(false)\n", "\t\tprint(px)\n", "before"),
-        ("\tget_tree().quit(0)\n", "\tawait probe.car_pool_mem(self)\n", "before"),
+        ("\t\tcar.stop_auto(false)\n", "\t\tprint(px)\n\t\tif probe.full_run():\n\t\t\tprint(await probe.hud_ab(self, rid, String(GameData.MAPS[mi][\"id\"])))\n", "before"),
+        ("\tget_tree().quit(0)\n", "\tif probe.full_run():\n\t\tawait probe.car_pool_mem(self)\n", "before"),
     ]
     for anchor, ins, where in edits:
         if body.count(anchor) != 1:
