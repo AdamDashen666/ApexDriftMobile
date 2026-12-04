@@ -278,6 +278,8 @@ jobs:
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[perf]') && 95 || 70 }}
     env:
       PERF_RUN: ${{ contains(github.event.head_commit.message, '[perf]') && github.event_name != 'workflow_dispatch' }}
+      # [perf] [gfxonly]：只拍 Metal 的画质对比图（--gfxshots，六张图第一种天气的追车 / 路外两个机位），不跑 --perfbench 和 A/B
+      GFX_ONLY: ${{ contains(github.event.head_commit.message, '[gfxonly]') }}
     steps:
       - uses: actions/checkout@v5
 
@@ -428,8 +430,18 @@ jobs:
 
       # 跑分排查（[perf] 提交，perf_test.gd）：每张图白天，v2.14 新增 / 改过的东西逐项关掉各量四段（正序 + 倒序两轮 × 自动漂移两个时刻），
       # 和全开比；每帧分脚本 / 渲染 / 物理等三段；场景清单（各类节点、实例、三角形、内存）；最后运镜开 / 关对比。约 20 分钟
+      - name: Graphics A/B shots (Metal, perf run)
+        if: env.PERF_RUN == 'true' && env.GFX_ONLY == 'true'
+        run: |
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          mkdir -p "$OUT/screenshots/gfx"
+          run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
+          run 900 "$OUT/logs/metal-gfxshots.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/screenshots/gfx" --gfxlite --gfxmaps=0,1,2,3,4,5
+          grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT" "$OUT/logs/metal-gfxshots.log" | grep -v "\[APEX\] shot" | head -80 || true
+          ls "$OUT/screenshots/gfx" | wc -l
+
       - name: Perf bench (Metal)
-        if: env.PERF_RUN == 'true'
+        if: env.PERF_RUN == 'true' && env.GFX_ONLY != 'true'
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
           system_profiler SPDisplaysDataType | head -20; sysctl -n machdep.cpu.brand_string
@@ -443,7 +455,7 @@ jobs:
       # 基线固定为 v2.13 的提交 4a224d6（已在 origin/main 上；game/ 和 e8b0abc 一样，之后只改过文档和 Python 参考端），合进 main 以后照样能比；v2.14 发布后改基线或删掉这一步。
       # 只出数（ab-*.log 和下面的汇总），不拦后面的步骤
       - name: Bench A/B vs v2.13 (Metal)
-        if: startsWith(github.ref_name, 'v214-') || github.ref_name == 'main'
+        if: (startsWith(github.ref_name, 'v214-') || github.ref_name == 'main') && env.GFX_ONLY != 'true'
         continue-on-error: true
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
