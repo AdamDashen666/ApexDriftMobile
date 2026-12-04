@@ -6,7 +6,7 @@
 
 ## 重新导出
 `python Tools/mobile/build_maps.py <game/assets> sky data ui Ginrei Hoshi`（Python 3.11 带 scipy / cv2；约 1 分钟），再 `python Tools/mobile/write_imports.py <game>`。
-第二轮（障碍模型 / 雪墙 / 山环，脚本已改、等协调通知一次重导出）：
+第二轮（障碍模型 / 雪墙 / 山环）：富士、红枫、黑潮、游乐场、银岭峠已按 scenery 641fbc7 / e824461 的数据重导（obs_vis 全 0，富士桥墩 / 黑潮发夹弯集装箱 / 银岭峠螺旋桥墩都不在行车包络里）；星汐湾等 city 改完再导：
 1. `blender -b --factory-startup -P Tools/mobile/build_props_v214.py -- <game/assets>`（Blender 5.2.2，路径见 UE 的 important.md）：PolyHaven 的石头 / 海崖 / 岸吊减面成移动版道具；
 2. `python Tools/mobile/build_maps.py <game/assets> tex props Fuji Momiji Kuro Train Ginrei Hoshi`（`tex` 多出 snow_n.png，`props` 把 UE Custom OBJ 转成道具 + 40 尺集装箱三色）；
 3. `write_imports.py`（snow_n.png 走 ASTC 高质量）。
