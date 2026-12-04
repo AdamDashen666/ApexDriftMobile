@@ -465,9 +465,9 @@ jobs:
               if [ "$side" = new ]; then run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi
               else run 150 "$OUT/logs/ab-m$mi-$k-base.log" "$G" "${BASE[@]}" --benchmap=$mi; fi
             done
+            # 两张新图只有新版（规格14 §0：不慢于老图平均）：每张老图之后各跑一遍，和老图的新版分布在同一段时间里（机器忽快忽慢对两边一样）
+            for nm in 4 5; do run 150 "$OUT/logs/ab-m$nm-$((mi + 1))-new.log" "$G" "${NEW[@]}" --benchmap=$nm; done
           done
-          # 两张新图只有新版：跑两遍（规格14 §0：不慢于老图平均）
-          for mi in 4 5; do for k in 1 2; do run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi; done; done
           for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep -E "\[BENCH(X|MEM|HUD)?\]" "$f" || tail -5 "$f"; done
 
       - uses: actions/upload-artifact@v6

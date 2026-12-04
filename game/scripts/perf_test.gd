@@ -13,8 +13,8 @@ const SEG_US := 1300000
 const WARM := 15
 const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
-const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_imp_scissor", "v_lod45", "terrain", "props", "scatter",
-	"glow", "fog_ap", "tonemap", "shadow", "lava", "scripts", "car"]
+const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_imp_scissor", "v_leaf_ring", "v_lod45", "terrain", "props", "clutter",
+	"scatter", "glow", "fog_ap", "tonemap", "shadow", "lava", "scripts", "p_ui", "p_main", "p_car", "car"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -38,8 +38,12 @@ const NOTE := {
 	"hud": "界面 HUD（含小地图、检查点 HUD）",
 	"hud_batch": "HUD 形状合批（canvas_batch.gd；关 = 原来每个弧 / 圆 / 多边形各一个 draw call）",
 	"v_imp_scissor": "候选：树的中格 / 远格 impostor 改回 alpha scissor（近处低模的树叶照旧 alpha-to-coverage）",
+	"v_leaf_ring": "候选：近处低模只有 30 m 内的树叶用 alpha-to-coverage，30–70 m 的外圈用 alpha scissor（World.leaf_a2c_r）",
 	"v_lod45": "候选：树的近处低模 60 m → 45 m（G8 掉帧减负的距离）",
 	"scripts": "随机效果 / 道具 / 特效节点的 _process（chaos、items、fx）",
+	"p_ui": "查脚本时间：界面的 _process（读操作、HUD 平滑值、60 Hz 重画请求；关 HUD 只停画，这个照跑）",
+	"p_main": "查脚本时间：main 的 _process（world.follow：近处树重选、降雪跟随；检查点标记）",
+	"p_car": "查脚本时间：自己车的 _process（车模 / 轮子的外观更新）",
 	"obst": "可撞障碍的碰撞池（obstacle_pool.gd，物理）",
 }
 
@@ -290,6 +294,10 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 			_swap(item, off)
 		"v_imp_scissor":
 			_swap("a2c", off, [w.imp_mid, w.imp_far])
+		"v_leaf_ring":
+			w.leaf_a2c_r = 30.0 if off else World.LEAF_A2C_R
+			if w.tree_c.is_finite():
+				w._tree_update(w.tree_c, true)
 		"v_lod45":
 			w.set_tree_lod(45.0 if off else 60.0 * w.dist_mul)
 		"car":
@@ -300,6 +308,13 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 		"hud_batch":
 			CanvasBatch.enabled = on
 			m.ui.queue_redraw()
+		"p_ui":
+			m.ui.set_process(on)
+		"p_main":
+			m.set_process(on)
+			w.follow(m.car.visual_xf().origin)     # seek 之后近处的树先按新机位选一次（之后这段里不再跟）
+		"p_car":
+			m.car.set_process(on)
 		"scripts":
 			var pm := Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
 			for n in [m.chaos, m.items, m.fx]:

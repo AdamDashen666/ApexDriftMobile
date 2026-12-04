@@ -38,6 +38,20 @@ static func no_lava_shader(s: Shader) -> Shader:
 static func lava_orig(s: Shader) -> Shader:
 	return _lava_orig.get(s.get_instance_id(), s)
 
+# LEAF / IMPOSTOR 的 alpha scissor 版（v214-perf，= v2.13 的画法）：用了 alpha-to-coverage 的材质引擎放进 alpha 队列
+#（从后往前画、开混合，叠在一起的树叶层层都要算），树多的图很费。按 mip 级放大 alpha（mip_k，v2.13 树叶 0.22、impostor 0.25），
+# 门槛 = 原来的 scissor + edge（树叶 0.42、impostor 0.38，和 alpha-to-coverage 的 50% 覆盖同一条边）。走不透明队列、照样投影
+static func scissor_code(code: String, mip_k: float) -> String:
+	var re := RegEx.new()
+	re.compile("ALPHA = t\\.a;\\s*ALPHA_SCISSOR_THRESHOLD = ([0-9.]+);\\s*ALPHA_ANTIALIASING_EDGE = ([0-9.]+);\\s*ALPHA_TEXTURE_COORDINATE = [^;]+;")
+	var m := re.search(code)
+	if m == null or not code.contains(", alpha_to_coverage"):
+		push_error("Mats.scissor_code：着色器里找不到 alpha-to-coverage 那几行")
+		return code
+	var th := float(m.get_string(1)) + float(m.get_string(2))
+	var a := "ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * %.2f);\n\tALPHA_SCISSOR_THRESHOLD = %.2f;" % [mip_k, th]
+	return (code.substr(0, m.get_start()) + a + code.substr(m.get_end())).replace(", alpha_to_coverage", "")
+
 static func _shader(name: String, code: String) -> Shader:
 	if not cache.has("sh_" + name):
 		if code.contains("global uniform"):

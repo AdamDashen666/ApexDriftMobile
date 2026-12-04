@@ -41,9 +41,11 @@ const TREE_FAR := 512.0
 const TREE_STEP := 10.0
 var tree_data := PackedFloat32Array()   # trees.bin：每棵 8 个数 x, y, z（UE 米）, yaw, scale, 树种, 变体, 远处保留
 var tree_idx := {}                      # Vector2i(32 m 格) -> Array[int]
-var tree_near := {}                     # 树种 × 4 + 象限 -> MultiMeshInstance3D（近处低模）
+var tree_near := {}                     # (树种 × 4 + 象限) × 2 + 外圈 -> MultiMeshInstance3D（近处低模；外圈 = leaf_a2c_r 以外、树叶 alpha scissor）
 var tree_c := Vector3(INF, INF, INF)    # 上次选近处低模时的镜头位置
 var tree_lod := 60.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
+const LEAF_A2C_R := 0.0
+var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
 var _tree_lod_used := 0.0
 var imp_mid: ShaderMaterial
@@ -584,9 +586,19 @@ static func _tint(sp: int, variant: int, hash_v: float) -> Color:
 	var l := 0.88 + 0.24 * hash_v
 	return Color(c.r * l, c.g * l, c.b * l)
 
-func _tree_mesh(sp: String) -> Mesh:
-	if _qm.has(sp):
-		return _qm[sp]
+func _tree_mesh(sp: String, scissor := false) -> Mesh:
+	var key := sp + ("|s" if scissor else "")
+	if _qm.has(key):
+		return _qm[key]
+	if scissor:
+		# 同一个网格、树叶换成 alpha scissor 版（Mats.scissor_code，v214-perf；树皮材质共用）：近处低模的外圈用（leaf_a2c_r）
+		var m2: Mesh = _tree_mesh(sp).duplicate()
+		for s in m2.get_surface_count():
+			var lm := m2.surface_get_material(s) as ShaderMaterial
+			if lm != null:
+				m2.surface_set_material(s, Mats.make("leaf_s", Mats.scissor_code(Mats.LEAF, 0.22), {"tex": lm.get_shader_parameter("tex"), "frost": lm.get_shader_parameter("frost")}))
+		_qm[key] = m2
+		return m2
 	var scn: PackedScene = load("res://assets/flora/%s.glb" % sp)
 	var root := scn.instantiate()
 	var mi: MeshInstance3D = root.find_children("*", "MeshInstance3D", true, false)[0]
@@ -638,10 +650,12 @@ func _trees(dir: String) -> void:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
 	var mids := {}
 	var fars := {}
+	var sps := {}
 	for t in cnt:
 		var b := t * 8
 		var x := tree_data[b]
 		var y := tree_data[b + 1]
+		sps[int(tree_data[b + 5])] = true
 		var k1 := Vector2i(floori(x / TREE_IDX), floori(y / TREE_IDX))
 		if not tree_idx.has(k1):
 			tree_idx[k1] = []
@@ -662,6 +676,10 @@ func _trees(dir: String) -> void:
 	for k in fars:
 		var mi := _imp_cell(fars[k], k, TREE_FAR, true, cross, rect)
 		mi.visibility_range_end = far_r + TREE_FAR * 0.75
+	# 近处低模外圈用 alpha scissor 时（leaf_a2c_r > 0），两种树叶的网格载图时就建好：建的时候要从显存读回网格（Mesh.duplicate），比赛中第一次用到才建会卡一下
+	if leaf_a2c_r > 0.0:
+		for sp in sps:
+			_tree_mesh(GameData.TREE_ORDER[int(sp)], true)
 
 func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, rect: Array) -> MultiMeshInstance3D:
 	var ctr := Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size)
@@ -726,6 +744,8 @@ func _tree_update(cam: Vector3, force := false) -> void:
 	tree_c = cam
 	_tree_lod_used = lod
 	var r := lod + TREE_STEP
+	# 树叶用 alpha-to-coverage 的内圈（leaf_a2c_r > 0 时；重选时离镜头 leaf_a2c_r + TREE_STEP 以内，所以镜头到下次重选前 leaf_a2c_r 内一直是它），外圈 alpha scissor
+	var ra := leaf_a2c_r + TREE_STEP if leaf_a2c_r > 0.0 else INF
 	var lists := {}
 	for cx in range(floori((cam.x - r) / TREE_IDX), floori((cam.x + r) / TREE_IDX) + 1):
 		for cz in range(floori((cam.z - r) / TREE_IDX), floori((cam.z + r) / TREE_IDX) + 1):
@@ -735,8 +755,10 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			for t in tree_idx[key]:
 				var b: int = t * 8
 				var p := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
-				if p.distance_to(cam) < r:
-					var qk := int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)
+				var d := p.distance_to(cam)
+				if d < r:
+					# 键 = (树种 × 4 + 象限) × 2 + 外圈
+					var qk := (int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)) * 2 + int(d >= ra)
 					if not lists.has(qk):
 						lists[qk] = []
 					lists[qk].append(t)
@@ -745,14 +767,14 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			(tree_near[qk] as MultiMeshInstance3D).multimesh.visible_instance_count = 0
 	for qk in lists:
 		var l: Array = lists[qk]
-		var sp: int = qk >> 2
+		var sp: int = qk >> 3
 		var mi: MultiMeshInstance3D = tree_near.get(qk)
 		if mi == null:
 			mi = MultiMeshInstance3D.new()
 			var mm0 := MultiMesh.new()
 			mm0.transform_format = MultiMesh.TRANSFORM_3D
 			mm0.use_custom_data = true
-			mm0.mesh = _tree_mesh(GameData.TREE_ORDER[sp])
+			mm0.mesh = _tree_mesh(GameData.TREE_ORDER[sp], (qk & 1) == 1)
 			mi.multimesh = mm0
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			tree_root.add_child(mi)
