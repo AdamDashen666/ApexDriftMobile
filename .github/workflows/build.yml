@@ -458,10 +458,11 @@ jobs:
           # 先各跑一遍全部地图：[BENCHX] 每帧分脚本 / 渲染 / 物理等、[BENCHHUD] 界面开 / 关、[BENCHMEM] 随机效果车模池的内存
           run 420 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
           run 300 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
-          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧，载入后先开 4 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
+          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧 / 旧 / 新，载入后先开 6 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
+          #（虚拟机偶尔有一遍整体慢三四成的离群值，每边四遍、按中位数比）
           for mi in 0 1 2 3; do
             k=0
-            for side in new base base new new base; do
+            for side in new base base new new base base new; do
               k=$((k + 1))
               if [ "$side" = new ]; then run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi
               else run 150 "$OUT/logs/ab-m$mi-$k-base.log" "$G" "${BASE[@]}" --benchmap=$mi; fi

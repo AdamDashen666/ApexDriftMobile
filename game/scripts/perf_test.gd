@@ -17,9 +17,12 @@ const JUMP_US := 1500000        # 换到另一个 seek 时刻后先开这么久�
 const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
 # glb:名字前缀 = map.glb 里这个前缀的网格（只在有的图上量）；这张图上不适用的项（白天的泛光、没有近处树……）跳过
-const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
+# r_ 开头的是“撤销这一项改动”（量这一项省了多少）。CI 47277300118 跑过全部逐项（hud / 树 / 道具 / 星汐湾的各种网格 / 泛光级数 / 脚本……），
+# 这一版只量改动本身和星汐湾的泛光；要逐项全量就用 --perfitems= 指定，或把 ALL_ITEMS 换回 ITEMS
+const ITEMS := ["all", "hud_batch", "r_imp_a2c", "r_lava", "glow", "r_bicubic", "v_glow1", "v_glow2"]
+const ALL_ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
 	"glb:Refl", "v_refl600", "glb:Bld", "glb:Sea", "glb:PolishNear", "glb:PolishFar", "glb:CableBeads", "glb:SnowWall", "glow", "v_glow2", "v_glow1", "fog_ap", "tonemap", "shadow",
-	"scripts", "p_ui", "p_main", "p_car"]
+	"scripts", "p_ui", "p_main", "p_car", "r_imp_a2c", "r_lava", "r_bicubic"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -46,6 +49,9 @@ const NOTE := {
 	"v_leaf_ring": "候选：近处低模只有 30 m 内的树叶用 alpha-to-coverage，30–70 m 的外圈用 alpha scissor（World.leaf_a2c_r）",
 	"v_glow2": "候选：手机夜里的泛光只开 2、3 级（第 4 级关掉，少一遍模糊）",
 	"v_glow1": "候选：手机夜里的泛光只开第 2 级（少两遍模糊）",
+	"r_imp_a2c": "撤销：树的 impostor 换回 alpha-to-coverage（v214-perf 改成了 alpha scissor）",
+	"r_lava": "撤销：读 lava 的材质换回带岩浆分支的原版（v214-perf 平时用去掉分支的）",
+	"r_bicubic": "撤销：泛光换回双三次放大（v214-perf 手机模式改成线性，= iOS 的引擎默认）",
 	"glb:Refl": "星汐湾湿路面上的灯光倒影（加法混合的长条）",
 	"v_refl600": "候选：灯光倒影 300–600 m 淡出（原来 900–1800 m）",
 	"glb:Bld": "星汐湾的楼（窗灯自发光）",
@@ -63,6 +69,8 @@ const NOTE := {
 }
 
 static var _orig := {}      # ShaderMaterial -> 原来的 Shader（lava / a2c / road 换着色器用）
+static var _imp_prod: Array = []   # r_imp_a2c：impostor 现在的着色器（中格、远格）
+static var _imp_a2c: Array = []    # r_imp_a2c：alpha-to-coverage 的原版
 static var _alt := {}       # "项|原 Shader 的 id" -> 换上去的 Shader
 static var _mats_cache: Array = []
 
@@ -88,7 +96,7 @@ static func bench(m) -> void:
 	var maps := _arg_list("--perfmaps=")
 	var only := _arg_list("--perfitems=")
 	var items: Array = []
-	for it in ITEMS:
+	for it in (ITEMS if only.is_empty() else ALL_ITEMS):
 		if only.is_empty() or it == "all" or only.has(String(it)):
 			items.append(it)
 	print("[PERF] 开始：窗口 %s 3D 比例 %.2f MSAA %d 画质 %d 车 %d | %s | %s" % [str(ws), float(m.perf.fixed_scale), int(m.get_viewport().msaa_3d),
@@ -109,6 +117,8 @@ static func bench(m) -> void:
 		_census(m, w)
 		_orig.clear()
 		_alt.clear()
+		_imp_prod = []
+		_imp_a2c = []
 		_mats_cache = _shader_mats(w)
 		# 每项先打开一下（换着色器的那几项第一次要编管线），再开始量
 		for it in items:
@@ -174,7 +184,7 @@ static func bench(m) -> void:
 					str(snappedf(float(_avg(h1[true] as Array)["ms"]), 0.01)), str(snappedf(float(_avg(h1[false] as Array)["ms"]), 0.01))])), String(NOTE.get(item, ""))])
 			row += " %s %+.1f%%" % [item, 100.0 * d / maxf(0.01, float(a0["ms"]))]
 		table.append(row)
-		_restore_all(m, w)
+		_restore_all(m, w, items)
 		if m.car.auto != null:
 			m.car.stop_auto(false)
 	for r in table:
@@ -344,6 +354,22 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 		"hud_batch":
 			CanvasBatch.enabled = on
 			m.ui.queue_redraw()
+		"r_imp_a2c":
+			if w.imp_mid == null or w.imp_far == null:
+				return
+			if _imp_prod.is_empty():
+				_imp_prod = [w.imp_mid.shader, w.imp_far.shader]
+				var s0 := Shader.new()
+				s0.code = World._imp_code(false)
+				var s1 := Shader.new()
+				s1.code = World._imp_code(true)
+				_imp_a2c = [s0, s1]
+			w.imp_mid.shader = _imp_a2c[0] if off else _imp_prod[0]
+			w.imp_far.shader = _imp_a2c[1] if off else _imp_prod[1]
+		"r_lava":
+			w.set_lava_shaders(off)
+		"r_bicubic":
+			RenderingServer.environment_glow_set_use_bicubic_upscale(off)
 		"p_ui":
 			m.ui.set_process(on)
 		"p_main":
@@ -375,8 +401,10 @@ static func _applies(_m, w: World, item: String) -> bool:
 	if item.begins_with("glb:"):
 		return not _glb_nodes(w, item.substr(4)).is_empty()
 	match item:
-		"glow", "v_glow2", "v_glow1":
+		"glow", "v_glow2", "v_glow1", "r_bicubic":
 			return w.env.glow_enabled
+		"r_imp_a2c":
+			return w.imp_mid != null
 		"v_refl600":
 			return not _glb_nodes(w, "Refl").is_empty()
 		"tree_near", "v_leaf_ring":
@@ -385,9 +413,10 @@ static func _applies(_m, w: World, item: String) -> bool:
 			return not w.get_tree().get_nodes_in_group(StringName("w_" + item)).is_empty()
 	return true
 
-static func _restore_all(m, w: World) -> void:
-	for it in ITEMS:
-		_toggle(m, w, String(it), false)
+static func _restore_all(m, w: World, items: Array) -> void:
+	for it in items:
+		if String(it) != "all":
+			_toggle(m, w, String(it), false)
 
 # 世界里所有几何体用到的 ShaderMaterial（material_override、表面覆盖材质、网格 / MultiMesh 网格的表面材质）
 static func _shader_mats(w: World) -> Array:

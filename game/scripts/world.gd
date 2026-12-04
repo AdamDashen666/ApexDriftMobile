@@ -1329,6 +1329,11 @@ func _post() -> void:
 	var night: bool = wx.get("night", false) and wx.get("glow", true)
 	var phone_glow := Gfx.on and night and not Desk.active and quality >= 1 and lod_k >= 1.0
 	env.glow_enabled = (on and not cheap) or phone_glow      # Mac 掉帧兜底（cheap_shadows）关泛光，色彩调整照旧
+	# 手机的泛光按线性放大（v214-perf）：引擎默认 rendering/environment/glow/upscale_mode = 双三次，.mobile = 线性，iOS / 安卓本来就是线性；
+	# 手机模式跑在桌面系统上（CI 的 macOS 跑分）时引擎按桌面默认走双三次，每个泛光级在整屏上多采样几次，星汐湾夜里每帧贵约 1 ms（47277300118）。
+	# 这里对齐成手机的，真机画面不变；Mac 版（Desk）不动
+	if not Desk.active:
+		RenderingServer.environment_glow_set_use_bicubic_upscale(false)
 	env.adjustment_enabled = adjust_base() or cx_gray > 0.0
 	if wx.is_empty():
 		return
