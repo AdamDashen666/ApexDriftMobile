@@ -2,22 +2,24 @@ class_name PerfTest
 extends RefCounted
 # 规格14 §0 跑分没达标的排查（v214-perf）：--perfbench（CI 的 Metal 虚拟显卡，同一进程）。
 # 每张图 0 号天气（老图和银岭峠是白天，星汐湾是夜里、开着 G10 泛光）、自动漂移、追车镜头（不开运镜：每段画面一样）。载入后先开 SETTLE_US（引擎后台编特化管线的那几秒不量），打一份场景清单，
-# 再把 v2.14 新增 / 改过的东西逐项关掉（v_ 开头的是候选改法，逐项打开），每项和紧挨着量的全开比：
-#   全开 / 关这项 / 关这项 / 全开（ABBA），每段 seek 到自动漂移的同一时刻（两个时刻按项轮流），先跑 WARM 帧再量 SEG_US。
-#   换到另一个时刻后先在那里开 JUMP_US 不量（CI 47261819300 里第一段常比后三段慢 1–4 ms：近处树重选、散布整片重建、新进视野的管线）。
+# 再把 v2.14 新增 / 改过的东西逐项关掉（v_ 开头的是候选改法，逐项打开），每项 seek 到自动漂移的一个时刻（两个时刻按项轮流）、先开 JUMP_US 不量，
+# 再快速交替量 FAST_US：全开 / 关这项每 BLOCK 帧换一次（切换后跳过 SKIP 帧），两种状态各自平均。
+# （以前是 全开 / 关 / 关 / 全开 四段各 1.3–2 秒：CI 虚拟机几秒里快慢差一倍，47261819300 / 47269296132 里不少项量出了不可能的正数。）
 # 帧时间按引擎信号分三段（bench_probe.gd）：脚本 / 渲染（含等 GPU）/ 物理等；虚拟显卡量不到 GPU 时间。
 # 可选参数：--perfmaps=0,2（只跑这几张图）、--perfitems=hud,lava（只跑这几项）
 
 const BenchProbe := preload("res://scripts/bench_probe.gd")
 const SEEK := [4.0, 12.0]
-const SEG_US := 2000000
-const WARM := 15
+const FAST_US := 8000000        # 每项快速交替量这么久
+const BLOCK := 8                # 每块量的帧数
+const SKIP := 3                 # 每次切换后先跳过的帧数（切换那一帧的额外工作不算）
 const JUMP_US := 1500000        # 换到另一个 seek 时刻后先开这么久再量（近处树重选、散布重建、新进视野的管线都在这里做完，不算进第一段）
 const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
 # glb:名字前缀 = map.glb 里这个前缀的网格（只在有的图上量）；这张图上不适用的项（白天的泛光、没有近处树……）跳过
-const ITEMS := ["all", "hud", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
-	"glb:Refl", "glb:Bld", "glb:Sea", "glb:PolishNear", "glb:PolishFar", "glb:CableBeads", "glb:SnowWall", "glow", "v_glow2", "shadow", "scripts", "p_ui", "p_main", "p_car"]
+const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
+	"glb:Refl", "v_refl600", "glb:Bld", "glb:Sea", "glb:PolishNear", "glb:PolishFar", "glb:CableBeads", "glb:SnowWall", "glow", "v_glow2", "v_glow1", "fog_ap", "tonemap", "shadow",
+	"scripts", "p_ui", "p_main", "p_car"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -43,7 +45,9 @@ const NOTE := {
 	"v_imp_scissor": "候选：树的中格 / 远格 impostor 改回 alpha scissor（近处低模的树叶照旧 alpha-to-coverage）",
 	"v_leaf_ring": "候选：近处低模只有 30 m 内的树叶用 alpha-to-coverage，30–70 m 的外圈用 alpha scissor（World.leaf_a2c_r）",
 	"v_glow2": "候选：手机夜里的泛光只开 2、3 级（第 4 级关掉，少一遍模糊）",
+	"v_glow1": "候选：手机夜里的泛光只开第 2 级（少两遍模糊）",
 	"glb:Refl": "星汐湾湿路面上的灯光倒影（加法混合的长条）",
+	"v_refl600": "候选：灯光倒影 300–600 m 淡出（原来 900–1800 m）",
 	"glb:Bld": "星汐湾的楼（窗灯自发光）",
 	"glb:Sea": "星汐湾的海面",
 	"glb:PolishNear": "星汐湾收尾网格的近组（店面、霓虹灯管、小卖亭；400 m 一格画到 600 m）",
@@ -115,7 +119,7 @@ static func bench(m) -> void:
 				await m.get_tree().process_frame
 			_toggle(m, w, String(it), false)
 		await _drive(m, 1500000)
-		# 每项和紧挨着量的全开比（全开 / 关这项 / 关这项 / 全开，同一时刻 seek 过去）：机器忽快忽慢时只比相邻的几段
+		# 每项：seek 到一个时刻、先开一会儿，再快速交替量 全开 / 关这项
 		var row := "%s" % id
 		var k := 0
 		for it in items:
@@ -127,35 +131,47 @@ static func bench(m) -> void:
 				continue
 			var t0: float = SEEK[k % SEEK.size()]
 			k += 1
-			var pair := {false: [], true: []}
-			# 从另一个 seek 时刻跳过来：先在这里开 JUMP_US（不量），第一段才不会比后面几段慢一截
+			# 快速交替（v214-perf 第四版）：全开 / 关这项每 BLOCK 帧换一次，切换后先跳过 SKIP 帧，一直开 FAST_US。
+			# CI 虚拟机的快慢在几秒里能差一倍，四段 2 秒的 ABBA 抵不掉；几十毫秒一换，两种状态摊到的快慢一样
 			_seek(m, t0)
 			await _drive(m, JUMP_US)
-			for state in [false, true, true, false]:
-				_seek(m, t0)
+			var blocks := {false: [], true: []}
+			var halves := [{false: [], true: []}, {false: [], true: []}]
+			var ts := Time.get_ticks_usec()
+			var bi := 0
+			while Time.get_ticks_usec() - ts < FAST_US:
+				var state := bi % 2 == 1
+				bi += 1
+				if m.car.auto == null:
+					m.begin_auto()
+					m.cam.director = false
 				_toggle(m, w, item, state)
-				for i in WARM:
+				for i in SKIP:
 					await m.get_tree().process_frame
-				# 刚建出来的节点（近处低模按镜头重选时会新建）也照这个状态
-				_toggle(m, w, item, state)
 				probe.call("begin", vrid)
-				var ts := Time.get_ticks_usec()
-				while Time.get_ticks_usec() - ts < SEG_US:
+				for i in BLOCK:
 					await m.get_tree().process_frame
 				probe.call("stop")
 				var r: Dictionary = probe.call("result")
-				(pair[state] as Array).append(r)
-				print("[PERF] %s %-13s %s t=%.0f %.2fms 中位 %.2f 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f draws %.0f 三角 %.0fk 物体 %.0f" % [id, item, "关这项" if state else "全开", t0,
-					float(r["ms"]), float(r["med"]), float(r["proc"]), float(r["rend"]), float(r["other"]), float(r["rcpu"]), float(r["draws"]), float(r["prims"]) / 1000.0, float(r["objs"])])
+				(blocks[state] as Array).append(r)
+				var hv: Dictionary = halves[0 if Time.get_ticks_usec() - ts < FAST_US / 2 else 1]
+				(hv[state] as Array).append(r)
 			_toggle(m, w, item, false)
-			var a0 := _avg(pair[false] as Array)
-			var a1 := _avg(pair[true] as Array)
+			var a0 := _avg(blocks[false] as Array)
+			var a1 := _avg(blocks[true] as Array)
+			a0["med"] = _median(blocks[false] as Array, "ms")
+			a1["med"] = _median(blocks[true] as Array, "ms")
 			var d := float(a1["ms"]) - float(a0["ms"])
+			var h0: Dictionary = halves[0]
+			var h1: Dictionary = halves[1]
+			print("[PERF] %s %-13s 交替 %d 块（每块 %d 帧）| 全开 %.2fms 中位 %.2f 脚本 %.2f 渲染 %.2f draws %.0f 三角 %.0fk | 关这项 %.2fms 中位 %.2f 脚本 %.2f 渲染 %.2f draws %.0f 三角 %.0fk" % [id, item,
+				bi, BLOCK, float(a0["ms"]), float(a0["med"]), float(a0["proc"]), float(a0["rend"]), float(a0["draws"]), float(a0["prims"]) / 1000.0,
+				float(a1["ms"]), float(a1["med"]), float(a1["proc"]), float(a1["rend"]), float(a1["draws"]), float(a1["prims"]) / 1000.0])
 			print("[PERFSUM] %s %-13s 全开 %.2fms → %.2fms Δ %+.2fms（%+.1f%%）中位 Δ %+.2f | 脚本 %+.2f 渲染 %+.2f 物理等 %+.2f 渲染CPU %+.2f | draws %+.0f 三角 %+.1fk | 段 %s | %s" % [id, item,
 				float(a0["ms"]), float(a1["ms"]), d, 100.0 * d / maxf(0.01, float(a0["ms"])), float(a1["med"]) - float(a0["med"]), float(a1["proc"]) - float(a0["proc"]), float(a1["rend"]) - float(a0["rend"]),
 				float(a1["other"]) - float(a0["other"]), float(a1["rcpu"]) - float(a0["rcpu"]), float(a1["draws"]) - float(a0["draws"]), (float(a1["prims"]) - float(a0["prims"])) / 1000.0,
-				" ".join(PackedStringArray([str(snappedf(float((pair[false] as Array)[0]["ms"]), 0.01)), str(snappedf(float((pair[true] as Array)[0]["ms"]), 0.01)),
-					str(snappedf(float((pair[true] as Array)[1]["ms"]), 0.01)), str(snappedf(float((pair[false] as Array)[1]["ms"]), 0.01))])), String(NOTE.get(item, ""))])
+				" ".join(PackedStringArray([str(snappedf(float(_avg(h0[false] as Array)["ms"]), 0.01)), str(snappedf(float(_avg(h0[true] as Array)["ms"]), 0.01)),
+					str(snappedf(float(_avg(h1[true] as Array)["ms"]), 0.01)), str(snappedf(float(_avg(h1[false] as Array)["ms"]), 0.01))])), String(NOTE.get(item, ""))])
 			row += " %s %+.1f%%" % [item, 100.0 * d / maxf(0.01, float(a0["ms"]))]
 		table.append(row)
 		_restore_all(m, w)
@@ -202,27 +218,6 @@ static func _reset_cam(m) -> void:
 	c._cine_seq = 0
 	c.snap()
 
-# 运镜开 / 关（开关关）：从 1.5 秒处各跑 6 秒，同 --bench 的开法（--bench 用存档的运镜设置，默认开）
-static func _director_ab(m, probe: Node, vrid: RID, id: String) -> void:
-	var res := {true: [], false: []}
-	for on in [true, false, false, true]:
-		_seek(m, 1.5)
-		m.cam.director = on
-		for i in WARM:
-			await m.get_tree().process_frame
-		probe.call("begin", vrid)
-		var ts := Time.get_ticks_usec()
-		while Time.get_ticks_usec() - ts < 4000000:
-			await m.get_tree().process_frame
-		probe.call("stop")
-		var r: Dictionary = probe.call("result")
-		(res[on] as Array).append(r)
-	m.cam.director = false
-	for on in [true, false]:
-		var a := _avg(res[on] as Array)
-		print("[PERFDIR] %s 运镜%s %.2fms | 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f | draws %.0f 三角 %.0fk 物体 %.0f" % [id, "开" if on else "关",
-			float(a["ms"]), float(a["proc"]), float(a["rend"]), float(a["other"]), float(a["rcpu"]), float(a["draws"]), float(a["prims"]) / 1000.0, float(a["objs"])])
-
 static func _avg(rs: Array) -> Dictionary:
 	var o := {}
 	for k in ["ms", "med", "proc", "rend", "other", "rcpu", "draws", "prims", "objs"]:
@@ -231,6 +226,15 @@ static func _avg(rs: Array) -> Dictionary:
 			s += float((r as Dictionary)[k])
 		o[k] = s / maxf(1.0, float(rs.size()))
 	return o
+
+static func _median(rs: Array, key: String) -> float:
+	var v := PackedFloat32Array()
+	for r in rs:
+		v.append(float((r as Dictionary)[key]))
+	if v.is_empty():
+		return 0.0
+	v.sort()
+	return v[v.size() / 2]
 
 static func _spread(rs: Array) -> float:
 	var lo := 1.0e9
@@ -301,6 +305,12 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 				w.env.set_glow_level(3, 0.0)
 			else:
 				w.refresh_look()
+		"v_glow1":
+			if off:
+				w.env.set_glow_level(2, 0.0)
+				w.env.set_glow_level(3, 0.0)
+			else:
+				w.refresh_look()
 		"fog_ap":
 			if off:
 				w.env.fog_aerial_perspective = 0.0
@@ -316,7 +326,7 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 				w.env.tonemap_exposure = 0.80 * float(w.wx["exposure"])
 			else:
 				w.refresh_look()
-		"lava", "a2c", "road":
+		"lava", "a2c", "road", "v_refl600":
 			_swap(item, off)
 		"v_imp_scissor":
 			_swap("a2c", off, [w.imp_mid, w.imp_far])
@@ -365,8 +375,10 @@ static func _applies(_m, w: World, item: String) -> bool:
 	if item.begins_with("glb:"):
 		return not _glb_nodes(w, item.substr(4)).is_empty()
 	match item:
-		"glow", "v_glow2":
+		"glow", "v_glow2", "v_glow1":
 			return w.env.glow_enabled
+		"v_refl600":
+			return not _glb_nodes(w, "Refl").is_empty()
 		"tree_near", "v_leaf_ring":
 			return not w.tree_near.is_empty()
 		"clutter", "props":
@@ -443,6 +455,10 @@ static func _alt_code(kind: String, code: String) -> String:
 			var re := RegEx.new()
 			re.compile("ALPHA_(ANTIALIASING_EDGE|TEXTURE_COORDINATE) = [^;]+;")
 			return re.sub(c, "", true)
+		"v_refl600":
+			if not code.contains("smoothstep(900.0, 1800.0, dist)"):
+				return code
+			return code.replace("smoothstep(900.0, 1800.0, dist)", "smoothstep(300.0, 600.0, dist)")
 		"road":
 			if not code.contains("NORMAL_MAP = vec3(dt.g, dt.b, 1.0);"):
 				return code
