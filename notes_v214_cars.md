@@ -11,6 +11,10 @@
 - `game/assets/cars/cars.json`：11 辆（新车排在最后，老车序号不变）。字段照原格式；每辆加 `off_grip` / `off_drag`（规格14 §1.8、§6，和 UE 车表一样）。
   SAETTA 的 tag “车头最灵”→“车头很灵”，KESTREL “横着走最带劲”→“很带劲”（TSUBAME 现在最灵、最好漂）。
 - `game/CREDITS.txt`：加 4 辆新车的作者、链接、许可和改动。
+- 合并后统一测试返工（UE 那边改车模，这边重导 GLB）：`Boreas.glb`（车漆重建：去侧壁、抹平台阶、取回源法线、盒投影 UV，引擎盖 / 前保险杠 / 尾翼反光不再发皱）、
+  `Ogre.glb`（车尾挂架上的备胎 + 沙板放平到车顶箱子上、油桶挪到行李架，挂架和铁锹删掉）、`Typhon.glb`（后轮拱以后沿车长压短约 13.5 cm）；
+  `cars.json` 跟着 UE 几何更新：OGRE length 4.835 → 4.364、height 2.27 → 2.443，TYPHON length 4.87 → 4.734、tail / exhaust 的 x 往前约 10–12 cm。
+  int-godot 合进去后看 CI 截图（BOREAS 漆面、OGRE 车顶、TYPHON 车尾）。
 
 ## 需要别人改（本路不碰这些文件）
 1. **ui-godot，必须**：`save.gd` 的 `paints` 默认 `[0, 5, 6, 3, 2, 4, 7]` 只有 7 个，`load_cfg()` 只收长度 == 车数的存档 → 选第 8–11 辆车 `Save.paints[Save.car]` 越界。建议：
@@ -24,9 +28,9 @@
    ```
    `load_cfg()` 开头（没有存档直接 return 之前）调一次；读 `paints` 那里改成 `if p.size() > 0 and p.size() <= GameData.cars.size(): paints = p.duplicate()` 再 `fit_paints()`。
    `main.gd` 存档写读测试里的 `Save.paints = [0, 0, 0, 0, 0, 0, 0]` 改成按车数生成。
-2. **ui-godot（OGRE 车高 2.47 m）**：`cam.gd` 追车镜头高度 1.72 m、距离 5.1 m 是固定的，OGRE 车顶的皮划艇会挡住前方路面。UE 按 `Geo.Height` 抬高拉远（镜头约 3.4 m 高）。建议：
+2. **ui-godot（OGRE 车高 2.64 m）**：`cam.gd` 追车镜头高度 1.72 m、距离 5.1 m 是固定的，OGRE 车顶的皮划艇和备胎会挡住前方路面。UE 按 `Geo.Height` 抬高拉远（镜头约 3.4 m 高）。建议：
    ```gdscript
-   var tall := maxf(float(car.info.get("height", 1.1)) - 1.25, 0.0)   # 只有 OGRE（2.27）明显大于 0；FALCO 1.62 → 0.37
+   var tall := maxf(float(car.info.get("height", 1.1)) - 1.25, 0.0)   # 只有 OGRE（2.443）明显大于 0；FALCO 1.62 → 0.37
    dist += 0.6 * tall
    height += 1.4 * tall
    look_h += 0.4 * tall

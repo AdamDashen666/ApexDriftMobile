@@ -14,9 +14,9 @@ FALCO：改自 “FREE Lancia Delta HF Integrale evo 2” by begemot.988888（TA
 BOREAS：改自 “Audi Quattro S1 E2” by chwashere123，CC BY 4.0，sketchfab.com/3d-models/8d6665b23801431caa03ebbf8c8dfd13
 KESTREL：改自 “Ford Capri Group B” by Tiaan.Pretorius，CC BY 4.0，sketchfab.com/3d-models/a8821371a98a4ccbad0beee12fd4f3e9
 TSUBAME：改自 “Toyota AE86 Sprinter Trueno Zenki” by Martin Trafas（TinoD2），CC BY 4.0，sketchfab.com/3d-models/a5737bf3cc9b4179a6e5ebe173ff70d9（去除字标、内饰与轮胎品牌字，原车牌换成虚构车牌）
-TYPHON：改自 “1970 Pontiac Firebird Trans Am” by everhard，CC BY 4.0，sketchfab.com/3d-models/192ee303d279425b974ccfe4eb3edfff（去除车身字母、火鸟徽标和轮心照片、轮胎白字，灯罩和仪表贴图换成纯色）
+TYPHON：改自 “1970 Pontiac Firebird Trans Am” by everhard，CC BY 4.0，sketchfab.com/3d-models/192ee303d279425b974ccfe4eb3edfff（去除车身字母、火鸟徽标和轮心照片、轮胎白字，灯罩和仪表贴图换成纯色，车尾压短约 13.5 cm）
 SPERBER：改自 “FREE 1975 Porsche 911 (930) Turbo” by Lionsharp Studios，CC BY 4.0，sketchfab.com/3d-models/8568d9d14a994b9cae59499f0dbed21e（车身设计属于原厂；去除车标、字标、贴纸、灯具厂商字和德国车牌）
-OGRE：改自 “A Land Explorer (Free)” by Danila Davydov（XYZ School 毕业作品），CC BY 4.0，sketchfab.com/3d-models/343551d39d87444997962ed73a924917（去除 XYZ 标志、原车牌和轮胎侧壁字，车轮拆出，漆面改为可换色）
+OGRE：改自 “A Land Explorer (Free)” by Danila Davydov（XYZ School 毕业作品），CC BY 4.0，sketchfab.com/3d-models/343551d39d87444997962ed73a924917（去除 XYZ 标志、原车牌和轮胎侧壁字，车轮拆出，漆面改为可换色，车尾挂架上的备胎、沙板和油桶挪到车顶）
 许可全文：creativecommons.org/licenses/by/2.0  creativecommons.org/licenses/by/4.0
 
 地形高程
