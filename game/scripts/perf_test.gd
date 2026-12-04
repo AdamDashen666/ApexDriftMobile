@@ -17,7 +17,7 @@ const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
 # glb:名字前缀 = map.glb 里这个前缀的网格（只在有的图上量）；这张图上不适用的项（白天的泛光、没有近处树……）跳过
 const ITEMS := ["all", "hud", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
-	"glb:Refl", "glb:Bld", "glb:Sea", "glb:SnowWall", "glow", "v_glow2", "shadow", "scripts", "p_ui", "p_main", "p_car"]
+	"glb:Refl", "glb:Bld", "glb:Sea", "glb:PolishNear", "glb:PolishFar", "glb:CableBeads", "glb:SnowWall", "glow", "v_glow2", "shadow", "scripts", "p_ui", "p_main", "p_car"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -46,6 +46,9 @@ const NOTE := {
 	"glb:Refl": "星汐湾湿路面上的灯光倒影（加法混合的长条）",
 	"glb:Bld": "星汐湾的楼（窗灯自发光）",
 	"glb:Sea": "星汐湾的海面",
+	"glb:PolishNear": "星汐湾收尾网格的近组（店面、霓虹灯管、小卖亭；400 m 一格画到 600 m）",
+	"glb:PolishFar": "星汐湾收尾网格的远组（通风塔楼、仓库细节；1000 m 一格画到 1000 m）",
+	"glb:CableBeads": "星汐湾斜拉索上的灯珠（近处每颗、远处每三颗一颗）",
 	"glb:SnowWall": "银岭峠的雪墙（三平面投影 + 法线）",
 	"v_lod45": "候选：树的近处低模 60 m → 45 m（G8 掉帧减负的距离）",
 	"scripts": "随机效果 / 道具 / 特效节点的 _process（chaos、items、fx）",
