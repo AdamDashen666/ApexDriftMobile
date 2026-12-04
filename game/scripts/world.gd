@@ -193,6 +193,11 @@ func _make_mats(_dir: String) -> void:
 		mats["Sign"] = Mats.make("sign", Mats.SIGN, {"tex": load(_dir + "signs.png"), "glow_k": 1.8 if map_id == "HoshishioBay" else 0.15})
 	else:
 		mats.erase("Sign")
+	# 星汐湾海底隧道的洞名牌（plate.png，UE Tex/T_Hoshi_TunnelPlate.png）：同一个招牌着色器，只在洞口那 4 个三角形上
+	if ResourceLoader.exists(_dir + "plate.png"):
+		mats["Plate"] = Mats.make("sign", Mats.SIGN, {"tex": load(_dir + "plate.png"), "glow_k": 0.25})
+	else:
+		mats.erase("Plate")
 	if ResourceLoader.exists(_dir + "ads.png"):
 		var ad: Dictionary = meta.get("ads", {})
 		mats["Screen"] = Mats.make("screen", Mats.SCREEN, {"tex": load(_dir + "ads.png"), "grid": Vector3(float(ad.get("cols", 4)), float(ad.get("rows", 3)), float(ad.get("n", 12)))})
