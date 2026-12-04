@@ -5233,6 +5233,25 @@ func _bench() -> void:
 
 # 规格14 §2.6 / §2.7：离路的地方各拍几张（地形按相机分块、全区域的树、地形碰撞）。车放到离路几十到两百米的地形上，
 # 测试里临时不夹路面护墙 / 游乐场矩形边界，停稳后截图，并打出车和地形的高差（车停在地形碰撞上 ≈ 离地高度）
+# 停在指定样条位置的路中线上（朝前、拉手刹），追车镜头截一张 spot<图>_<名>.jpg
+func _shots_spots(dir: String, mi: int, spots: Array) -> void:
+	var tr: Track = world.track
+	for sp in spots:
+		var ss := float(sp[0])
+		var p := tr.point(ss, 0.0)
+		var q := PhysicsRayQueryParameters3D.create(p + Vector3(0, 4, 0), p - Vector3(0, 12, 0), 1)
+		var h := get_world_3d().direct_space_state.intersect_ray(q)
+		var y := (h["position"] as Vector3).y if not h.is_empty() else p.y
+		car.teleport(Vector3(p.x, y + 0.1, p.z), tr.yaw_s(ss))
+		cam.snap()
+		for i in 20:
+			car.in_throttle = 0.0
+			car.in_brake = 0.0
+			car.in_hand = true
+			await get_tree().physics_frame
+		await _cap(dir, "spot%d_%s" % [mi, String(sp[1])], 8)
+	car.in_hand = false
+
 func _shots_offroad(dir: String, mi: int) -> void:
 	if world.hdata.is_empty():
 		return
@@ -5425,7 +5444,10 @@ func _uishots(dir: String) -> void:
 		ui.result_t = 3.0
 		await _cap(dir, "ui_result_%s" % ("race" if md == 2 else "attack"), 3)
 	# OGRE（车高 2.443 m）的追车镜头：看 cam.gd 高车抬高 / 拉远合不合适（前方 20 m 的路面要露出车顶皮划艇的上沿）；动态追车、近追车各一张。
-	# 放在最后：Mac（--desktop）那遍到这里两轮都没出图（600 / 900 秒时限内），先保住前面的暂停 / 结算，下面打时间看是慢还是卡住
+	# 放在最后，只在手机那遍跑：Mac（--desktop，1280×800 桌面画质）那遍在软件 Vulkan 上约 2 秒一帧，到这里已经 630 秒，OGRE 段要再 250 秒（run 47269195891）
+	if Desk.active:
+		get_tree().quit(0)
+		return
 	print("[APEX] OGRE 段开始 t=%.1f" % (Time.get_ticks_msec() / 1000.0))
 	var car0 := Save.car
 	for i in GameData.cars.size():
@@ -5498,6 +5520,9 @@ func _shots(dir: String) -> void:
 			k += 1
 		car.stop_auto(false)
 		await _shots_offroad(dir, mi)
+		if String(GameData.MAPS[mi]["id"]) == "HoshishioBay":
+			# 星汐湾收尾（UE city cdc5e10）要看的：海滨大道 / 霓虹店面、斜拉桥拉索（灰色钢 + 小灯珠）、人工岛、海底隧道洞名牌（隧道 s 4963 起）
+			await _shots_spots(dir, mi, [[300.0, "boulevard"], [1000.0, "neon"], [4285.0, "bridge"], [4850.0, "island"], [4935.0, "tunnel"]])
 		var park := String(GameData.MAPS[mi]["id"]) == "TrainingPark"
 		if park:
 			# 坡道与道具

@@ -149,6 +149,10 @@ static func cam_shots(m, c: Chaos, shots: String) -> void:
 # 截图时把时间停住（Engine.time_scale = 0，同游戏暂停的做法）：软件渲染一帧要零点几秒，不停的话截下来那一刻环绕镜头又多转了几十度
 # （上一轮 58° / 90° 两张几乎一样）。deg ≥ 0 时把环绕角度摆到正好从车后转过 deg 度
 static func _cap_frozen(m, c2: Chaos214, shots: String, nm: String, deg := -1.0) -> void:
+	# 本机裁判按“单机暂停中”看待 time_scale = 0（不然 2 秒后判“游戏速度被修改”，截图上冒提示）；referee.tick 在物理帧里，停住时不会改回去
+	var rf: Referee = m.referee
+	if rf != null:
+		rf._paused = true
 	Engine.time_scale = 0.0
 	if deg >= 0.0:
 		c2._vt = deg_to_rad(deg) / TAU * maxf(c2._f("rev_s", 5.0), 0.5)
