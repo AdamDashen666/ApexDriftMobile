@@ -5381,6 +5381,27 @@ func _uishots(dir: String) -> void:
 		car.in_steer = 0.0
 		await get_tree().physics_frame
 	await _cap(dir, "ui_hud_wrong", 3)
+	# 三圈竞速里逆行，同时又有检查点横幅：横幅挪到“方向错误”下面，两条不叠（race_hud.gd）
+	Save.mode = 2
+	start_race(false)
+	count = 0.0
+	st = St.PLAY
+	car.locked = false
+	begin_auto()
+	cam.director = false
+	car.auto.seek(24.0)
+	car.stop_auto(true)
+	world.track.query(car.global_position, -1)
+	back = Vector3(-world.track.q_dir.x, 0.0, -world.track.q_dir.y)
+	car.teleport(world.track.point(world.track.q_s, 0.0) + Vector3(0, 0.2, 0), atan2(back.z, back.x), back * 18.0)
+	cam.snap()
+	for q in 40:
+		car.in_throttle = 0.5
+		car.in_steer = 0.0
+		await get_tree().physics_frame
+	score.race.early_ms = Time.get_ticks_msec()
+	await _cap(dir, "ui_hud_wrong_banner", 3)
+	Save.mode = 0
 	# 手动挡：1 挡顶到红线（换挡提示）；手机前两局的触屏说明
 	Save.manual = true
 	car.manual = true
@@ -5401,6 +5422,30 @@ func _uishots(dir: String) -> void:
 	Save.manual = false
 	car.manual = false
 	ui.touch_tip = false
+	# OGRE（车高 2.27 m）的追车镜头：看 cam.gd 高车抬高 / 拉远的系数合不合适（车顶的皮划艇别挡住前面的路）；动态追车、近追车各一张
+	var car0 := Save.car
+	for i in GameData.cars.size():
+		if String(GameData.cars[i]["id"]) == "Ogre":
+			Save.car = i
+	car.set_car(Save.car, int(Save.paints[Save.car]))
+	for cm in 2:
+		start_race(false)
+		count = 0.0
+		st = St.PLAY
+		car.locked = false
+		cam.mode = cm
+		world.track.query(car.global_position, -1)
+		fw = Vector3(world.track.q_dir.x, 0.0, world.track.q_dir.y)
+		car.teleport(car.global_position, atan2(fw.z, fw.x), fw * 20.0)
+		cam.snap()
+		for q in 40:
+			car.in_throttle = 0.7
+			car.in_steer = 0.0
+			await get_tree().physics_frame
+		await _cap(dir, "ui_hud_ogre" if cm == 0 else "ui_hud_ogre_close", 3)
+	cam.mode = 0
+	Save.car = car0
+	car.set_car(Save.car, int(Save.paints[Save.car]))
 	# 暂停（本局卡片）
 	_set_paused(true)
 	ui.pause_t = 2.0

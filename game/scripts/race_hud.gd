@@ -10,13 +10,19 @@ extends RefCounted
 const HELP_LINE := "检查点：竞速要先碰到折返点（小地图上的点）再冲过终点线才算一圈，抄近路也算；R 回最后过的门"
 const NOTE_MS := 2500
 const EDGE := 70.0
+const BANNER_Y := 252.0       # 横幅文字基线（框 y −30 … +12）
+const WRONG_SHIFT := 76.0     # “方向错误”亮着时往下挪到它的框（y 226–290）下面
+const BANNER_STEP := 50.0     # 几条同时出现时的间距
 
 static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
+	# 横幅从 y 252 起往下排：“方向错误”（Ui._hud_wrong，y 226–290）亮着时整排挪到它下面，几条同时出现时依次往下错开，不叠
+	var by := BANNER_Y + (WRONG_SHIFT if ui.wrong_a > 0.02 else 0.0)
 	var area: RaceArea = main.get("area")
 	if area != null:
 		var left := area.out_left()
 		if left >= 0.0:
-			_banner(ui, "离开比赛区域  %d" % ceili(left), Vector2(w * 0.5, 252.0), Color(1.0, 0.32, 0.25))
+			_banner(ui, "离开比赛区域  %d" % ceili(left), Vector2(w * 0.5, by), Color(1.0, 0.32, 0.25))
+			by += BANNER_STEP
 	var sc: Score = main.get("score")
 	if sc == null or not sc.race.on or sc.finished:
 		return
@@ -24,9 +30,9 @@ static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
 	var now := Time.get_ticks_msec()
 	if now - rg.early_ms < NOTE_MS:
 		var hidden_next := rg.next > 0 and rg.cp.ghide[rg.next] == 1
-		_banner(ui, "还没到折返点，这圈不算" if hidden_next else "还有检查点没过，这圈不算", Vector2(w * 0.5, 252.0), Color(1.0, 0.62, 0.2))
+		_banner(ui, "还没到折返点，这圈不算" if hidden_next else "还有检查点没过，这圈不算", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	elif rg.miss:
-		_banner(ui, "错过检查点，请返回", Vector2(w * 0.5, 252.0), Color(1.0, 0.62, 0.2))
+		_banner(ui, "错过检查点，请返回", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	var cam: Camera3D = main.get("cam")
 	if cam != null and rg.pos.is_finite():
 		_arrow(ui, cam, rg.next_pos(), rg.next_gap(), w, h)

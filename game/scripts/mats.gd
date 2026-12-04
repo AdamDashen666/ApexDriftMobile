@@ -190,6 +190,18 @@ float lava_edge(vec2 x) {
 	}
 	return sqrt(d2) - sqrt(d1);
 }
+// 低频值噪声（两个通道，0–1）：给岩浆的 Voronoi 坐标做域扭曲，远处的裂纹不成规整的格子（只在效果期间调用）
+vec2 lava_vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(lava_h2(i), lava_h2(i + vec2(1.0, 0.0)), u.x), mix(lava_h2(i + vec2(0.0, 1.0)), lava_h2(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+// 岩浆裂纹的取样坐标：约 3.6 m 一块，按两层低频噪声扭曲（约 22 m、8 m 一个起伏）
+vec2 lava_uv(vec2 xz) {
+	vec2 q = xz * 0.28;
+	return q + (lava_vn(q * 0.16) - 0.5) * 1.7 + (lava_vn(q * 0.45 + vec2(17.0, 31.0)) - 0.5) * 0.7;
+}
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
 	vec2 cf = clamp(round((w.xz - org) / cell), vec2(0.0), csize - vec2(1.0));
@@ -217,8 +229,9 @@ void fragment() {
 	if (lava > 0.0) {
 		// 地板是岩浆（规格14 §8.7 82）：越野地面先变成暗色的冷却壳，再从裂纹里透出橙红的光（约 3.6 m 一块，慢慢明暗起伏）。
 		// 只在效果期间算（全局参数，整屏走同一个分支，不多采样）；远处裂纹按像素宽度加宽，不闪
-		float e = lava_edge(wp.xz * 0.28);
-		float crack = 1.0 - smoothstep(0.02, 0.10 + fwidth(e) * 1.5, e);
+		float e = lava_edge(lava_uv(wp.xz));
+		// 远处（80 m 以外）裂纹逐渐淡成均匀的暗红，格子在远处不显
+		float crack = (1.0 - smoothstep(0.02, 0.10 + fwidth(e) * 1.5, e)) * (1.0 - 0.65 * smoothstep(80.0, 320.0, length(VERTEX)));
 		float pulse = 0.78 + 0.22 * sin(TIME * 1.7 + dot(wp.xz, vec2(0.043, 0.061)));
 		vec3 hot = mix(vec3(0.9, 0.16, 0.02), vec3(1.0, 0.6, 0.12), crack * crack);
 		vec3 crust = vec3(0.05, 0.032, 0.026) * (0.55 + d * 0.9);
@@ -687,6 +700,18 @@ float lava_edge(vec2 x) {
 	}
 	return sqrt(d2) - sqrt(d1);
 }
+// 低频值噪声（两个通道，0–1）：给岩浆的 Voronoi 坐标做域扭曲，远处的裂纹不成规整的格子（只在效果期间调用）
+vec2 lava_vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(lava_h2(i), lava_h2(i + vec2(1.0, 0.0)), u.x), mix(lava_h2(i + vec2(0.0, 1.0)), lava_h2(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+// 岩浆裂纹的取样坐标：约 3.6 m 一块，按两层低频噪声扭曲（约 22 m、8 m 一个起伏）
+vec2 lava_uv(vec2 xz) {
+	vec2 q = xz * 0.28;
+	return q + (lava_vn(q * 0.16) - 0.5) * 1.7 + (lava_vn(q * 0.45 + vec2(17.0, 31.0)) - 0.5) * 0.7;
+}
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	float d = texture(detail, wp.xz * 0.045).r;
@@ -701,8 +726,9 @@ void fragment() {
 	ROUGHNESS = mix(0.07, 0.75, snowp);
 	SPECULAR = 0.6;
 	if (lava > 0.0) {
-		float e = lava_edge(wp.xz * 0.28);
-		float crack = 1.0 - smoothstep(0.02, 0.10 + fwidth(e) * 1.5, e);
+		float e = lava_edge(lava_uv(wp.xz));
+		// 远处（80 m 以外）裂纹逐渐淡成均匀的暗红，格子在远处不显
+		float crack = (1.0 - smoothstep(0.02, 0.10 + fwidth(e) * 1.5, e)) * (1.0 - 0.65 * smoothstep(80.0, 320.0, length(VERTEX)));
 		float pulse = 0.78 + 0.22 * sin(TIME * 1.7 + dot(wp.xz, vec2(0.043, 0.061)));
 		vec3 hot = mix(vec3(0.9, 0.16, 0.02), vec3(1.0, 0.6, 0.12), crack * crack);
 		vec3 crust = vec3(0.05, 0.032, 0.026) * (0.55 + d * 0.9);

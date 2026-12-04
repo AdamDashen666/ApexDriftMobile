@@ -1819,6 +1819,7 @@ static func run_test(m) -> void:
 		fake.queue_free()
 		_fake = null
 		c.clear_all()
+		await ChaosTest214.cam_shots(m, c, shots)        # 镜头防穿的验证截图（富士樱花路段、银岭峠隧道 / 雪棚）
 		_inputs(car, 0.0, 0.0, 0.0, false)
 		test_fails = ntot - npass
 		print("[CHAOS] 汇总（截图那一遍，只跑画面 / 外观类，不算数）：%d / %d 项通过 — CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])

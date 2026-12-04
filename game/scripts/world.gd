@@ -976,10 +976,13 @@ func _props() -> void:
 func _obs_vis() -> void:
 	var ov = meta.get("obs_vis")
 	if not (ov is Dictionary):
+		print("[MAP] %s obs_vis 补画：圆柱 0、盒子 0" % map_id)
 		return
 	var c0 := get_child_count()
 	var cyl: Array = ov.get("cyl", [])
 	var box: Array = ov.get("box", [])
+	# 规格14 §8 第 10 条：每个障碍都该有对应的模型，这里的补画只是兜底，发布版应为 0（CI 日志里看这一行）
+	print("[MAP] %s obs_vis 补画：圆柱 %d、盒子 %d" % [map_id, cyl.size(), box.size()])
 	if cyl.size() > 0:
 		var cm := CylinderMesh.new()
 		cm.top_radius = 1.0
