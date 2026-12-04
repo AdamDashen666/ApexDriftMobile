@@ -24,6 +24,7 @@
 | 0414c8c | v214-mobmaps（f306793：五张图按 UE scenery 重导；0ba6665：障碍模型 / 雪墙 / 山环的代码） | 无（mats.gd 自动合并） |
 | 98edd33 | v214-cars（a102d54、e74379d：BOREAS 漆面减面，OGRE / TYPHON 车尾收进共用碰撞体，OGRE 车高 2.443） | 无 |
 | 91c6da9 | v214-mobmaps（1d80070：星汐湾按 UE city 收尾 cdc5e10 重导，obstacles.json 和 UE 主工程逐字节一致） | 无（world.gd 自动合并） |
+| 5d438b8 | v214-perf（4824236：HUD 形状走 canvas_batch 的 `cb.*`、手机夜里泛光 2–4 → 1–2 级、--perfbench、A/B 加长、iOS 时限 100 分钟；见 notes_v214_perf.md） | 无（main.gd 自动合并） |
 
 ## 冲突怎么解的
 - `ui.gd`：整个取 v214-ui 的。race 对旧 ui.gd 的改动已由 ui 搬进去：`RaceHud.draw` / `minimap_gates` 按类名动态找（`Ui.race_hud()`），小地图缩放叫 `_mm_zoom`；`RaceHud.HELP_LINE` 不用（操作说明“比赛规则”页有完整一段）。
@@ -127,3 +128,5 @@
   富士 58° / 90° 环绕（车停在 s 75 路中线）没进树冠。47279738640 / 8fddba9 只有 chaostest 的 police 没过：警车逮住后“2 秒闪完结束效果”
   靠 `_pol_flash > 0` 判，但 `_police_frame`（渲染帧）闪完会把 `_pol_flash` 清零，渲染帧先跑到时效果就一直到 20 秒才完（第四轮偶发的就是它）；
   chaos_world.gd 另记 `_pol_end` 修掉。星汐湾定点截图（Metal）：拉索灰色钢 + 小灯珠、洞口名牌、店面 / 霓虹、人工岛都在。
+  47289831301 / 0479b0d **全绿**（police 2.0 秒后结束）。之后合 v214-perf 4824236（5d438b8）：以后 HUD 里画形状用 `cb.*`，直接画文字 / 贴图前 `cb.flush()`；
+  notes_v214_perf.md 原样留着（合 main 时由协调并进 agent.md；perf 已改 agent.md 第 48 行）。
