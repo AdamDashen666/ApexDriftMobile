@@ -848,6 +848,7 @@ func _clutter(dir: String) -> void:
 			mi.visibility_range_end = rng_end * dist_mul + cell * 0.5
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
+			mi.add_to_group(&"w_clutter")
 			if grass:
 				grass_nodes.append(mi)
 
@@ -893,7 +894,13 @@ func _multi(mesh: Mesh, xfs: Array, cell: float, end: float, shadow := false, co
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 
+# 跑分排查（perf_test.gd）按组开关：c0 之后加进来的子节点进 grp 组
+func _tag_kids(c0: int, grp: StringName) -> void:
+	for i in range(c0, get_child_count()):
+		get_child(i).add_to_group(grp)
+
 func _props() -> void:
+	var c0 := get_child_count()
 	var pr: Dictionary = meta.get("props", {})
 	# v2.14 新图可以在 map.json 里改：prop_cell / prop_end（成批的小道具：星汐湾两千多盏路灯，格子大一点 draw 少）、big_end（房子这类大件多远不画）
 	var pcell := float(meta.get("prop_cell", 220.0))
@@ -930,6 +937,7 @@ func _props() -> void:
 			xfs3.append(Transform3D(Basis(Vector3.UP, -float(r[3])), Vector3(r[0], r[1], r[2])))
 			cols.append(pal[int(r[4])])
 		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols)
+	_tag_kids(c0, &"w_props")
 
 # 规格14 §2.2：obstacles.json 里能撞、但没有对上任何画出来的树 / 房屋 / 集装箱的东西（build_maps.py 对过，写在 map.json 的 obs_vis），
 # 这里用简单外形补画，保证不会撞到看不见的东西。cyl = [x, y, z0, r, h]，box = [x, y, z0, hx, hy, hz, yaw(度)]，UE 米
@@ -937,6 +945,7 @@ func _obs_vis() -> void:
 	var ov = meta.get("obs_vis")
 	if not (ov is Dictionary):
 		return
+	var c0 := get_child_count()
 	var cyl: Array = ov.get("cyl", [])
 	var box: Array = ov.get("box", [])
 	if cyl.size() > 0:
@@ -997,6 +1006,7 @@ func _obs_vis() -> void:
 			xfs3.append(Transform3D(bs, Vector3(float(c[0]), float(c[2]), float(c[1]))))
 			cols3.append(pal[int(absf(float(c[0]) * 0.73 + float(c[1]) * 1.37)) % pal.size()])
 		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols3)
+	_tag_kids(c0, &"w_obs_vis")
 
 # 单位石头：底面 y = 0、x / z 在 ±0.5、顶 y = 1 的盒子每面分 3×3，顶点只往外推（随机 0–28%），平面着色。
 # 按障碍长方体缩放后整个包住它（碰撞盒的角不会露在石头外面）

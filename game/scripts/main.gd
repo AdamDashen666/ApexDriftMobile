@@ -54,7 +54,7 @@ func _ready() -> void:
 	var test_mode := false
 	for a in args:
 		if a == "--autotest" or a == "--desktest" or a == "--chaostest" or a == "--itemtest" or a == "--bench" or a == "--relaysmoke" or a.begins_with("--lantest=") or a.begins_with("--shots=") or a.begins_with("--uishots=") \
-				or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest" or a.begins_with("--gfxshots=") or a == "--gfxbench":
+				or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest" or a.begins_with("--gfxshots=") or a == "--gfxbench" or a == "--perfbench":
 			test_mode = true
 		# 这些测试在 CI 里用 --fixed-fps 跑（每帧固定步长，和真实时间对不上）：不比物理步数和真实时间（规格13 §3.2，测试模式本来就不写纪录）
 		if a == "--autotest" or a == "--desktest" or a.begins_with("--shots=") or a.begins_with("--uishots=") or a.begins_with("--guardtest=") or a == "--cartest" or a == "--racetest" \
@@ -152,6 +152,10 @@ func _ready() -> void:
 			return
 		if a == "--gfxbench":
 			GfxTest.bench(self)
+			return
+		# 跑分排查（perf_test.gd）：v2.14 新增的东西逐项关掉各量一遍
+		if a == "--perfbench":
+			PerfTest.bench(self)
 			return
 		if a == "--autotest":
 			_autotest()
@@ -5186,7 +5190,11 @@ func _cap(dir: String, name: String, frames := 6) -> void:
 	get_viewport().get_texture().get_image().save_jpg("%s/%s.jpg" % [dir, name], 0.9)
 	print("[APEX] shot ", name, " draws=", Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), " prims=", Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), " objs=", Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
 
-# 实时跑分（CI 的 macOS，Metal + Mobile 渲染器，关垂直同步）：看每帧 CPU / GPU 耗时
+# 实时跑分（CI 的 macOS，Metal + Mobile 渲染器，关垂直同步）：看每帧 CPU / GPU 耗时。
+# 另用 bench_probe.gd 把每帧分成脚本 / 渲染 / 物理等三段、记每帧平均 draws / 三角形和内存（[BENCHX] 行），最后量随机效果车模池的内存（[BENCHMEM]）；
+# CI 的 A/B 把 bench_probe.gd 和这几行原样插进 v2.13 基线（scripts/bench_base_patch.py），两边量同一套东西
+const BenchProbe := preload("res://scripts/bench_probe.gd")
+
 func _bench() -> void:
 	external = true
 	sfx.enabled = false
@@ -5198,6 +5206,8 @@ func _bench() -> void:
 	perf.apply()
 	var rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
+	var probe := BenchProbe.new()
+	add_child(probe)
 	# 全部地图（规格14 §0：新图的帧数不低于老图平均，两张新图也要跑）
 	for mi in GameData.MAPS.size():
 		load_map(mi)
@@ -5210,6 +5220,7 @@ func _bench() -> void:
 		begin_auto()
 		for i in 90:
 			await get_tree().process_frame
+		probe.begin(rid)
 		var dts: Array[float] = []
 		var rc := 0.0
 		var rg := 0.0
@@ -5222,13 +5233,16 @@ func _bench() -> void:
 			last = now
 			rc += RenderingServer.viewport_get_measured_render_time_cpu(rid) + RenderingServer.get_frame_setup_time_cpu()
 			rg += RenderingServer.viewport_get_measured_render_time_gpu(rid)
+		var px := probe.finish(String(GameData.MAPS[mi]["id"]))
 		var n := dts.size()
 		var sum := 0.0
 		for d in dts:
 			sum += d
 		dts.sort()
 		print("[BENCH] %s 帧数 %d 平均 %.2fms(%.0ffps) 中位 %.2f 99%% %.2f 最差 %.1f | 渲染CPU %.2f GPU %.2f | 窗口 %s 3D 比例 %.2f draws %d 三角形 %d" % [GameData.MAPS[mi]["id"], n, sum / n, 1000.0 * n / sum, dts[n / 2], dts[int(n * 0.99)], dts[n - 1], rc / n, rg / n, str(DisplayServer.window_get_size()), perf.fixed_scale, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+		print(px)
 		car.stop_auto(false)
+	await probe.car_pool_mem(self)
 	get_tree().quit(0)
 
 # 规格14 §2.6 / §2.7：离路的地方各拍几张（地形按相机分块、全区域的树、地形碰撞）。车放到离路几十到两百米的地形上，
