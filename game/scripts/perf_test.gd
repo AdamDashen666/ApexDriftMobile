@@ -1,20 +1,20 @@
 class_name PerfTest
 extends RefCounted
 # 规格14 §0 跑分没达标的排查（v214-perf）：--perfbench（CI 的 Metal 虚拟显卡，同一进程）。
-# 每张图白天、自动漂移、追车镜头（不开运镜：每段画面一样）。载入后先打一份场景清单（各类节点、实例、三角形、内存），
-# 再把 v2.14 新增 / 改过的东西逐项关掉各量一遍，和全开比，看多出来的帧时间落在哪几项：
-#   每项两轮（正序、倒序，抵消机器随时间的漂移），每轮在自动漂移的两个固定时刻 seek 过去，先跑 WARM 帧再量 SEG_US。
-# 最后同一张图上运镜开 / 关交替各量两段 6 秒（和 --bench 一样从发车后开始），看 v2.14 的运镜机位本身让画面重了多少。
+# 每张图白天、自动漂移、追车镜头（不开运镜：每段画面一样）。载入后先开 SETTLE_US（引擎后台编特化管线的那几秒不量），打一份场景清单，
+# 再把 v2.14 新增 / 改过的东西逐项关掉（v_ 开头的是候选改法，逐项打开），每项和紧挨着量的全开比：
+#   全开 / 关这项 / 关这项 / 全开（ABBA），每段 seek 到自动漂移的同一时刻（两个时刻轮流），先跑 WARM 帧再量 SEG_US。
 # 帧时间按引擎信号分三段（bench_probe.gd）：脚本 / 渲染（含等 GPU）/ 物理等；虚拟显卡量不到 GPU 时间。
-# 可选参数：--perfmaps=0,2（只跑这几张图）、--perfitems=all,terrain（只跑这几项，all 总会跑）
+# 可选参数：--perfmaps=0,2（只跑这几张图）、--perfitems=hud,lava（只跑这几项）
 
 const BenchProbe := preload("res://scripts/bench_probe.gd")
 const SEEK := [4.0, 12.0]
-const SEG_US := 1500000
-const WARM := 20
+const SEG_US := 1300000
+const WARM := 15
+const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
 const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_imp_scissor", "v_lod45", "terrain", "props", "scatter",
-	"env", "shadow", "lava", "scripts", "car"]
+	"glow", "fog_ap", "tonemap", "shadow", "lava", "scripts", "car"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -28,6 +28,9 @@ const NOTE := {
 	"scatter": "G 地表散布（scatter.gd）",
 	"env": "G1 空气透视 / 太阳散射 / 高度雾 + G4 调色（AgX、色彩调整）+ G10 泛光（关 = v2.13 的雾和 ACES）",
 	"shadow": "太阳阴影（整个阴影 pass，v2.13 也有，作参照）",
+	"glow": "G10 泛光（手机只在夜图开：星汐湾默认天气是夜里）",
+	"fog_ap": "G1 空气透视 / 太阳散射 / 高度雾（关 = v2.13 的雾色）",
+	"tonemap": "G4 调色（AgX + 色彩调整；关 = v2.13 的 ACES、不调色）",
 	"lava": "岩浆的全局参数（地形 / 远景环 / 草 / 散布 / 冰面着色器里的分支，换成去掉分支的着色器）",
 	"a2c": "G5 树叶 / impostor 的 alpha-to-coverage（换成 v2.13 的 alpha scissor）",
 	"road": "G6 路面法线贴图 + 新图的路灯光斑（换成不带法线的路面着色器）",
@@ -82,52 +85,58 @@ static func bench(m) -> void:
 		var w: World = m.world
 		print("[PERF] %s 载入 %d ms" % [id, Time.get_ticks_msec() - t_load])
 		_start(m)
-		for i in 30:
-			await m.get_tree().process_frame
+		# 载入后先开一会儿：引擎在后台编特化管线（先用通用着色器顶着），刚载入的几秒偏慢
+		await _drive(m, SETTLE_US)
 		_census(m, w)
 		_orig.clear()
 		_alt.clear()
 		_mats_cache = _shader_mats(w)
-		var acc := {}
+		# 每项先打开一下（换着色器的那几项第一次要编管线），再开始量
 		for it in items:
-			acc[it] = []
-		for rep in 2:
-			var list: Array = items.duplicate()
-			if rep == 1:
-				list.reverse()
-			for it in list:
-				var item := String(it)
-				for t0 in SEEK:
-					_seek(m, float(t0))
-					_toggle(m, w, item, true)
-					for i in WARM:
-						await m.get_tree().process_frame
-					# 刚建出来的节点（近处低模按镜头重选时会新建）也关上
-					_toggle(m, w, item, true)
-					probe.call("begin", vrid)
-					var ts := Time.get_ticks_usec()
-					while Time.get_ticks_usec() - ts < SEG_US:
-						await m.get_tree().process_frame
-					probe.call("stop")
-					var r: Dictionary = probe.call("result")
-					(acc[item] as Array).append(r)
-					print("[PERF] %s %-9s 第 %d 轮 t=%.0f %.2fms 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f draws %.0f 三角 %.0fk 物体 %.0f" % [id, item, rep + 1, float(t0),
-						float(r["ms"]), float(r["proc"]), float(r["rend"]), float(r["other"]), float(r["rcpu"]), float(r["draws"]), float(r["prims"]) / 1000.0, float(r["objs"])])
-				_toggle(m, w, item, false)
-		# 汇总：每项四段平均，和全开（all）比
-		var base := _avg(acc["all"] as Array)
-		var row := "%s 全开 %.2fms" % [id, float(base["ms"])]
+			if String(it) == "all":
+				continue
+			_toggle(m, w, String(it), true)
+			for i in 12:
+				await m.get_tree().process_frame
+			_toggle(m, w, String(it), false)
+		await _drive(m, 1500000)
+		# 每项和紧挨着量的全开比（全开 / 关这项 / 关这项 / 全开，同一时刻 seek 过去）：机器忽快忽慢时只比相邻的几段
+		var row := "%s" % id
+		var k := 0
 		for it in items:
-			var a := _avg(acc[it] as Array)
-			var d := float(a["ms"]) - float(base["ms"])
-			var spread := _spread(acc[it] as Array)
-			print("[PERFSUM] %s %-9s %.2fms Δ %+.2fms（%+.1f%%，四段差 %.2f）| 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f | draws %.0f 三角 %.0fk 物体 %.0f | %s" % [id, String(it),
-				float(a["ms"]), d, 100.0 * d / maxf(0.01, float(base["ms"])), spread, float(a["proc"]), float(a["rend"]), float(a["other"]), float(a["rcpu"]),
-				float(a["draws"]), float(a["prims"]) / 1000.0, float(a["objs"]), String(NOTE.get(String(it), "全开"))])
-			if String(it) != "all":
-				row += " %s %+.1f%%" % [String(it), 100.0 * d / maxf(0.01, float(base["ms"]))]
+			var item := String(it)
+			if item == "all":
+				continue
+			var t0: float = SEEK[k % SEEK.size()]
+			k += 1
+			var pair := {false: [], true: []}
+			for state in [false, true, true, false]:
+				_seek(m, t0)
+				_toggle(m, w, item, state)
+				for i in WARM:
+					await m.get_tree().process_frame
+				# 刚建出来的节点（近处低模按镜头重选时会新建）也照这个状态
+				_toggle(m, w, item, state)
+				probe.call("begin", vrid)
+				var ts := Time.get_ticks_usec()
+				while Time.get_ticks_usec() - ts < SEG_US:
+					await m.get_tree().process_frame
+				probe.call("stop")
+				var r: Dictionary = probe.call("result")
+				(pair[state] as Array).append(r)
+				print("[PERF] %s %-13s %s t=%.0f %.2fms 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f draws %.0f 三角 %.0fk 物体 %.0f" % [id, item, "关这项" if state else "全开", t0,
+					float(r["ms"]), float(r["proc"]), float(r["rend"]), float(r["other"]), float(r["rcpu"]), float(r["draws"]), float(r["prims"]) / 1000.0, float(r["objs"])])
+			_toggle(m, w, item, false)
+			var a0 := _avg(pair[false] as Array)
+			var a1 := _avg(pair[true] as Array)
+			var d := float(a1["ms"]) - float(a0["ms"])
+			print("[PERFSUM] %s %-13s 全开 %.2fms → %.2fms Δ %+.2fms（%+.1f%%）| 脚本 %+.2f 渲染 %+.2f 物理等 %+.2f 渲染CPU %+.2f | draws %+.0f 三角 %+.1fk | 段 %s | %s" % [id, item,
+				float(a0["ms"]), float(a1["ms"]), d, 100.0 * d / maxf(0.01, float(a0["ms"])), float(a1["proc"]) - float(a0["proc"]), float(a1["rend"]) - float(a0["rend"]),
+				float(a1["other"]) - float(a0["other"]), float(a1["rcpu"]) - float(a0["rcpu"]), float(a1["draws"]) - float(a0["draws"]), (float(a1["prims"]) - float(a0["prims"])) / 1000.0,
+				" ".join(PackedStringArray([str(snappedf(float((pair[false] as Array)[0]["ms"]), 0.01)), str(snappedf(float((pair[true] as Array)[0]["ms"]), 0.01)),
+					str(snappedf(float((pair[true] as Array)[1]["ms"]), 0.01)), str(snappedf(float((pair[false] as Array)[1]["ms"]), 0.01))])), String(NOTE.get(item, ""))])
+			row += " %s %+.1f%%" % [item, 100.0 * d / maxf(0.01, float(a0["ms"]))]
 		table.append(row)
-		await _director_ab(m, probe, vrid, id)
 		_restore_all(m, w)
 		if m.car.auto != null:
 			m.car.stop_auto(false)
@@ -135,6 +144,15 @@ static func bench(m) -> void:
 		print("[PERFTAB] ", r)
 	print("[PERF] 结束 | %s" % BenchProbe.mem_line())
 	m.get_tree().quit(0)
+
+# 让自动漂移照常开 us 微秒（不量）；停下了（跑完一圈等）就从头再开
+static func _drive(m, us: int) -> void:
+	var ts := Time.get_ticks_usec()
+	while Time.get_ticks_usec() - ts < us:
+		if m.car.auto == null:
+			m.begin_auto()
+			m.cam.director = false
+		await m.get_tree().process_frame
 
 # 和 --bench 一样进入自动漂移（不开运镜：追车镜头，每段画面一样）
 static func _start(m) -> void:
@@ -248,6 +266,26 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 				w.refresh_look()
 		"shadow":
 			w.sun.shadow_enabled = on
+		"glow":
+			if off:
+				w.env.glow_enabled = false
+			else:
+				w.refresh_look()
+		"fog_ap":
+			if off:
+				w.env.fog_aerial_perspective = 0.0
+				w.env.fog_sun_scatter = 0.0
+				w.env.fog_height_density = 0.0
+				w.env.fog_light_color = w.wx["fog"]
+			else:
+				w.refresh_look()
+		"tonemap":
+			if off:
+				w.env.adjustment_enabled = false
+				w.env.tonemap_mode = Environment.TONE_MAPPER_ACES
+				w.env.tonemap_exposure = 0.80 * float(w.wx["exposure"])
+			else:
+				w.refresh_look()
 		"lava", "a2c", "road":
 			_swap(item, off)
 		"v_imp_scissor":

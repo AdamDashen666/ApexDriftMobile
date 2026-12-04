@@ -247,13 +247,18 @@ func lava_view(k: float) -> void:
 		return
 	_lv_k = k
 	ensure_globals()
-	RenderingServer.global_shader_parameter_set(&"lava", k)
 	var w: World = c2._world()
+	# 平时地形等用去掉岩浆分支的着色器（v214-perf，World.set_lava_shaders）：开始前换回带岩浆的原版，褪完再换回去
+	if w != null and k > 0.0 and not w.lava_want:
+		w.set_lava_shaders(true)
+	RenderingServer.global_shader_parameter_set(&"lava", k)
 	if w != null:
 		if k > 0.0:
 			w.chaos_view(420.0, 0.35 * k, lerpf(1.0, 0.9, k), 0.0, LAVA_FOG)
 		else:
 			w.chaos_view(0.0, 0.0, 1.0, 0.0)      # 褪完：雾的颜色也回到平时（同水下世界的还原）
+			if w.lava_want:
+				w.set_lava_shaders(false)
 
 func _lava_frame(dt: float) -> void:
 	var cam: Camera3D = c2.ch.cam
@@ -373,6 +378,10 @@ func _duck_frame(dt: float) -> void:
 
 # 预热：材质在镜头前很小地画几帧
 func warm(on: bool, at: Vector3) -> void:
+	# 带岩浆分支的原版着色器也在预热的几帧里画一下（lava = 0，画面一样），第一次“地板是岩浆”时不现编管线
+	var w: World = c2._world()
+	if w != null and _lv_k <= 0.0:
+		w.set_lava_shaders(on)
 	var tiny := Transform3D(Basis.from_scale(Vector3.ONE * 0.02), at)
 	for nd in [_fire, _wave]:
 		(nd as Node3D).visible = on

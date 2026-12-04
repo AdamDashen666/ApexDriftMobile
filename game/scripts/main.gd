@@ -5222,6 +5222,7 @@ func _bench() -> void:
 		begin_auto()
 		for i in 90:
 			await get_tree().process_frame
+		await probe.settle()
 		probe.begin(rid)
 		var dts: Array[float] = []
 		var rc := 0.0

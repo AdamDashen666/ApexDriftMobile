@@ -1255,6 +1255,7 @@ func set_weather(idx: int) -> void:
 	_env_look()
 	if scatter == null:
 		_scatter_setup()    # 地表散布（§2.5）在第一次设天气时建（载图后 main 马上设天气）
+	set_lava_shaders(lava_want, true)   # 读 lava 的材质平时换成去掉岩浆分支的版本（v214-perf）
 	# 按天气的 uniform：wet 路面湿、snow 降雪量、spots 星汐湾烘焙的路灯光斑亮度（GameData.weather）。
 	# world.mats 里哪个材质的着色器声明了就设给哪个，没声明的不设（老图只有路面声明了 wet，和以前一样）
 	for key in ["wet", "snow", "spots"]:
@@ -1697,6 +1698,57 @@ func lod_trim(level: int) -> void:
 		scatter.set_trim(k)
 	if not wx.is_empty():
 		_post()
+
+# ------------------------------------------------------------------ 岩浆分支（v214-perf，见 Mats.no_lava_shader）
+# 平时世界里读 global lava 的材质（地形、远景环、冰湖、路边草、地表散布）都换成去掉岩浆分支的版本；
+# “地板是岩浆”开始前（Chaos214B.lava_view）换回原版，结束后再换回去；随机效果的预热（Chaos214B.warm）也换一下，让原版的管线在载入时编好。
+# 换天气时（散布在第一次设天气时才建）按当前状态再套一遍
+var lava_want := false        # 要不要带岩浆的原版（Chaos214B.lava_view / warm 设）
+var _lava_list: Array = []    # 读 lava 的材质（换天气时扫一遍；效果开关时只换这些，不再遍历节点）
+
+func set_lava_shaders(on: bool, rescan := false) -> void:
+	lava_want = on
+	if rescan or _lava_list.is_empty():
+		_lava_list = _lava_scan()
+	for c in _lava_list:
+		var sm: ShaderMaterial = c
+		var orig := Mats.lava_orig(sm.shader)
+		var want := orig if on else Mats.no_lava_shader(orig)
+		if sm.shader != want:
+			sm.shader = want
+
+func _lava_scan() -> Array:
+	var seen := {}
+	# 没挂到几何体上的也算：mats 里的、地表散布的（散布的 MultiMesh 随镜头才建，材质先建好了）
+	var extra: Array = mats.values()
+	if scatter != null:
+		extra.append_array(scatter._mat)
+	for c in extra:
+		_lava_add(c as ShaderMaterial, seen)
+	for g in find_children("*", "GeometryInstance3D", true, false):
+		var gi := g as GeometryInstance3D
+		var cands: Array = [gi.material_override]
+		var mesh: Mesh = null
+		var mi := gi as MeshInstance3D
+		if mi != null and mi.mesh != null:
+			mesh = mi.mesh
+			for s in mesh.get_surface_count():
+				cands.append(mi.get_surface_override_material(s))
+		var mmi := gi as MultiMeshInstance3D
+		if mmi != null and mmi.multimesh != null:
+			mesh = mmi.multimesh.mesh
+		if mesh != null:
+			for s in mesh.get_surface_count():
+				cands.append(mesh.surface_get_material(s))
+		for c in cands:
+			_lava_add(c as ShaderMaterial, seen)
+	return seen.values().filter(func(v): return v != null)
+
+# 读 lava 的着色器材质记进 seen（id -> 材质；不读的记 null，免得重复判断）
+func _lava_add(sm: ShaderMaterial, seen: Dictionary) -> void:
+	if sm == null or sm.shader == null or seen.has(sm.get_instance_id()):
+		return
+	seen[sm.get_instance_id()] = sm if Mats.lava_orig(sm.shader).code.contains("global uniform float lava") else null
 
 func _scatter_setup() -> void:
 	if not Gfx.on or map_id == "":

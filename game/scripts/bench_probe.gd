@@ -147,6 +147,17 @@ func skip_map(mi: int) -> bool:
 func full_run() -> bool:
 	return bench_map() < 0
 
+# 按图交替跑（--benchmap）时，载入后先开 SETTLE_US 再量：引擎在后台编特化管线（先用通用着色器顶着），刚载入的几秒两边都偏慢、抖得厉害。
+# 全量跑照旧（90 帧后就量），和以前的 [BENCH] 一样
+const SETTLE_US := 4000000
+
+func settle() -> void:
+	if full_run():
+		return
+	var ts := Time.get_ticks_usec()
+	while Time.get_ticks_usec() - ts < SETTLE_US:
+		await get_tree().process_frame
+
 # 界面（HUD）开 / 关：同一段自动漂移（每段 seek 回 SEEK_T 秒、追车镜头、不开运镜，两边的运镜不一样），开关开 / 关关开各量 HUD_US。
 # 关掉 HUD 的那两段就是“只有 3D 和脚本”的帧时间，两边一比能分出新增的帧时间有多少在界面上
 const SEEK_T := 3.0
