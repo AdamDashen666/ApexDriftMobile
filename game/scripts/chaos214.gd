@@ -1157,6 +1157,9 @@ func _orbit_frame(k: float, dt: float) -> void:
 			elif dl < -0.001:
 				r_want = minf(r_want, (-lim - lat) / dl)
 			r_want = maxf(r_want, ORB_MIN_R)
+			if r_want > ORB_MIN_R:
+				# 测试看：目标机位（平滑前、没碰到 4 m 下限时）离中线最远多少
+				stat["orbit_lat_w"] = maxf(float(stat.get("orbit_lat_w", 0.0)), absf(lat + dl * r_want))
 	_orb_r = r_want if _orb_r < 0.0 else lerpf(_orb_r, r_want, 1.0 - exp(-dt / ORB_SMOOTH_S))
 	var pos := c + dir * _orb_r + Vector3(0, _f("height", 3.0) - 0.8, 0)
 	var top := o + Vector3(0, float(_car_h(_me())) + 1.2, 0)

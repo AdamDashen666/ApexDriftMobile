@@ -435,8 +435,9 @@ static func _case2(m, c: Chaos, id: String) -> String:
 				hd, float(_p(id)["dist"]), rel.y, float(_p(id)["height"]), look2.dot(aim2), rate, float(_p(id)["rev_s"]), want_rate])
 			if not (absf(hd - float(_p(id)["dist"])) < 1.0 and absf(rel.y - float(_p(id)["height"])) < 0.8 and look2.dot(aim2) > 0.98 and absf(rate - want_rate) < 0.35):
 				return "环绕镜头不对"
-			# 防穿（规格14 §8 第 9 条）：车靠左（横向 −6）停着转一圈，机位离中线 ≤ 路面半宽 + 1 m（半径按 0.3 秒平滑，留 1.2 m 余量），
-			# 半径最小收到 4 m；车在路外（横向 +10）时半径就是 4 m（生效第一帧直接取目标值）
+			# 防穿（规格14 §8 第 9 条）：车靠左（横向 −6）停着转一圈，目标机位（平滑前）离中线 ≤ 路面半宽 + 1 m，半径最小收到 4 m；
+			# 实际机位按 0.3 秒平滑跟目标：每秒转 72° 时滞后约 22°，车靠边 6 m 时最多比目标多出去约 1.55 m（离线按同一公式算的），留到 1.9 m。
+			# 车在路外（横向 +10）时半径就是 4 m（生效第一帧直接取目标值）
 			await Chaos._place(m, c, 0.0, 20.0, -6.0)
 			Chaos._apply(c, id, [0])
 			var lat_max := 0.0
@@ -449,15 +450,16 @@ static func _case2(m, c: Chaos, id: String) -> String:
 					tr.query(cm2.global_position, -1)
 					lat_max = maxf(lat_max, absf(tr.q_lat))
 					r_min = minf(r_min, float(c2.stat.get("orbit_r", 99.0)))
+			var latw_max := float(c2.stat.get("orbit_lat_w", 0.0))
 			await Chaos._place(m, c, 0.0, 20.0, 10.0)
 			Chaos._apply(c, id, [0])
 			await Chaos._sec(m, 1.0)
 			var r_off := float(c2.stat.get("orbit_r", 0.0))
 			var vo3 := car.visual_xf().origin
 			var hd_off := Vector2(cm2.global_position.x - vo3.x, cm2.global_position.z - vo3.z).length()
-			_msg("%s；车靠左 6 m 转一圈：机位离中线最远 %.1f m（≤ %.2f，平滑留 1.2），半径最小 %.1f m（4）；车在路外（横向 +10）：半径 %.1f m、离车水平 %.1f m（探测碰到 %d 次）" % [
-				Chaos._msg, lat_max, Chaos214.ROAD_HW + 1.0, r_min, r_off, hd_off, int(c2.stat.get("orbit_hit", 0))])
-			if not (lat_max <= Chaos214.ROAD_HW + 2.2 and absf(r_min - Chaos214.ORB_MIN_R) < 0.6 and absf(r_off - Chaos214.ORB_MIN_R) < 0.01 and hd_off < Chaos214.ORB_MIN_R + 0.6):
+			_msg("%s；车靠左 6 m 转一圈：目标机位离中线最远 %.2f m（≤ %.2f），实际机位最远 %.1f m（平滑滞后，≤ %.2f），半径最小 %.1f m（4）；车在路外（横向 +10）：半径 %.1f m、离车水平 %.1f m（探测碰到 %d 次）" % [
+				Chaos._msg, latw_max, Chaos214.ROAD_HW + 1.0, lat_max, Chaos214.ROAD_HW + 2.9, r_min, r_off, hd_off, int(c2.stat.get("orbit_hit", 0))])
+			if not (latw_max <= Chaos214.ROAD_HW + 1.01 and latw_max > Chaos214.ROAD_HW and lat_max <= Chaos214.ROAD_HW + 2.9 and absf(r_min - Chaos214.ORB_MIN_R) < 0.6 and absf(r_off - Chaos214.ORB_MIN_R) < 0.01 and hd_off < Chaos214.ORB_MIN_R + 0.6):
 				return "环绕镜头防穿不对"
 		"pixel":
 			await Chaos._place(m, c, 60.0)
