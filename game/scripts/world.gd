@@ -640,9 +640,11 @@ func _trees(dir: String) -> void:
 	add_child(tree_root)
 	var atlas: Texture2D = Mats.tex("trees_atlas.png")
 	var fr := float(meta.get("frost", 0.0))    # 银岭峠：树上有雪
-	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas, "frost": fr})
+	# impostor（60 m 外的树）用 alpha scissor（v214-perf，= v2.13 的画法）：alpha-to-coverage 的材质进 alpha 队列、开混合，
+	# 一片片叠着的树冠层层都要算（CI 47261819300 的 --perfbench：训练场 −1.8 ms、红枫 −0.9 ms）；远处的树冠边缘看不出差别。近处低模的树叶照旧 alpha-to-coverage
+	imp_mid = Mats.make("imp_mid", Mats.scissor_code(_imp_code(false), 0.25), {"tex": atlas, "frost": fr})
 	# 远格的积雪淡一些：远处的林子在雾里本来就发白，雪再加一层就成了一片浅色的影子
-	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr * 0.55})
+	imp_far = Mats.make("imp_far", Mats.scissor_code(_imp_code(true), 0.25), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr * 0.55})
 	mats["Impostor"] = imp_mid
 	var cross := _cross_mesh()
 	var rect: Array = []

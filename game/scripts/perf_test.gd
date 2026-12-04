@@ -1,20 +1,23 @@
 class_name PerfTest
 extends RefCounted
 # 规格14 §0 跑分没达标的排查（v214-perf）：--perfbench（CI 的 Metal 虚拟显卡，同一进程）。
-# 每张图白天、自动漂移、追车镜头（不开运镜：每段画面一样）。载入后先开 SETTLE_US（引擎后台编特化管线的那几秒不量），打一份场景清单，
+# 每张图 0 号天气（老图和银岭峠是白天，星汐湾是夜里、开着 G10 泛光）、自动漂移、追车镜头（不开运镜：每段画面一样）。载入后先开 SETTLE_US（引擎后台编特化管线的那几秒不量），打一份场景清单，
 # 再把 v2.14 新增 / 改过的东西逐项关掉（v_ 开头的是候选改法，逐项打开），每项和紧挨着量的全开比：
-#   全开 / 关这项 / 关这项 / 全开（ABBA），每段 seek 到自动漂移的同一时刻（两个时刻轮流），先跑 WARM 帧再量 SEG_US。
+#   全开 / 关这项 / 关这项 / 全开（ABBA），每段 seek 到自动漂移的同一时刻（两个时刻按项轮流），先跑 WARM 帧再量 SEG_US。
+#   换到另一个时刻后先在那里开 JUMP_US 不量（CI 47261819300 里第一段常比后三段慢 1–4 ms：近处树重选、散布整片重建、新进视野的管线）。
 # 帧时间按引擎信号分三段（bench_probe.gd）：脚本 / 渲染（含等 GPU）/ 物理等；虚拟显卡量不到 GPU 时间。
 # 可选参数：--perfmaps=0,2（只跑这几张图）、--perfitems=hud,lava（只跑这几项）
 
 const BenchProbe := preload("res://scripts/bench_probe.gd")
 const SEEK := [4.0, 12.0]
-const SEG_US := 1300000
+const SEG_US := 2000000
 const WARM := 15
+const JUMP_US := 1500000        # 换到另一个 seek 时刻后先开这么久再量（近处树重选、散布重建、新进视野的管线都在这里做完，不算进第一段）
 const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # all = 全开；其余每项 = 只关这一样；v_ 开头的是候选改法（只开这一样）
-const ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_imp_scissor", "v_leaf_ring", "v_lod45", "terrain", "props", "clutter",
-	"scatter", "glow", "fog_ap", "tonemap", "shadow", "lava", "scripts", "p_ui", "p_main", "p_car", "car"]
+# glb:名字前缀 = map.glb 里这个前缀的网格（只在有的图上量）；这张图上不适用的项（白天的泛光、没有近处树……）跳过
+const ITEMS := ["all", "hud", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
+	"glb:Refl", "glb:Bld", "glb:Sea", "glb:SnowWall", "glow", "v_glow2", "shadow", "scripts", "p_ui", "p_main", "p_car"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -32,13 +35,18 @@ const NOTE := {
 	"fog_ap": "G1 空气透视 / 太阳散射 / 高度雾（关 = v2.13 的雾色）",
 	"tonemap": "G4 调色（AgX + 色彩调整；关 = v2.13 的 ACES、不调色）",
 	"lava": "岩浆的全局参数（地形 / 远景环 / 草 / 散布 / 冰面着色器里的分支，换成去掉分支的着色器）",
-	"a2c": "G5 树叶 / impostor 的 alpha-to-coverage（换成 v2.13 的 alpha scissor）",
+	"a2c": "G5 树叶（近处低模、路边花和灌木）的 alpha-to-coverage（换成 v2.13 的 alpha scissor；impostor 已经是 scissor）",
 	"road": "G6 路面法线贴图 + 新图的路灯光斑（换成不带法线的路面着色器）",
 	"car": "自己的车（车模、清漆车漆）",
 	"hud": "界面 HUD（含小地图、检查点 HUD）",
 	"hud_batch": "HUD 形状合批（canvas_batch.gd；关 = 原来每个弧 / 圆 / 多边形各一个 draw call）",
 	"v_imp_scissor": "候选：树的中格 / 远格 impostor 改回 alpha scissor（近处低模的树叶照旧 alpha-to-coverage）",
 	"v_leaf_ring": "候选：近处低模只有 30 m 内的树叶用 alpha-to-coverage，30–70 m 的外圈用 alpha scissor（World.leaf_a2c_r）",
+	"v_glow2": "候选：手机夜里的泛光只开 2、3 级（第 4 级关掉，少一遍模糊）",
+	"glb:Refl": "星汐湾湿路面上的灯光倒影（加法混合的长条）",
+	"glb:Bld": "星汐湾的楼（窗灯自发光）",
+	"glb:Sea": "星汐湾的海面",
+	"glb:SnowWall": "银岭峠的雪墙（三平面投影 + 法线）",
 	"v_lod45": "候选：树的近处低模 60 m → 45 m（G8 掉帧减负的距离）",
 	"scripts": "随机效果 / 道具 / 特效节点的 _process（chaos、items、fx）",
 	"p_ui": "查脚本时间：界面的 _process（读操作、HUD 平滑值、60 Hz 重画请求；关 HUD 只停画，这个照跑）",
@@ -111,9 +119,15 @@ static func bench(m) -> void:
 			var item := String(it)
 			if item == "all":
 				continue
+			if not _applies(m, w, item):
+				print("[PERF] %s %-13s 跳过（这张图上没有）" % [id, item])
+				continue
 			var t0: float = SEEK[k % SEEK.size()]
 			k += 1
 			var pair := {false: [], true: []}
+			# 从另一个 seek 时刻跳过来：先在这里开 JUMP_US（不量），第一段才不会比后面几段慢一截
+			_seek(m, t0)
+			await _drive(m, JUMP_US)
 			for state in [false, true, true, false]:
 				_seek(m, t0)
 				_toggle(m, w, item, state)
@@ -128,14 +142,14 @@ static func bench(m) -> void:
 				probe.call("stop")
 				var r: Dictionary = probe.call("result")
 				(pair[state] as Array).append(r)
-				print("[PERF] %s %-13s %s t=%.0f %.2fms 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f draws %.0f 三角 %.0fk 物体 %.0f" % [id, item, "关这项" if state else "全开", t0,
-					float(r["ms"]), float(r["proc"]), float(r["rend"]), float(r["other"]), float(r["rcpu"]), float(r["draws"]), float(r["prims"]) / 1000.0, float(r["objs"])])
+				print("[PERF] %s %-13s %s t=%.0f %.2fms 中位 %.2f 脚本 %.2f 渲染 %.2f 物理等 %.2f 渲染CPU %.2f draws %.0f 三角 %.0fk 物体 %.0f" % [id, item, "关这项" if state else "全开", t0,
+					float(r["ms"]), float(r["med"]), float(r["proc"]), float(r["rend"]), float(r["other"]), float(r["rcpu"]), float(r["draws"]), float(r["prims"]) / 1000.0, float(r["objs"])])
 			_toggle(m, w, item, false)
 			var a0 := _avg(pair[false] as Array)
 			var a1 := _avg(pair[true] as Array)
 			var d := float(a1["ms"]) - float(a0["ms"])
-			print("[PERFSUM] %s %-13s 全开 %.2fms → %.2fms Δ %+.2fms（%+.1f%%）| 脚本 %+.2f 渲染 %+.2f 物理等 %+.2f 渲染CPU %+.2f | draws %+.0f 三角 %+.1fk | 段 %s | %s" % [id, item,
-				float(a0["ms"]), float(a1["ms"]), d, 100.0 * d / maxf(0.01, float(a0["ms"])), float(a1["proc"]) - float(a0["proc"]), float(a1["rend"]) - float(a0["rend"]),
+			print("[PERFSUM] %s %-13s 全开 %.2fms → %.2fms Δ %+.2fms（%+.1f%%）中位 Δ %+.2f | 脚本 %+.2f 渲染 %+.2f 物理等 %+.2f 渲染CPU %+.2f | draws %+.0f 三角 %+.1fk | 段 %s | %s" % [id, item,
+				float(a0["ms"]), float(a1["ms"]), d, 100.0 * d / maxf(0.01, float(a0["ms"])), float(a1["med"]) - float(a0["med"]), float(a1["proc"]) - float(a0["proc"]), float(a1["rend"]) - float(a0["rend"]),
 				float(a1["other"]) - float(a0["other"]), float(a1["rcpu"]) - float(a0["rcpu"]), float(a1["draws"]) - float(a0["draws"]), (float(a1["prims"]) - float(a0["prims"])) / 1000.0,
 				" ".join(PackedStringArray([str(snappedf(float((pair[false] as Array)[0]["ms"]), 0.01)), str(snappedf(float((pair[true] as Array)[0]["ms"]), 0.01)),
 					str(snappedf(float((pair[true] as Array)[1]["ms"]), 0.01)), str(snappedf(float((pair[false] as Array)[1]["ms"]), 0.01))])), String(NOTE.get(item, ""))])
@@ -208,7 +222,7 @@ static func _director_ab(m, probe: Node, vrid: RID, id: String) -> void:
 
 static func _avg(rs: Array) -> Dictionary:
 	var o := {}
-	for k in ["ms", "proc", "rend", "other", "rcpu", "draws", "prims", "objs"]:
+	for k in ["ms", "med", "proc", "rend", "other", "rcpu", "draws", "prims", "objs"]:
 		var s := 0.0
 		for r in rs:
 			s += float((r as Dictionary)[k])
@@ -227,6 +241,10 @@ static func _spread(rs: Array) -> float:
 # ---------------------------------------------------------------- 开关
 static func _toggle(m, w: World, item: String, off: bool) -> void:
 	var on := not off
+	if item.begins_with("glb:"):
+		for mi in _glb_nodes(w, item.substr(4)):
+			(mi as Node3D).visible = on
+		return
 	match item:
 		"terrain":
 			if w.terrain_root != null:
@@ -273,6 +291,11 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 		"glow":
 			if off:
 				w.env.glow_enabled = false
+			else:
+				w.refresh_look()
+		"v_glow2":
+			if off:
+				w.env.set_glow_level(3, 0.0)
 			else:
 				w.refresh_look()
 		"fog_ap":
@@ -324,6 +347,28 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 		"obst":
 			if m.obstacles != null:
 				m.obstacles.set_enabled(on)
+
+# map.glb 里名字以 prefix 开头的网格（World 的直接子节点）
+static func _glb_nodes(w: World, prefix: String) -> Array:
+	var out: Array = []
+	for c in w.get_children():
+		var mi := c as MeshInstance3D
+		if mi != null and String(mi.name).begins_with(prefix):
+			out.append(mi)
+	return out
+
+# 这一项在这张图上有没有可量的（没有就跳过，省时间）
+static func _applies(_m, w: World, item: String) -> bool:
+	if item.begins_with("glb:"):
+		return not _glb_nodes(w, item.substr(4)).is_empty()
+	match item:
+		"glow", "v_glow2":
+			return w.env.glow_enabled
+		"tree_near", "v_leaf_ring":
+			return not w.tree_near.is_empty()
+		"clutter", "props":
+			return not w.get_tree().get_nodes_in_group(StringName("w_" + item)).is_empty()
+	return true
 
 static func _restore_all(m, w: World) -> void:
 	for it in ITEMS:
