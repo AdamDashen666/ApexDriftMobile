@@ -15,6 +15,11 @@ const HUD_IDS := ["red_light", "tilt", "tv_cam", "slipstream", "box_leader", "le
 const FAR := 400.0
 const SLOTS := 8
 const RAMP := 0.4
+const ORB_MIN_R := 4.0           # 环绕镜头防穿（规格14 §8 第 9 条）：半径最小 4 m
+const ORB_SMOOTH_S := 0.3        # 半径变化的平滑时间常数
+const ORB_NEAR_M := 2.5          # 探测碰到东西时离车最近 2.5 m
+const CAM_PROBE_R := 0.3         # 镜头防穿的球形探测半径
+const CAM_BACK_M := 0.5          # 放在碰撞点前 0.5 m
 const ROAD_HW := 8.95          # 路面半宽（规格14 §1.1：只给摆放用，统一 8.95）
 const SWEEP_N := 8
 const BUB_N := 96
@@ -260,6 +265,8 @@ var _tv_s := 0.0
 var _tv_side := -1.0
 var _tv_heli := Vector3.INF
 var _orb_a0 := 0.0
+var _orb_r := -1.0                # 环绕镜头的半径（0.3 秒平滑；< 0 = 生效第一帧，直接取目标值）
+var _sq: PhysicsShapeQueryParameters3D = null      # 镜头防穿的球形探测（共用一个查询对象，不每帧分配）
 # ---- 尾流
 var _slip_in := false
 var _slip_hot := -1
@@ -989,6 +996,7 @@ func _view_begin(vid: String) -> void:
 			_pix.visible = true
 		"orbit_cam":
 			_orb_a0 = _car().heading() + PI     # 从车后开始
+			_orb_r = -1.0
 		"tv_cam":
 			_tv_pos = Vector3.INF
 			_tv_heli = Vector3.INF
@@ -1019,7 +1027,7 @@ func _view_frame(dt: float) -> void:
 		"tv_cam":
 			_tv_frame(k, dt)
 		"orbit_cam":
-			_orbit_frame(k)
+			_orbit_frame(k, dt)
 		"dolly_zoom":
 			_dolly_frame(k)
 		"lava_floor":
@@ -1109,22 +1117,77 @@ func _tv_cut(tr: Track, my_s: float) -> void:
 	_tv_side = -_tv_side
 	_tv_s = fposmod(my_s + _f("ahead", 70.0), tr.length)
 	var pt := tr.point(_tv_s, (ROAD_HW + _f("side", 6.0)) * _tv_side)
-	_tv_pos = Vector3(pt.x, _gy(pt, 30.0, 80.0) + _f("height", 4.0), pt.z)
+	var mid := tr.point(_tv_s, 0.0)
+	var y := _gy(pt, 30.0, 80.0) + _f("height", 4.0)
+	# 隧道 / 雪棚（检查点数据的干区）：从上面往下打射线会落到山顶上，机位高度按路面算
+	if tr.cp != null and tr.cp.in_dry(mid + Vector3(0, 1.0, 0)):
+		y = mid.y + _f("height", 4.0)
+	var want := Vector3(pt.x, y, pt.z)
+	# 防穿（规格14 §8 第 9 条）：从机位对应的样条中线点（同高）向机位做球形探测，碰到就放在碰撞点前 0.5 m
+	_tv_pos = _cam_cast(Vector3(mid.x, y, mid.z), want, 0.0)
+	if _tv_pos != want:
+		_st("tv_hit")
 	_st("tv_cut")
 
-# 环绕镜头（规格14 §8.7 93）：半径 dist、高 height、rev_s 秒一圈绕车转，一直看着车；从车后开始
-func _orbit_frame(k: float) -> void:
+# 环绕镜头（规格14 §8.7 93）：半径 dist、高 height、rev_s 秒一圈绕车转，一直看着车；从车后开始。
+# 防穿（规格14 §8 第 9 条）：半径按角度收，机位离样条中线的横向距离 ≤ 路面半宽 + 1 m（最小 4 m；车已在路外时就按 4 m），
+# 半径按 0.3 秒平滑（生效第一帧直接取目标值）；再从车顶上方 1.2 m 向机位做 0.3 m 球形探测（只查地图 / 障碍），
+# 碰到就把机位放在碰撞点前 0.5 m（离车最近 2.5 m）。树冠没有碰撞，靠半径留在路面上空躲开
+func _orbit_frame(k: float, dt: float) -> void:
 	var cam: Camera3D = ch.cam
 	var car := _car()
 	if cam == null or car == null:
 		return
-	var c := car.visual_xf().origin + Vector3(0, 0.8, 0)
+	var o := car.visual_xf().origin
+	var c := o + Vector3(0, 0.8, 0)
 	var a := _orb_a0 + TAU * _vt / maxf(_f("rev_s", 5.0), 0.5)
-	var r := _f("dist", 9.0)
-	var pos := c + Vector3(cos(a) * r, _f("height", 3.0) - 0.8, sin(a) * r)
+	var dir := Vector3(cos(a), 0.0, sin(a))
+	var r_want := _f("dist", 9.0)
+	var tr := _track()
+	if tr != null:
+		tr.query(o, car.hint)
+		var lat := tr.q_lat
+		if absf(lat) > ROAD_HW:
+			r_want = ORB_MIN_R
+		else:
+			var dl := dir.dot(Vector3(-tr.q_dir.y, 0.0, tr.q_dir.x))     # 半径每米带来的横向变化（q_lat 为正的一边为正）
+			var lim := ROAD_HW + 1.0
+			if dl > 0.001:
+				r_want = minf(r_want, (lim - lat) / dl)
+			elif dl < -0.001:
+				r_want = minf(r_want, (-lim - lat) / dl)
+			r_want = maxf(r_want, ORB_MIN_R)
+	_orb_r = r_want if _orb_r < 0.0 else lerpf(_orb_r, r_want, 1.0 - exp(-dt / ORB_SMOOTH_S))
+	var pos := c + dir * _orb_r + Vector3(0, _f("height", 3.0) - 0.8, 0)
+	var top := o + Vector3(0, float(_car_h(_me())) + 1.2, 0)
+	var hit := _cam_cast(top, pos, ORB_NEAR_M)
+	stat["orbit_hit"] = int(stat.get("orbit_hit", 0)) + (1 if hit != pos else 0)
+	pos = hit
 	var tgt := Transform3D(Basis.looking_at(c - pos, Vector3.UP), pos)
 	cam.global_transform = cam.global_transform.interpolate_with(tgt, k)
 	stat["orbit_a"] = a
+	stat["orbit_r"] = _orb_r
+
+# 镜头防穿（规格14 §8 第 9 条）：从 a 向 b 做半径 0.3 m 的球形探测，只查地图 / 障碍（碰撞层 1，车不在这一层）。
+# 碰到就返回碰撞点前 0.5 m 的位置（但离 a 至少 near 米，不超过 b），没碰到原样返回 b
+func _cam_cast(a: Vector3, b: Vector3, near: float) -> Vector3:
+	var d := b - a
+	var l := d.length()
+	if l < 0.01 or not is_inside_tree():
+		return b
+	if _sq == null:
+		_sq = PhysicsShapeQueryParameters3D.new()
+		var sh := SphereShape3D.new()
+		sh.radius = CAM_PROBE_R
+		_sq.shape = sh
+		_sq.collision_mask = 1
+	_sq.transform = Transform3D(Basis.IDENTITY, a)
+	_sq.motion = d
+	var r := get_world_3d().direct_space_state.cast_motion(_sq)
+	if r.size() < 1 or float(r[0]) >= 1.0:
+		return b
+	var t := clampf(float(r[0]) * l - CAM_BACK_M, minf(near, l), l)
+	return a + d / l * t
 
 # 眩晕变焦（规格14 §8.7 95）：水平视野在 fov_min–fov_max 之间 period 秒一个来回（对 tan(视野/2) 取对数后做正弦），
 # 追车镜头距离 = 原距离 × tan(原视野/2) / tan(当前视野/2)，最多 max_dist 米：车在画面里一样大，背景忽远忽近
