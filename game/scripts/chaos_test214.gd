@@ -120,7 +120,7 @@ static func cam_shots(m, c: Chaos, shots: String) -> void:
 		await Chaos._place(m, c, 0.0, 30.0)
 		Chaos._apply(c, "orbit_cam", [0])
 		await _orbit_to(m, c2, deg)
-		await m._cap(shots, "cam_fuji_orbit_%d" % int(deg), 4)
+		await _cap_frozen(m, c2, shots, "cam_fuji_orbit_%d" % int(deg), deg)
 		print("[CHAOS] 截图 cam_fuji_orbit_%d：半径 %.1f m，探测碰到 %d 次" % [int(deg), float(c2.stat.get("orbit_r", 0.0)), int(c2.stat.get("orbit_hit", 0))])
 	c.clear_all()
 	var gi := GameData.map_index("GinreiPass")
@@ -141,10 +141,19 @@ static func cam_shots(m, c: Chaos, shots: String) -> void:
 			else:
 				await Chaos._sec(m, 1.2)
 			var nm := "cam_ginrei_%s_%s" % [spot[0], "orbit" if id == "orbit_cam" else "tv"]
-			await m._cap(shots, nm, 4)
+			await _cap_frozen(m, c2, shots, nm, 90.0 if id == "orbit_cam" else -1.0)
 			print("[CHAOS] 截图 %s：镜头 %s，车 %s，环绕半径 %.1f m、探测碰到 %d 次，转播切了 %d 次" % [nm, str((m.cam as Camera3D).global_position.snapped(Vector3.ONE * 0.1)),
 				str(car.global_position.snapped(Vector3.ONE * 0.1)), float(c2.stat.get("orbit_r", 0.0)), int(c2.stat.get("orbit_hit", 0)), int(c2.stat.get("tv_cut", 0))])
 	c.clear_all()
+
+# 截图时把时间停住（Engine.time_scale = 0，同游戏暂停的做法）：软件渲染一帧要零点几秒，不停的话截下来那一刻环绕镜头又多转了几十度
+# （上一轮 58° / 90° 两张几乎一样）。deg ≥ 0 时把环绕角度摆到正好从车后转过 deg 度
+static func _cap_frozen(m, c2: Chaos214, shots: String, nm: String, deg := -1.0) -> void:
+	Engine.time_scale = 0.0
+	if deg >= 0.0:
+		c2._vt = deg_to_rad(deg) / TAU * maxf(c2._f("rev_s", 5.0), 0.5)
+	await m._cap(shots, nm, 4)
+	Engine.time_scale = 1.0
 
 # 环绕镜头从车后转过 deg 度（最多等 6 秒），车拉着手刹停着
 static func _orbit_to(m, c2: Chaos214, deg: float) -> void:

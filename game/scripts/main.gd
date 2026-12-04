@@ -5184,7 +5184,7 @@ func _cap(dir: String, name: String, frames := 6) -> void:
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_jpg("%s/%s.jpg" % [dir, name], 0.9)
-	print("[APEX] shot ", name, " draws=", Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), " prims=", Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), " objs=", Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
+	print("[APEX] shot ", name, " draws=", Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), " prims=", Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), " objs=", Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME), " t=%.1f" % (Time.get_ticks_msec() / 1000.0))
 
 # 实时跑分（CI 的 macOS，Metal + Mobile 渲染器，关垂直同步）：看每帧 CPU / GPU 耗时
 func _bench() -> void:
@@ -5402,30 +5402,6 @@ func _uishots(dir: String) -> void:
 	Save.manual = false
 	car.manual = false
 	ui.touch_tip = false
-	# OGRE（车高 2.27 m）的追车镜头：看 cam.gd 高车抬高 / 拉远的系数合不合适（车顶的皮划艇别挡住前面的路）；动态追车、近追车各一张
-	var car0 := Save.car
-	for i in GameData.cars.size():
-		if String(GameData.cars[i]["id"]) == "Ogre":
-			Save.car = i
-	car.set_car(Save.car, int(Save.paints[Save.car]))
-	for cm in 2:
-		start_race(false)
-		count = 0.0
-		st = St.PLAY
-		car.locked = false
-		cam.mode = cm
-		world.track.query(car.global_position, -1)
-		fw = Vector3(world.track.q_dir.x, 0.0, world.track.q_dir.y)
-		car.teleport(car.global_position, atan2(fw.z, fw.x), fw * 20.0)
-		cam.snap()
-		for q in 40:
-			car.in_throttle = 0.7
-			car.in_steer = 0.0
-			await get_tree().physics_frame
-		await _cap(dir, "ui_hud_ogre" if cm == 0 else "ui_hud_ogre_close", 3)
-	cam.mode = 0
-	Save.car = car0
-	car.set_car(Save.car, int(Save.paints[Save.car]))
 	# 暂停（本局卡片）
 	_set_paused(true)
 	ui.pause_t = 2.0
@@ -5448,6 +5424,39 @@ func _uishots(dir: String) -> void:
 			ui.result["flags"] = 0
 		ui.result_t = 3.0
 		await _cap(dir, "ui_result_%s" % ("race" if md == 2 else "attack"), 3)
+	# OGRE（车高 2.443 m）的追车镜头：看 cam.gd 高车抬高 / 拉远合不合适（前方 20 m 的路面要露出车顶皮划艇的上沿）；动态追车、近追车各一张。
+	# 放在最后：Mac（--desktop）那遍到这里两轮都没出图（600 / 900 秒时限内），先保住前面的暂停 / 结算，下面打时间看是慢还是卡住
+	print("[APEX] OGRE 段开始 t=%.1f" % (Time.get_ticks_msec() / 1000.0))
+	var car0 := Save.car
+	for i in GameData.cars.size():
+		if String(GameData.cars[i]["id"]) == "Ogre":
+			Save.car = i
+	car.set_car(Save.car, int(Save.paints[Save.car]))
+	print("[APEX] OGRE 换好车 t=%.1f" % (Time.get_ticks_msec() / 1000.0))
+	# 展厅看 OGRE 的车头 / 车尾、车顶装备（v214-cars 返工：车尾收进共用碰撞体）
+	goto_menu()
+	for k in 2:
+		cam.orbit_yaw = 2.4 + PI * k
+		await _cap(dir, "ui_menu_ogre" if k == 0 else "ui_menu_ogre_back", 6)
+	for cm in 2:
+		start_race(false)
+		count = 0.0
+		st = St.PLAY
+		car.locked = false
+		cam.mode = cm
+		world.track.query(car.global_position, -1)
+		fw = Vector3(world.track.q_dir.x, 0.0, world.track.q_dir.y)
+		car.teleport(car.global_position, atan2(fw.z, fw.x), fw * 20.0)
+		cam.snap()
+		print("[APEX] OGRE 开局（镜头 %d）t=%.1f" % [cm, Time.get_ticks_msec() / 1000.0])
+		for q in 40:
+			car.in_throttle = 0.7
+			car.in_steer = 0.0
+			await get_tree().physics_frame
+		await _cap(dir, "ui_hud_ogre" if cm == 0 else "ui_hud_ogre_close", 3)
+	cam.mode = 0
+	Save.car = car0
+	car.set_car(Save.car, int(Save.paints[Save.car]))
 	get_tree().quit(0)
 
 func _shots(dir: String) -> void:

@@ -120,13 +120,13 @@ func _process(dt: float) -> void:
 		dist = 3.9 + 0.8 * spd
 		height = 1.48 + 0.14 * spd
 		look_h = 0.85
-	# 高车（OGRE 2.27 m）抬高、拉远，免得车顶的皮划艇挡住前面的路。UE：追车弹簧臂支点 +0.55 ×、臂长 +0.6 ×（车高 − 1.25 m），臂朝下约 9°，
-	# 换成这里的量是高度 +0.64 ×；v2.14 int 的 uishots（ui_hud_ogre / _close）里这样车顶货物顶到地平线、近追车时机位比车顶还低，
-	# 前面的路被挡一块。高度改成 +1.0 ×：车顶货物落到地平线下约 60–80 像素（616 高），和普通车差不多。距离 +0.59 ×、看的点 +0.55 × 不变
+	# 高车（OGRE 2.443 m，FALCO 1.62 m 只多一点）按 car.info 的 height 抬高、拉远，标准是能看到前方 20 m 的路面露出车顶皮划艇的上沿
+	# （notes_v214_cars.md 的建议值；UE 按 Geo.Height 抬，OGRE 的镜头约 3.4 m 高：这里动态追车 1.78 + 1.4 × 1.19 ≈ 3.45 m）。
+	# 原来按 UE 弹簧臂换算的高度 +0.64 × 在 uishots 里车顶货物顶到地平线、近追车时机位比车顶还低
 	var tall := _tall()
-	dist += 0.59 * tall
-	height += 1.0 * tall
-	look_h += 0.55 * tall
+	dist += 0.6 * tall
+	height += 1.4 * tall
+	look_h += 0.4 * tall
 	# 巨无霸（车模约 11 × 2.7 米）：镜头距离、高度、看的高度一起放大，不然会被车挡住或钻进车里；效果结束 _ls 平滑回到 1
 	dist *= _ls
 	height *= _ls
