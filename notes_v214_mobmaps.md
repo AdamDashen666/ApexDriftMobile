@@ -6,6 +6,27 @@
 
 ## 重新导出
 `python Tools/mobile/build_maps.py <game/assets> sky data ui Ginrei Hoshi`（Python 3.11 带 scipy / cv2；约 1 分钟），再 `python Tools/mobile/write_imports.py <game>`。
+第二轮（障碍模型 / 雪墙 / 山环，脚本已改、等协调通知一次重导出）：
+1. `blender -b --factory-startup -P Tools/mobile/build_props_v214.py -- <game/assets>`（Blender 5.2.2，路径见 UE 的 important.md）：PolyHaven 的石头 / 海崖 / 岸吊减面成移动版道具；
+2. `python Tools/mobile/build_maps.py <game/assets> tex props Fuji Momiji Kuro Train Ginrei Hoshi`（`tex` 多出 snow_n.png，`props` 把 UE Custom OBJ 转成道具 + 40 尺集装箱三色）；
+3. `write_imports.py`（snow_n.png 走 ASTC 高质量）。
+
+## 障碍都要有模型（规格14 §8 第 10 条；2026-12-03 第二轮查的）
+- int 那轮的 obs_vis 兜底：富士 0；红枫 852 块石头（boulder_01_1k 443、coast_rocks_05_1k 409）；黑潮 447 + 24 集装箱（海崖 coastal_cliff_01 156 / 02 108、大石头 84、海岸岩 63、
+  泛光灯塔 14、岸吊 overhead_crane 6、维修区 SM_PitGarageBay 5、仓库 SM_HarborWarehouse 4、龙门架 SM_StartGantry 4、看台 SM_Grandstand 3）；游乐场 30 座泛光灯塔；银岭峠 1171 块落石；星汐湾 0。
+- 原因都是“移动版没有那个模型”（不是名字 / 位置对不上）：移动版道具以前只转了 JapanProps 的 FBX；PolyHaven 的石头 / 海崖 / 岸吊和 UE 自己生成的 Custom 网格从没转过。
+  黑潮港口那排灰白方块 = 仓库 / 维修区 / 龙门架 / 灯塔 / 岸吊按 `_obs_color` 上色的补画盒子。
+- 现在：Custom OBJ（UE 厘米、Z 向上）在 `build_maps.py props()` 里直接转（坐标 = gd() / 100，这样 world.gd 的 Basis(UP, -yaw) 就是 UE 的偏航）；PolyHaven glTF 在 Blender 里减面 + 贴图按角采样成顶点色
+  （核过：局部 = glTF 局部，岸吊 12 个碰撞盒中位偏差 0.02 m）。黑潮按 props.json 的 batches / actors、红枫按 instances.npz、银岭峠按对上障碍的 SM_GinreiBoulder 实例（积雪版石头）、游乐场按 map.json props 摆。
+  试导出（scratchpad）：四张图 obs_vis 全空；新道具每帧沿赛道 黑潮平均 1.6 万三角（最多 3.2 万）、银岭峠 0.3 万、红枫 / 游乐场 < 0.1 万。map.json 新键 `prop_dist`（每种道具画多远），1500 m 以上的投影。
+- `obstacles_out` 有剩下没对上的会打 `!!` 一行（银岭峠的落石在后面单独处理，那一行的圆柱数可以不管）。
+
+## 银岭峠雪墙、远景山环（第二轮）
+- 雪墙：材质 `SnowWall`（mats.gd SNOWWALL）：`tex/snow_n.png`（Snow004：R 细节、GB 法线，一个采样器）三平面投影 + 法线扰动 + 雪层线（顶点色 alpha = 离路面多高 / 16 m，雪层顺着路的坡度）+ 很淡的竖向刀纹；
+  不用各向异性过滤。雪地地形的近处细节图也换成 snow_n.png（`terrain_detail_tex`，强度 0.5）。
+- 远景山环：网格 34×168 → 46×336；方块边外 260 m 内高度从近景地形边上（−3 m）过渡到远景网格，内圈压到地形下 6 m（接缝没有台阶）；
+  顶点色 alpha = 离山脚多高 / 180 m（方块边外 700 m 内不加），Far 材质往天气的雾色里混（`haze_col`，set_weather 设；老图 alpha = 1 不变）。
+- 远处浅色树影：远格 impostor 在 far_r 的最后 16% 按距离贴着树底缩到没有（不再齐刷刷断开）；远格的积雪 × 0.55。
 - `sky`：六张新天空（GinreiClear / GinreiSnowfall / GinreiDusk、HoshiNight / HoshiRain / HoshiDusk）和老图一起出 jpg + `_rad.png` + sky.json。
 - `data`：checkpoints.json 改从 UE 主工程 `Content/Data/checkpoints.json` 拷（带两张新图；没有才退回 `Tools/net/`）。
 - `ui`：地图卡 / 加载图 = `RawAssets/UI/Thumbs/T_Map_<图>.png` 缩成 480×270 jpg。

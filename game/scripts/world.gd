@@ -183,6 +183,9 @@ func _make_mats(_dir: String) -> void:
 	mats["Glow"] = Mats.make("glow", Mats.GLOW)
 	mats["Facade"] = Mats.make("facade", Mats.FACADE)
 	mats["Ice"] = Mats.make("ice", Mats.ICE, {"detail": det})
+	# 银岭峠的雪墙（压实的雪）：三平面投影的雪细节 + 法线 + 顺着路坡度的雪层线（mats.gd SNOWWALL；alpha = 离路面多高 / 16 m）
+	if ResourceLoader.exists("res://assets/tex/snow_n.png"):
+		mats["SnowWall"] = Mats.make("snowwall", Mats.SNOWWALL, {"detail": Mats.tex("snow_n.png")})
 	mats["Refl"] = Mats.make("refl", Mats.REFL)
 	if ResourceLoader.exists(_dir + "signs.png"):
 		mats["Sign"] = Mats.make("sign", Mats.SIGN, {"tex": load(_dir + "signs.png"), "glow_k": 1.8 if map_id == "HoshishioBay" else 0.15})
@@ -346,7 +349,8 @@ func _terrain(dir: String) -> void:
 		fs.append(int(l["f"]))
 	var gb: Array = meta.get("ground", [hg_x0, hg_z0, 5.0 * (hg_nx - 1)])
 	var gtex: Texture2D = load(dir + "ground.jpg")
-	var gr: Texture2D = Mats.tex("grass.jpg")
+	# 近处细节图：默认草；银岭峠用雪的细节（snow_n.png 的 R，map.json terrain_detail_tex）
+	var gr: Texture2D = Mats.tex(String(meta.get("terrain_detail_tex", "grass.jpg")))
 	var ch := int(tm["chunk"])
 	var lmats: Array = []
 	for k in texs.size():
@@ -625,7 +629,8 @@ func _trees(dir: String) -> void:
 	var atlas: Texture2D = Mats.tex("trees_atlas.png")
 	var fr := float(meta.get("frost", 0.0))    # 银岭峠：树上有雪
 	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas, "frost": fr})
-	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr})
+	# 远格的积雪淡一些：远处的林子在雾里本来就发白，雪再加一层就成了一片浅色的影子
+	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr * 0.55})
 	mats["Impostor"] = imp_mid
 	var cross := _cross_mesh()
 	var rect: Array = []
@@ -697,10 +702,12 @@ static func _imp_code(far: bool) -> String:
 	var u := "uniform vec3 near_c = vec3(1e9);\nuniform float near_r = 0.0;\nuniform float far_r = 1e9;\nuniform float mid_r = 0.0;\nuniform float mid_cell = 256.0;\nuniform float mid_y = 0.0;\n"
 	var body := ""
 	if far:
-		# 远格：所在中格可见（中格包围盒中心离主镜头 ≤ mid_r）时由中格画；离镜头超过 far_r 不画
+		# 远格：所在中格可见（中格包围盒中心离主镜头 ≤ mid_r）时由中格画；离镜头超过 far_r 不画。
+		# 快到 far_r 的最后 16% 按距离把树缩到没有（贴着树底缩）：远处那一排树不再齐刷刷地断开（银岭峠的雾里能看出一道边）
 		body = "\tvec3 cw_ = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;\n\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n" \
 			+ "\tvec2 mc_ = (floor(ow_.xz / mid_cell) + 0.5) * mid_cell;\n" \
-			+ "\tif (distance(vec3(mc_.x, mid_y, mc_.y), cw_) <= mid_r || distance(ow_, cw_) > far_r) { VERTEX = vec3(0.0); }\n"
+			+ "\tif (distance(vec3(mc_.x, mid_y, mc_.y), cw_) <= mid_r || distance(ow_, cw_) > far_r) { VERTEX = vec3(0.0); }\n" \
+			+ "\tVERTEX *= 1.0 - smoothstep(far_r * 0.84, far_r, distance(ow_, cw_));\n"
 	else:
 		# 中格：离上次选近处低模的镜头位置 near_r 以内的树由低模画
 		body = "\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz + vec3(0.0, 0.05, 0.0);\n\tif (distance(ow_, near_c) < near_r) { VERTEX = vec3(0.0); }\n"
@@ -899,6 +906,8 @@ func _props() -> void:
 	var pcell := float(meta.get("prop_cell", 220.0))
 	var pend := float(meta.get("prop_end", 260.0))
 	var bend := float(meta.get("big_end", 2500.0))
+	# 每种道具自己的可见距离（map.json prop_dist，米）：规格14 §8 第 10 条补的障碍模型（海崖、岸吊、仓库 2500 m，石头 380–520 m……）；1500 m 以上的大件投影
+	var pdist: Dictionary = meta.get("prop_dist", {})
 	for name in pr:
 		var m := _prop_mesh(name)
 		if m == null:
@@ -907,7 +916,8 @@ func _props() -> void:
 		for r in pr[name]:
 			xfs.append(Transform3D(Basis(Vector3.UP, -float(r[3])).scaled(Vector3.ONE * float(r[4])), Vector3(r[0], r[1], r[2])))
 		var big: bool = name.contains("Pagoda") or name.contains("Torii_L") or name.contains("StartArch") or name.contains("Minka") or name.contains("Shrine") or name.contains("Grandstand")
-		_multi(m, xfs, 4000.0 if pr[name].size() < 3 else pcell, bend if big else pend, big)
+		var end_m := float(pdist.get(name, bend if big else pend))
+		_multi(m, xfs, 4000.0 if pr[name].size() < 3 else pcell, end_m, big or end_m >= 1500.0)
 	# 弯道导向牌
 	var sg: Array = meta.get("signs", [])
 	if sg.size() > 0:
@@ -1242,6 +1252,8 @@ func set_weather(idx: int) -> void:
 	mats["Prop"].set_shader_parameter("emit", float(wx.get("emit", 2.2 if wx["night"] else 0.35)))
 	# v2.14 新图的楼窗、招牌、大屏、发光件、海面倒影：按同一个“灯多亮”（白天 0.35、黄昏 0.9–1.5、夜里 2.2）
 	_mat_param(&"lights_on", float(wx.get("emit", 2.2 if wx["night"] else 0.35)))
+	# 远景环的山脚往雾色里混（顶点色 alpha < 1 的部分；老图的远景 alpha 都是 1，不受影响）
+	mats["Far"].set_shader_parameter("haze_col", wx["fog"])
 	_lamps()
 	_petals()
 	_snow()
