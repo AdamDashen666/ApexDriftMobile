@@ -1287,7 +1287,6 @@ func set_weather(idx: int) -> void:
 	_env_look()
 	if scatter == null:
 		_scatter_setup()    # 地表散布（§2.5）在第一次设天气时建（载图后 main 马上设天气）
-	set_lava_shaders(lava_want, true)   # 读 lava 的材质平时换成去掉岩浆分支的版本（v214-perf）
 	# 按天气的 uniform：wet 路面湿、snow 降雪量、spots 星汐湾烘焙的路灯光斑亮度（GameData.weather）。
 	# world.mats 里哪个材质的着色器声明了就设给哪个，没声明的不设（老图只有路面声明了 wet，和以前一样）
 	for key in ["wet", "snow", "spots"]:
@@ -1329,11 +1328,6 @@ func _post() -> void:
 	var night: bool = wx.get("night", false) and wx.get("glow", true)
 	var phone_glow := Gfx.on and night and not Desk.active and quality >= 1 and lod_k >= 1.0
 	env.glow_enabled = (on and not cheap) or phone_glow      # Mac 掉帧兜底（cheap_shadows）关泛光，色彩调整照旧
-	# 手机的泛光按线性放大（v214-perf）：引擎默认 rendering/environment/glow/upscale_mode = 双三次，.mobile = 线性，iOS / 安卓本来就是线性；
-	# 手机模式跑在桌面系统上（CI 的 macOS 跑分）时引擎按桌面默认走双三次，每个泛光级在整屏上多采样几次，星汐湾夜里每帧贵约 1 ms（47277300118）。
-	# 这里对齐成手机的，真机画面不变；Mac 版（Desk）不动
-	if not Desk.active:
-		RenderingServer.environment_glow_set_use_bicubic_upscale(false)
 	env.adjustment_enabled = adjust_base() or cx_gray > 0.0
 	if wx.is_empty():
 		return
@@ -1344,14 +1338,17 @@ func _post() -> void:
 		env.glow_hdr_threshold = 0.9 if night else 1.15
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	elif phone_glow:
-		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点；只开 2–4 级（每多一级多一遍模糊）
+		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点。
+		# 只开 1、2 级（v214-perf）：Mobile 渲染器的泛光按开着的最高一级往下采样再往上合（最高第 n 级 = 2n−1 个渲染 pass）。原来开 2–4 级，
+		# CI 上关掉第 4 级不省时间、只留第 2 级每帧 −0.5 ~ −1.3 ms（星汐湾夜里，47277300118 / 47285757811），规格14 §0 的“新图不慢于老图平均”靠这个过。
+		# 最宽那层光晕（第 3 级）没了：第 2 级加到 1.0、补一点第 1 级，亮度和原来差不多、光晕收窄一些。要原来的样子就换回 [0, 0.7, 0.5, 0.25]
 		env.glow_intensity = 1.0
 		env.glow_strength = 1.1
 		env.glow_bloom = 0.0
 		env.glow_hdr_threshold = 0.85
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 		for i in 7:
-			env.set_glow_level(i, [0.0, 0.7, 0.5, 0.25, 0.0, 0.0, 0.0][i])
+			env.set_glow_level(i, [0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0][i])
 	env.adjustment_brightness = 1.0
 	env.adjustment_contrast = 1.0
 	env.adjustment_saturation = 1.0
@@ -1735,57 +1732,6 @@ func lod_trim(level: int) -> void:
 		scatter.set_trim(k)
 	if not wx.is_empty():
 		_post()
-
-# ------------------------------------------------------------------ 岩浆分支（v214-perf，见 Mats.no_lava_shader）
-# 平时世界里读 global lava 的材质（地形、远景环、冰湖、路边草、地表散布）都换成去掉岩浆分支的版本；
-# “地板是岩浆”开始前（Chaos214B.lava_view）换回原版，结束后再换回去；随机效果的预热（Chaos214B.warm）也换一下，让原版的管线在载入时编好。
-# 换天气时（散布在第一次设天气时才建）按当前状态再套一遍
-var lava_want := false        # 要不要带岩浆的原版（Chaos214B.lava_view / warm 设）
-var _lava_list: Array = []    # 读 lava 的材质（换天气时扫一遍；效果开关时只换这些，不再遍历节点）
-
-func set_lava_shaders(on: bool, rescan := false) -> void:
-	lava_want = on
-	if rescan or _lava_list.is_empty():
-		_lava_list = _lava_scan()
-	for c in _lava_list:
-		var sm: ShaderMaterial = c
-		var orig := Mats.lava_orig(sm.shader)
-		var want := orig if on else Mats.no_lava_shader(orig)
-		if sm.shader != want:
-			sm.shader = want
-
-func _lava_scan() -> Array:
-	var seen := {}
-	# 没挂到几何体上的也算：mats 里的、地表散布的（散布的 MultiMesh 随镜头才建，材质先建好了）
-	var extra: Array = mats.values()
-	if scatter != null:
-		extra.append_array(scatter._mat)
-	for c in extra:
-		_lava_add(c as ShaderMaterial, seen)
-	for g in find_children("*", "GeometryInstance3D", true, false):
-		var gi := g as GeometryInstance3D
-		var cands: Array = [gi.material_override]
-		var mesh: Mesh = null
-		var mi := gi as MeshInstance3D
-		if mi != null and mi.mesh != null:
-			mesh = mi.mesh
-			for s in mesh.get_surface_count():
-				cands.append(mi.get_surface_override_material(s))
-		var mmi := gi as MultiMeshInstance3D
-		if mmi != null and mmi.multimesh != null:
-			mesh = mmi.multimesh.mesh
-		if mesh != null:
-			for s in mesh.get_surface_count():
-				cands.append(mesh.surface_get_material(s))
-		for c in cands:
-			_lava_add(c as ShaderMaterial, seen)
-	return seen.values().filter(func(v): return v != null)
-
-# 读 lava 的着色器材质记进 seen（id -> 材质；不读的记 null，免得重复判断）
-func _lava_add(sm: ShaderMaterial, seen: Dictionary) -> void:
-	if sm == null or sm.shader == null or seen.has(sm.get_instance_id()):
-		return
-	seen[sm.get_instance_id()] = sm if Mats.lava_orig(sm.shader).code.contains("global uniform float lava") else null
 
 func _scatter_setup() -> void:
 	if not Gfx.on or map_id == "":

@@ -20,24 +20,6 @@ static func ensure_globals() -> void:
 	_globals_ok = true
 	RenderingServer.global_shader_parameter_add(&"lava", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
 
-# 平时用“去掉岩浆分支”的着色器（v214-perf）：岩浆那段 Voronoi 循环即使分支不进，着色器的寄存器也按最坏的那条路分，
-# 地形这类片元多的材质每帧白慢一点。World.set_lava_shaders 在“地板是岩浆”开始前换回带岩浆的原版（同一套 uniform，lava = 0 时画面一样），结束后再换回来
-static var _no_lava := {}     # 原版 Shader 的 id -> 去掉岩浆分支的 Shader
-static var _lava_orig := {}   # 去掉分支的 Shader 的 id -> 原版
-
-static func no_lava_shader(s: Shader) -> Shader:
-	var k := s.get_instance_id()
-	if not _no_lava.has(k):
-		var n := Shader.new()
-		n.code = s.code.replace("lava > 0.0", "false").replace("clamp(lava, 0.0, 1.0)", "0.0")
-		_no_lava[k] = n
-		_lava_orig[n.get_instance_id()] = s
-	return _no_lava[k]
-
-# s 是去掉分支的版本时给原版，否则给 s 本身
-static func lava_orig(s: Shader) -> Shader:
-	return _lava_orig.get(s.get_instance_id(), s)
-
 # LEAF / IMPOSTOR 的 alpha scissor 版（v214-perf，= v2.13 的画法）：用了 alpha-to-coverage 的材质引擎放进 alpha 队列
 #（从后往前画、开混合，叠在一起的树叶层层都要算），树多的图很费。按 mip 级放大 alpha（mip_k，v2.13 树叶 0.22、impostor 0.25），
 # 门槛 = 原来的 scissor + edge（树叶 0.42、impostor 0.38，和 alpha-to-coverage 的 50% 覆盖同一条边）。走不透明队列、照样投影

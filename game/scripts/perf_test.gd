@@ -19,10 +19,10 @@ const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # glb:名字前缀 = map.glb 里这个前缀的网格（只在有的图上量）；这张图上不适用的项（白天的泛光、没有近处树……）跳过
 # r_ 开头的是“撤销这一项改动”（量这一项省了多少）。CI 47277300118 跑过全部逐项（hud / 树 / 道具 / 星汐湾的各种网格 / 泛光级数 / 脚本……），
 # 这一版只量改动本身和星汐湾的泛光；要逐项全量就用 --perfitems= 指定，或把 ALL_ITEMS 换回 ITEMS
-const ITEMS := ["all", "hud_batch", "r_imp_a2c", "r_lava", "glow", "r_bicubic", "v_glow1", "v_glow2"]
+const ITEMS := ["all", "hud_batch", "r_imp_a2c", "glow", "r_glow3"]
 const ALL_ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
 	"glb:Refl", "v_refl600", "glb:Bld", "glb:Sea", "glb:PolishNear", "glb:PolishFar", "glb:CableBeads", "glb:SnowWall", "glow", "v_glow2", "v_glow1", "fog_ap", "tonemap", "shadow",
-	"scripts", "p_ui", "p_main", "p_car", "r_imp_a2c", "r_lava", "r_bicubic"]
+	"scripts", "p_ui", "p_main", "p_car", "r_imp_a2c", "r_glow3"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -50,8 +50,7 @@ const NOTE := {
 	"v_glow2": "候选：手机夜里的泛光只开 2、3 级（第 4 级关掉，少一遍模糊）",
 	"v_glow1": "候选：手机夜里的泛光只开第 2 级（少两遍模糊）",
 	"r_imp_a2c": "撤销：树的 impostor 换回 alpha-to-coverage（v214-perf 改成了 alpha scissor）",
-	"r_lava": "撤销：读 lava 的材质换回带岩浆分支的原版（v214-perf 平时用去掉分支的）",
-	"r_bicubic": "撤销：泛光换回双三次放大（v214-perf 手机模式改成线性，= iOS 的引擎默认）",
+	"r_glow3": "撤销：手机夜里的泛光换回 2–4 级（v214-perf 改成 1–2 级）",
 	"glb:Refl": "星汐湾湿路面上的灯光倒影（加法混合的长条）",
 	"v_refl600": "候选：灯光倒影 300–600 m 淡出（原来 900–1800 m）",
 	"glb:Bld": "星汐湾的楼（窗灯自发光）",
@@ -366,10 +365,12 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 				_imp_a2c = [s0, s1]
 			w.imp_mid.shader = _imp_a2c[0] if off else _imp_prod[0]
 			w.imp_far.shader = _imp_a2c[1] if off else _imp_prod[1]
-		"r_lava":
-			w.set_lava_shaders(off)
-		"r_bicubic":
-			RenderingServer.environment_glow_set_use_bicubic_upscale(off)
+		"r_glow3":
+			if off:
+				for i in 7:
+					w.env.set_glow_level(i, [0.0, 0.7, 0.5, 0.25, 0.0, 0.0, 0.0][i])
+			else:
+				w.refresh_look()
 		"p_ui":
 			m.ui.set_process(on)
 		"p_main":
@@ -401,7 +402,7 @@ static func _applies(_m, w: World, item: String) -> bool:
 	if item.begins_with("glb:"):
 		return not _glb_nodes(w, item.substr(4)).is_empty()
 	match item:
-		"glow", "v_glow2", "v_glow1", "r_bicubic":
+		"glow", "v_glow2", "v_glow1", "r_glow3":
 			return w.env.glow_enabled
 		"r_imp_a2c":
 			return w.imp_mid != null
