@@ -256,8 +256,11 @@ const VCOL_FLAT := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 global uniform float lava;
+uniform vec3 haze_col : source_color = vec3(0.62, 0.72, 0.84);
 void fragment() {
 	ALBEDO = pow(COLOR.rgb, vec3(2.2));
+	// 远景环（v2.14 银岭峠）：顶点色 alpha < 1 的山脚往天气的雾色里混，下沿埋进雾里（world.set_weather 设 haze_col）；老图的远景 alpha 都是 1
+	ALBEDO = mix(haze_col * 0.8, ALBEDO, COLOR.a);
 	ROUGHNESS = 1.0;
 	if (lava > 0.0) {
 		ALBEDO = mix(ALBEDO, vec3(0.05, 0.032, 0.026), smoothstep(0.0, 0.7, lava));
@@ -734,6 +737,49 @@ void fragment() {
 	float a = (1.0 - abs(UV.x)) * smoothstep(0.0, 0.12, UV.y) * (1.0 - smoothstep(0.35, 1.0, UV.y));
 	float flick = 0.72 + 0.28 * sin(TIME * 2.3 + UV.y * 9.0 + col.a * 31.0);
 	ALBEDO = pow(col.rgb, vec3(2.2)) * a * col.a * night * flick * fade * (1.2 + 0.8 * wet);
+}
+"""
+
+# 银岭峠的雪墙（压实的雪，规格14 §5 / UE M_GinreiSnowWall）：一张 snow_n.png（R 细节、GB 法线，Snow004）三平面投影 —— 雪墙顺着路弯，
+# 没有好用的 UV；一个采样器、三次取样。顶点色 = 雪色（底部泥水已经烘进去），alpha = 离路面多高 / 16 m：雪层线顺着路的坡度走，远了淡掉
+const SNOWWALL := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform float wet = 0.0;
+varying vec3 wp;
+varying vec3 wn;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 b = pow(abs(wn), vec3(4.0));
+	b /= max(b.x + b.y + b.z, 0.0001);
+	vec4 tx = texture(detail, wp.zy * 0.4);
+	vec4 ty = texture(detail, wp.xz * 0.4 + vec2(0.31, 0.17));
+	vec4 tz = texture(detail, wp.xy * 0.4 + vec2(0.67, 0.43));
+	float d = tx.r * b.x + ty.r * b.y + tz.r * b.z;
+	// 法线：三个投影的切线空间 XY（GB 通道）按各自的投影轴放回世界空间，按权重加到几何法线上
+	vec2 gx = tx.gb * 2.0 - 1.0;
+	vec2 gy = ty.gb * 2.0 - 1.0;
+	vec2 gz = tz.gb * 2.0 - 1.0;
+	vec3 n = normalize(wn + 0.55 * (b.x * vec3(0.0, gx.y, gx.x) + b.y * vec3(gy.x, 0.0, gy.y) + b.z * vec3(gz.x, gz.y, 0.0)));
+	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	// 雪层：层厚约 0.44 m，压实层之间一道偏蓝的冰线；只在墙面上（雪檐、顶面不画）
+	float hr = COLOR.a * 16.0;
+	float lay = fract(hr / 0.44 + (d - 0.5) * 0.6);
+	float px = fwidth(hr) * 2.0 + 0.001;
+	float line = (1.0 - smoothstep(0.0, 0.06 + px, min(lay, 1.0 - lay))) * clamp(0.05 / px, 0.0, 1.0);
+	float wall = 1.0 - smoothstep(0.55, 0.8, wn.y);
+	vec3 c = pow(COLOR.rgb, vec3(2.2)) * (0.80 + 0.40 * d);
+	c = mix(c, c * vec3(0.78, 0.86, 0.97), line * wall * 0.6);
+	// 旋转除雪车切出来的竖向刀纹（很淡）
+	float cut = 0.5 + 0.5 * sin((wp.x + wp.z) * 3.1 + hr * 0.7);
+	c *= 1.0 - 0.05 * cut * wall * clamp(0.2 / px, 0.0, 1.0);
+	ALBEDO = c;
+	ROUGHNESS = mix(0.82, 0.5, wet);
+	SPECULAR = 0.28;
 }
 """
 
