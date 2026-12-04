@@ -259,6 +259,7 @@ var _pol_lat := 0.0
 var _pol_p := 0.0                       # 警车的比赛进度（不超过目标的）
 var _pol_gone := false
 var _pol_flash := 0.0                   # 被逮住的车身红蓝闪到这个时刻
+var _pol_end := 0.0                     # 逮住自己后效果在这个时刻结束（和闪烁分开记：_police_frame 闪完会把 _pol_flash 清零，渲染帧先跑到时效果就一直不结束）
 var _pol_hit := -1
 var _ufo_y0 := 0.0
 var _bomb := -1                         # 炸弹在谁车上（-1 = 没有）
@@ -657,6 +658,7 @@ func begin(eid: String, e: Dictionary) -> void:
 			_pol_p = _tw_s
 			_pol_gone = false
 			_pol_flash = 0.0
+			_pol_end = 0.0
 			_pol_hit = -1
 			_pol_lat = 0.0                   # 起始横向 0（规格13 §2.2 #61）
 			_pol = _cv_take("HeroCar")
@@ -1233,7 +1235,7 @@ func _trail_seg(s: int, h: int) -> void:
 # 纵向差 < catch_long 且横向差 < catch_lat = 逮住（目标自己判；别人算出追上傀儡就让警车消失）
 func _police_tick(tr: Track, now: float, dt: float) -> void:
 	if _pol_gone:
-		if _pol_hit == _me() and now >= _pol_flash and _pol_flash > 0.0:
+		if _pol_hit == _me() and _pol_end > 0.0 and now >= _pol_end:
 			ch.cur_end = Time.get_ticks_msec()
 		return
 	var x := _xf(tgt)
@@ -1255,6 +1257,7 @@ func _police_tick(tr: Track, now: float, dt: float) -> void:
 		_pol_gone = true
 		_pol_hit = tgt
 		_pol_flash = now + 2.0
+		_pol_end = now + 2.0
 		_st("caught")
 		if tgt == _me():
 			var car := _car()

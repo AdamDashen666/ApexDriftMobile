@@ -124,4 +124,6 @@
 - CI：47245970927 / 040380b 只有 chaostest orbit_cam 没过（上面的倒车）；47256499365 / 4745635 **全绿**（autotest、racetest、chaostest 111/111、itemtest 51/51、guardtest 6、cartest、desktest、
   联机 17 项、启动、截图、GFXTEST、iOS / 安卓 / Mac / mac_test），orbit_cam：目标机位最远 8.95 m、实际 8.99 m、半径最小 4.95 / 4.00；Metal 和软件 Vulkan 的 obs_vis 六张图都是 0。
   47269195891 / 8f702b9（合了 v214-cars、星汐湾重导）**全绿**；[OBST] 星汐湾 0、黑潮 4（龙门架腿）、其余 0；OGRE 追车两张里前方约 18 m 起的路面露在车顶货物上面（达标）；
-  富士 58° / 90° 环绕（车停在 s 75 路中线）没进树冠。
+  富士 58° / 90° 环绕（车停在 s 75 路中线）没进树冠。47279738640 / 8fddba9 只有 chaostest 的 police 没过：警车逮住后“2 秒闪完结束效果”
+  靠 `_pol_flash > 0` 判，但 `_police_frame`（渲染帧）闪完会把 `_pol_flash` 清零，渲染帧先跑到时效果就一直到 20 秒才完（第四轮偶发的就是它）；
+  chaos_world.gd 另记 `_pol_end` 修掉。星汐湾定点截图（Metal）：拉索灰色钢 + 小灯珠、洞口名牌、店面 / 霓虹、人工岛都在。
