@@ -4440,11 +4440,11 @@ func _lantest_items_client(peer: String, plog: String) -> void:
 	_lan_py_clean(_lan_events(plog), "Python 房主（道具）对本机")
 
 # --lantest=v214_items_client（规格14 §8：v2.14 新道具，Python 参考端 v2.14 当房主）：Python 房主开新车 TYPHON，本机开新车（车表最后一辆），
-# 摆位同 items_client；房主按 --item-seq 依次发 20 个新道具里停着就能用的 16 个（子弹头 / 滑索 / 鱼叉会把车带走，在 --itemtest 里测），
-# 本机依次捡、用掉（粘弹回发后道具格变成“引爆”，按一下引爆）：房主账本核对全部通过（16 个 pick + 16 个使用都是 item_ok、没有 item_bad），双方违规分都是 0。
-# 牛群先不放进来：它往后 25 米放，UE 房主按 max(15, back + 5) 米核对，Python 参考端（和协议文档）还是通用的 15 米，会判“离车太远”（v2.14 CI 第一轮，已报给 UE 那一路）
+# 摆位同 items_client；房主按 --item-seq 依次发 20 个新道具里停着就能用的 17 个（子弹头 / 滑索 / 鱼叉会把车带走，在 --itemtest 里测），
+# 本机依次捡、用掉（粘弹回发后道具格变成“引爆”，按一下引爆）：房主账本核对全部通过（17 个 pick + 17 个使用都是 item_ok、没有 item_bad），双方违规分都是 0。
+# 牛群往后 25 米放：房主按 max(15, back + 5) 米核对（三端同一条；之前 Python 按 15 米判“离车太远”）
 const ITEM_SEQ214 := ["laser", "boomerang", "glove", "sticky", "sentry", "reflector", "undo", "cleanse", "airbag", "allterrain", "dash", "fan",
-	"bumper", "remote", "steal", "prank"]
+	"bumper", "cows", "remote", "steal", "prank"]
 
 func _lantest_v214_items_client(peer: String, plog: String) -> void:
 	var mi := GameData.map_index("KuroshioCircuit")

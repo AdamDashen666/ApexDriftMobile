@@ -1788,13 +1788,11 @@ func _item_check(s: int, j: Dictionary) -> String:
 	if rec.is_empty():
 		return "离车太远"
 	var rp3: Vector3 = rec["pos"]
-	# 15 米按规格；同 UE HostCheckItemEvent：地上的按 max(15, back + 5) 米（牛群往后 25 米放，规格14 §8.2 42），
-	# 车辆记录 30Hz、比 p 晚一点，按记录车速再留 0.15 秒的余量
+	# 15 米按规格；地上的（drop）按 max(15, back + 5) 米：牛群往后 25 米放（规格14 §8.2 42），别的 drop back ≤ 10 仍是 15 米
+	#（LAN_PROTOCOL.md“v2.14 道具”，三端同一条：UE HostCheckItemEvent、Python 房主）
 	var lim := 15.0
 	if kind in Items.DROP:
 		lim = maxf(lim, Items.pf(kind, "back", 0.0) + 5.0)
-	var rv3: Vector3 = rec.get("vel", Vector3.ZERO)
-	lim += Vector2(rv3.x, rv3.y).length() * 0.15
 	if Vector2(pp.x - rp3.x, pp.y - rp3.y).length() >= lim:
 		return "离车太远"
 	if kind in Items.DIR_KINDS:

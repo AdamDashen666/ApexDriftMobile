@@ -365,20 +365,22 @@ func _tick_bullet(t: float) -> void:
 			_bullet_end(t, false)
 		else:
 			var tr := it.track
-			var s_me := _race_s()
 			tr.query(car.global_position, car.hint)
 			var top := float(car.info.get("top", 360.0)) / 3.6 * _pf("bullet", "speed_k", 1.25)
 			var k := clampf((t - bul_t0) / maxf(_pf("bullet", "ramp_s", 0.6), 0.05), 0.0, 1.0)
 			var v := lerpf(bul_v0, top, k)
 			var look := _pf("bullet", "look", 35.0)
 			var lat_v := _pf("bullet", "lat_v", 6.0)
-			if absf(tr.q_lat) <= RaceGates.NEAR_ROAD_M:
-				# 在路附近（同 _race_s：样条位置就是最近点）：切线 + 横向速度 vlat（q_lat 为正在切线右边，右 = (−dir.z, dir.x)）
+			# 在路附近（同 UE ApexCp::NearRoad / Score 的 near：离中线 12 m 内，两个车轮压着路面时 20 m）用最近样条点，路外用进度换算的样条位置
+			var near := absf(tr.q_lat) <= RaceGates.NEAR_M or (car.road_wheels >= 2 and absf(tr.q_lat) <= RaceGates.NEAR_ROAD_M)
+			if near:
+				# 切线 + 横向速度 vlat（q_lat 为正在切线右边，右 = (−dir.z, dir.x)）
 				var tg := Vector3(tr.q_dir.x, 0.0, tr.q_dir.y)
 				var vlat := clampf(-tr.q_lat / 0.5, -lat_v, lat_v)
 				var dv := tg * sqrt(maxf(v * v - vlat * vlat, 0.0)) + Vector3(-tg.z, 0.0, tg.x) * vlat
 				car.it_lock_dir = dv.normalized() if dv.length() > 0.01 else Items214._flat(car.global_transform.basis.x)
 			else:
+				var s_me := sc.race.cp.prog_to_s(sc.progress_m(tr))
 				var lat2 := move_toward(tr.q_lat, 0.0, lat_v * look / maxf(v, 5.0))
 				var aim := tr.point(s_me + look, lat2)
 				var d := Vector3(aim.x - car.global_position.x, 0.0, aim.z - car.global_position.z)

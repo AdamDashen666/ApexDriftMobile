@@ -523,11 +523,15 @@ def cptest_main(a):
             json.dumps(cp["no_place"]) if cp["no_place"] else "无"), flush=True)
         ck("%s L_route 自算 = 文件（差 ≤ 0.5 米）" % name, abs(cp["route_calc"] - L) <= 0.5, "差 %+.3f" % (cp["route_calc"] - L))
         ck("%s 0 < L_min ≤ L_route" % name, 0 < cp["min"] <= L, "%.2f / %.2f" % (cp["min"], L))
-        want = []
-        for f in (0.2, 0.5, 0.8):
-            want.append(min((k for k in range(K) if k not in want), key=lambda k: abs(R[k] - f * L)))
-        ck("%s item_gates = R_k 离 20%%、50%%、80%% L_route 最近的门" % name, cp["item_gates"] == want,
-           "文件 %s，算出 %s" % (cp["item_gates"], want))
+        if K >= 3:
+            want = []
+            for f in (0.2, 0.5, 0.8):
+                want.append(min((k for k in range(K) if k not in want), key=lambda k: abs(R[k] - f * L)))
+            ck("%s item_gates = R_k 离 20%%、50%%、80%% L_route 最近的门" % name, cp["item_gates"] == want,
+               "文件 %s，算出 %s" % (cp["item_gates"], want))
+        else:
+            # 正式数据（规格14 §1.2：只有终点门 + 折返点）没有 item_gates，道具箱照 v2.13 放在样条 20% / 50% / 80%（§1.11）
+            ck("%s 只有终点门 + 折返点：没有 item_gates" % name, cp["item_gates"] == [], "文件 %s" % cp["item_gates"])
         ck("%s 门的 s 沿样条递增" % name, all(ss[i] < ss[i + 1] for i in range(K - 1)) and (cp["spline"] <= 0 or ss[-1] < ss[0] + cp["spline"]))
         ck("%s no_place 区间（s0 ≤ s1，在样条长内）" % name,
            all(x0 <= x1 and (cp["spline"] <= 0 or (0 <= x0 and x1 <= cp["spline"])) for x0, x1 in cp["no_place"]), "%d 个" % len(cp["no_place"]))
@@ -3658,7 +3662,10 @@ class Host(Peer):
             p = vec3(j.get("p"))
             if p is None:
                 return "位置不对"
-            if rec is None or hdist(p, rec["pos"]) >= 15.0:
+            lim = 15.0
+            if ITEM_CLS.get(kind) == "drop":
+                lim = max(lim, ip(kind, "back", 0.0) + 5.0)     # v2.14：牛群往后 back 25 米放（§8.2 42）：drop 按 max(15, back + 5) 米（同 UE）
+            if rec is None or hdist(p, rec["pos"]) >= lim:
                 return "离车太远"
             if kind in DIR_KINDS:
                 d = vec3(j.get("d"))

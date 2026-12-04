@@ -169,7 +169,7 @@ jobs:
       # relay_report = 联网房间：Python 作弊房主 + Godot + Python 客户端，两个都举报 → 中转关房，都收到 CLOSED host_cheat；
       # hostfx_client = 放宽信息兜底：Python 房主给自己放火箭但一份 EFFECT 都不发（--drop-effect），Godot 只靠 ROOM_STATE 的 fx 放宽，
       # fx 晚到（--fx-late 2）时 host_flag 到 20 先待确认 2 秒、fx 到了退分取消，都不能判房主作弊
-      # v2.14（规格14 §8，Python 参考端 v2.14 当房主、双方开 v2.14 新车）：v214_items_client = 房主按 --item-seq 依次发 16 个能停着用的新道具（牛群等 Python 参考端改了放置距离的核对再加），
+      # v2.14（规格14 §8，Python 参考端 v2.14 当房主、双方开 v2.14 新车）：v214_items_client = 房主按 --item-seq 依次发 17 个能停着用的新道具，
       # Godot 捡了用掉、房主账本全部核对通过；v214_chaos_client = 房主按 --chaos-seq 每 4 秒发一个新效果，Godot 都收到、加到自己车上；两项违规分都是 0
       - name: LAN multiplayer tests
         # 前面的测试没过也接着跑（各项互不依赖，一轮看全；整个任务照样算失败）
