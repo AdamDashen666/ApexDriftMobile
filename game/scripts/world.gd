@@ -41,9 +41,11 @@ const TREE_FAR := 512.0
 const TREE_STEP := 10.0
 var tree_data := PackedFloat32Array()   # trees.bin：每棵 8 个数 x, y, z（UE 米）, yaw, scale, 树种, 变体, 远处保留
 var tree_idx := {}                      # Vector2i(32 m 格) -> Array[int]
-var tree_near := {}                     # 树种 × 4 + 象限 -> MultiMeshInstance3D（近处低模）
+var tree_near := {}                     # (树种 × 4 + 象限) × 2 + 外圈 -> MultiMeshInstance3D（近处低模；外圈 = leaf_a2c_r 以外、树叶 alpha scissor）
 var tree_c := Vector3(INF, INF, INF)    # 上次选近处低模时的镜头位置
 var tree_lod := 60.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
+const LEAF_A2C_R := 0.0
+var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
 var _tree_lod_used := 0.0
 var imp_mid: ShaderMaterial
@@ -589,9 +591,19 @@ static func _tint(sp: int, variant: int, hash_v: float) -> Color:
 	var l := 0.88 + 0.24 * hash_v
 	return Color(c.r * l, c.g * l, c.b * l)
 
-func _tree_mesh(sp: String) -> Mesh:
-	if _qm.has(sp):
-		return _qm[sp]
+func _tree_mesh(sp: String, scissor := false) -> Mesh:
+	var key := sp + ("|s" if scissor else "")
+	if _qm.has(key):
+		return _qm[key]
+	if scissor:
+		# 同一个网格、树叶换成 alpha scissor 版（Mats.scissor_code，v214-perf；树皮材质共用）：近处低模的外圈用（leaf_a2c_r）
+		var m2: Mesh = _tree_mesh(sp).duplicate()
+		for s in m2.get_surface_count():
+			var lm := m2.surface_get_material(s) as ShaderMaterial
+			if lm != null:
+				m2.surface_set_material(s, Mats.make("leaf_s", Mats.scissor_code(Mats.LEAF, 0.22), {"tex": lm.get_shader_parameter("tex"), "frost": lm.get_shader_parameter("frost")}))
+		_qm[key] = m2
+		return m2
 	var scn: PackedScene = load("res://assets/flora/%s.glb" % sp)
 	var root := scn.instantiate()
 	var mi: MeshInstance3D = root.find_children("*", "MeshInstance3D", true, false)[0]
@@ -633,9 +645,11 @@ func _trees(dir: String) -> void:
 	add_child(tree_root)
 	var atlas: Texture2D = Mats.tex("trees_atlas.png")
 	var fr := float(meta.get("frost", 0.0))    # 银岭峠：树上有雪
-	imp_mid = Mats.make("imp_mid", _imp_code(false), {"tex": atlas, "frost": fr})
+	# impostor（60 m 外的树）用 alpha scissor（v214-perf，= v2.13 的画法）：alpha-to-coverage 的材质进 alpha 队列、开混合，
+	# 一片片叠着的树冠层层都要算（CI 47261819300 的 --perfbench：训练场 −1.8 ms、红枫 −0.9 ms）；远处的树冠边缘看不出差别。近处低模的树叶照旧 alpha-to-coverage
+	imp_mid = Mats.make("imp_mid", Mats.scissor_code(_imp_code(false), 0.25), {"tex": atlas, "frost": fr})
 	# 远格的积雪淡一些：远处的林子在雾里本来就发白，雪再加一层就成了一片浅色的影子
-	imp_far = Mats.make("imp_far", _imp_code(true), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr * 0.55})
+	imp_far = Mats.make("imp_far", Mats.scissor_code(_imp_code(true), 0.25), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr * 0.55})
 	mats["Impostor"] = imp_mid
 	var cross := _cross_mesh()
 	var rect: Array = []
@@ -643,10 +657,12 @@ func _trees(dir: String) -> void:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
 	var mids := {}
 	var fars := {}
+	var sps := {}
 	for t in cnt:
 		var b := t * 8
 		var x := tree_data[b]
 		var y := tree_data[b + 1]
+		sps[int(tree_data[b + 5])] = true
 		var k1 := Vector2i(floori(x / TREE_IDX), floori(y / TREE_IDX))
 		if not tree_idx.has(k1):
 			tree_idx[k1] = []
@@ -667,6 +683,10 @@ func _trees(dir: String) -> void:
 	for k in fars:
 		var mi := _imp_cell(fars[k], k, TREE_FAR, true, cross, rect)
 		mi.visibility_range_end = far_r + TREE_FAR * 0.75
+	# 近处低模外圈用 alpha scissor 时（leaf_a2c_r > 0），两种树叶的网格载图时就建好：建的时候要从显存读回网格（Mesh.duplicate），比赛中第一次用到才建会卡一下
+	if leaf_a2c_r > 0.0:
+		for sp in sps:
+			_tree_mesh(GameData.TREE_ORDER[int(sp)], true)
 
 func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, rect: Array) -> MultiMeshInstance3D:
 	var ctr := Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size)
@@ -731,6 +751,8 @@ func _tree_update(cam: Vector3, force := false) -> void:
 	tree_c = cam
 	_tree_lod_used = lod
 	var r := lod + TREE_STEP
+	# 树叶用 alpha-to-coverage 的内圈（leaf_a2c_r > 0 时；重选时离镜头 leaf_a2c_r + TREE_STEP 以内，所以镜头到下次重选前 leaf_a2c_r 内一直是它），外圈 alpha scissor
+	var ra := leaf_a2c_r + TREE_STEP if leaf_a2c_r > 0.0 else INF
 	var lists := {}
 	for cx in range(floori((cam.x - r) / TREE_IDX), floori((cam.x + r) / TREE_IDX) + 1):
 		for cz in range(floori((cam.z - r) / TREE_IDX), floori((cam.z + r) / TREE_IDX) + 1):
@@ -740,8 +762,10 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			for t in tree_idx[key]:
 				var b: int = t * 8
 				var p := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
-				if p.distance_to(cam) < r:
-					var qk := int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)
+				var d := p.distance_to(cam)
+				if d < r:
+					# 键 = (树种 × 4 + 象限) × 2 + 外圈
+					var qk := (int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)) * 2 + int(d >= ra)
 					if not lists.has(qk):
 						lists[qk] = []
 					lists[qk].append(t)
@@ -750,14 +774,14 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			(tree_near[qk] as MultiMeshInstance3D).multimesh.visible_instance_count = 0
 	for qk in lists:
 		var l: Array = lists[qk]
-		var sp: int = qk >> 2
+		var sp: int = qk >> 3
 		var mi: MultiMeshInstance3D = tree_near.get(qk)
 		if mi == null:
 			mi = MultiMeshInstance3D.new()
 			var mm0 := MultiMesh.new()
 			mm0.transform_format = MultiMesh.TRANSFORM_3D
 			mm0.use_custom_data = true
-			mm0.mesh = _tree_mesh(GameData.TREE_ORDER[sp])
+			mm0.mesh = _tree_mesh(GameData.TREE_ORDER[sp], (qk & 1) == 1)
 			mi.multimesh = mm0
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			tree_root.add_child(mi)
@@ -860,6 +884,7 @@ func _clutter(dir: String) -> void:
 			mi.visibility_range_end = rng_end * dist_mul + cell * 0.5
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
+			mi.add_to_group(&"w_clutter")
 			if grass:
 				grass_nodes.append(mi)
 
@@ -905,7 +930,13 @@ func _multi(mesh: Mesh, xfs: Array, cell: float, end: float, shadow := false, co
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 
+# 跑分排查（perf_test.gd）按组开关：c0 之后加进来的子节点进 grp 组
+func _tag_kids(c0: int, grp: StringName) -> void:
+	for i in range(c0, get_child_count()):
+		get_child(i).add_to_group(grp)
+
 func _props() -> void:
+	var c0 := get_child_count()
 	var pr: Dictionary = meta.get("props", {})
 	# v2.14 新图可以在 map.json 里改：prop_cell / prop_end（成批的小道具：星汐湾两千多盏路灯，格子大一点 draw 少）、big_end（房子这类大件多远不画）
 	var pcell := float(meta.get("prop_cell", 220.0))
@@ -945,6 +976,7 @@ func _props() -> void:
 			xfs3.append(Transform3D(Basis(Vector3.UP, -float(r[3])), Vector3(r[0], r[1], r[2])))
 			cols.append(pal[int(r[4])])
 		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols)
+	_tag_kids(c0, &"w_props")
 
 # 规格14 §2.2：obstacles.json 里能撞、但没有对上任何画出来的树 / 房屋 / 集装箱的东西（build_maps.py 对过，写在 map.json 的 obs_vis），
 # 这里用简单外形补画，保证不会撞到看不见的东西。cyl = [x, y, z0, r, h]，box = [x, y, z0, hx, hy, hz, yaw(度)]，UE 米
@@ -953,6 +985,7 @@ func _obs_vis() -> void:
 	if not (ov is Dictionary):
 		print("[MAP] %s obs_vis 补画：圆柱 0、盒子 0" % map_id)
 		return
+	var c0 := get_child_count()
 	var cyl: Array = ov.get("cyl", [])
 	var box: Array = ov.get("box", [])
 	# 规格14 §8 第 10 条：每个障碍都该有对应的模型，这里的补画只是兜底，发布版应为 0（CI 日志里看这一行）
@@ -1015,6 +1048,7 @@ func _obs_vis() -> void:
 			xfs3.append(Transform3D(bs, Vector3(float(c[0]), float(c[2]), float(c[1]))))
 			cols3.append(pal[int(absf(float(c[0]) * 0.73 + float(c[1]) * 1.37)) % pal.size()])
 		_multi(_container_mesh(), xfs3, 200.0, 600.0, true, cols3)
+	_tag_kids(c0, &"w_obs_vis")
 
 # 单位石头：底面 y = 0、x / z 在 ±0.5、顶 y = 1 的盒子每面分 3×3，顶点只往外推（随机 0–28%），平面着色。
 # 按障碍长方体缩放后整个包住它（碰撞盒的角不会露在石头外面）
@@ -1304,14 +1338,17 @@ func _post() -> void:
 		env.glow_hdr_threshold = 0.9 if night else 1.15
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	elif phone_glow:
-		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点；只开 2–4 级（每多一级多一遍模糊）
+		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点。
+		# 只开 1、2 级（v214-perf）：Mobile 渲染器的泛光按开着的最高一级往下采样再往上合（最高第 n 级 = 2n−1 个渲染 pass）。原来开 2–4 级，
+		# CI 上关掉第 4 级不省时间、只留第 2 级每帧 −0.5 ~ −1.3 ms（星汐湾夜里，47277300118 / 47285757811），规格14 §0 的“新图不慢于老图平均”靠这个过。
+		# 最宽那层光晕（第 3 级）没了：第 2 级加到 1.0、补一点第 1 级，亮度和原来差不多、光晕收窄一些。要原来的样子就换回 [0, 0.7, 0.5, 0.25]
 		env.glow_intensity = 1.0
 		env.glow_strength = 1.1
 		env.glow_bloom = 0.0
 		env.glow_hdr_threshold = 0.85
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 		for i in 7:
-			env.set_glow_level(i, [0.0, 0.7, 0.5, 0.25, 0.0, 0.0, 0.0][i])
+			env.set_glow_level(i, [0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0][i])
 	env.adjustment_brightness = 1.0
 	env.adjustment_contrast = 1.0
 	env.adjustment_saturation = 1.0

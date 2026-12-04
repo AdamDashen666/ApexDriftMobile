@@ -50,6 +50,7 @@ var map_min := Vector2.ZERO
 var map_scale := 1.0
 var mm: Control
 var redraw_acc := 0.0
+var cb: CanvasBatch           # HUD 形状合批（canvas_batch.gd；_draw 里建）
 var drag_slider := ""
 var toast := ""              # 菜单类界面底部的短提示（如“再按一次返回键退出”）
 var toast_t := 9.0
@@ -778,6 +779,8 @@ func _b(id: String, r: Rect2) -> bool:
 	return press_id == id
 
 func _txt(f: Font, s: String, p: Vector2, sz: int, c: Color, al := HORIZONTAL_ALIGNMENT_LEFT, w := -1.0) -> void:
+	if cb != null:
+		cb.flush()
 	var x := p.x
 	var ol := Color(0, 0, 0, 0.55 * c.a) if (screen == "play" or screen == "menu") and c.v > 0.4 and sz >= 16 else Color(0, 0, 0, 0)
 	if w < 0.0 and al != HORIZONTAL_ALIGNMENT_LEFT:
@@ -799,17 +802,18 @@ func _tw(f: Font, s: String, sz: int) -> float:
 
 # 自动换行的正文：返回占的高度
 func _wrap(s: String, p: Vector2, w: float, sz: int, c: Color, max_lines := -1) -> float:
+	cb.flush()
 	draw_multiline_string(f_body, p, s, HORIZONTAL_ALIGNMENT_LEFT, w, sz, max_lines, c)
 	return f_body.get_multiline_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, w, sz, max_lines).y
 
 # 前倾平行四边形：以中线剪切（同 UE FApexPainter::Skew，默认 8 度 = 0.1405）
 func _skew(r: Rect2, c: Color, k := SLANT) -> void:
 	var d := r.size.y * k * 0.5
-	draw_colored_polygon(PackedVector2Array([r.position + Vector2(d, 0), Vector2(r.end.x + d, r.position.y), Vector2(r.end.x - d, r.end.y), Vector2(r.position.x - d, r.end.y)]), c)
+	cb.cpoly(PackedVector2Array([r.position + Vector2(d, 0), Vector2(r.end.x + d, r.position.y), Vector2(r.end.x - d, r.end.y), Vector2(r.position.x - d, r.end.y)]), c)
 
 func _skew_line(r: Rect2, c: Color, w := 1.5, k := SLANT) -> void:
 	var d := r.size.y * k * 0.5
-	draw_polyline(PackedVector2Array([r.position + Vector2(d, 0), Vector2(r.end.x + d, r.position.y), Vector2(r.end.x - d, r.end.y), Vector2(r.position.x - d, r.end.y), r.position + Vector2(d, 0)]), c, w, true)
+	cb.polyline(PackedVector2Array([r.position + Vector2(d, 0), Vector2(r.end.x + d, r.position.y), Vector2(r.end.x - d, r.end.y), Vector2(r.position.x - d, r.end.y), r.position + Vector2(d, 0)]), c, w, true)
 
 static func _ease_out(x: float) -> float:
 	var k := 1.0 - clampf(x, 0.0, 1.0)
@@ -856,12 +860,13 @@ func _title(x: float, y: float, zh: String, en: String, sz := 38) -> void:
 # 地图缩略图：按框的宽高比居中裁切铺满
 func _thumb(i: int, r: Rect2, mod := Color(1, 1, 1)) -> void:
 	if i < 0 or i >= thumbs.size() or thumbs[i] == null:
-		draw_rect(r, Color(GameData.MAPS[clampi(i, 0, GameData.MAPS.size() - 1)]["accent"], 0.4 * mod.a))
+		cb.rect(r, Color(GameData.MAPS[clampi(i, 0, GameData.MAPS.size() - 1)]["accent"], 0.4 * mod.a))
 		return
 	var tx: Texture2D = thumbs[i]
 	var ts := tx.get_size()
 	var ar := r.size.x / maxf(r.size.y, 1.0)
 	var src := Rect2((ts.x - ts.y * ar) * 0.5, 0, ts.y * ar, ts.y) if ts.x / ts.y > ar else Rect2(0, (ts.y - ts.x / ar) * 0.5, ts.x, ts.x / ar)
+	cb.flush()
 	draw_texture_rect_region(tx, r, src, mod)
 
 # 难度点（4 格）
@@ -888,7 +893,7 @@ func _primary_btn(id: String, zh: String, sub: String, r: Rect2, fs := 34) -> vo
 		var a := 0.30 + 0.70 * clampf(1.0 - p2 * 1.6, 0.0, 1.0)
 		var ax := r.end.x - 62.0 + i * 15.0
 		var cy := r.get_center().y
-		draw_polyline(PackedVector2Array([Vector2(ax, cy - 10), Vector2(ax + 10, cy), Vector2(ax, cy + 10)]), Color(INK, a), 3.5, true)
+		cb.polyline(PackedVector2Array([Vector2(ax, cy - 10), Vector2(ax + 10, cy), Vector2(ax, cy + 10)]), Color(INK, a), 3.5, true)
 
 # 次要按钮（同 UE GhostButton）
 func _ghost_btn(id: String, zh: String, r: Rect2, icon := "", fs := 22) -> void:
@@ -917,7 +922,7 @@ func _hint_bar(x: float, y: float, items: Array) -> void:
 		var keys: PackedStringArray = String(it[1] if pad else it[0]).split("|")
 		for k in keys:
 			var kw := maxf(22.0, _tw(f_body, k, 11) + 12.0)
-			draw_rect(Rect2(cx, y - 15, kw, 20), Color(PAPER, 0.9))
+			cb.rect(Rect2(cx, y - 15, kw, 20), Color(PAPER, 0.9))
 			_txt(f_body, k, Vector2(cx + kw * 0.5, y), 11, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			cx += kw + 3.0
 		_txt(f_body, String(it[2]), Vector2(cx + 3, y), 12, Color(PAPER, 0.8))
@@ -925,7 +930,15 @@ func _hint_bar(x: float, y: float, items: Array) -> void:
 
 var _last_pad := false        # 最后一次输入是不是手柄（提示条显示手柄键）
 
+# 每次重画：比赛画面（HUD）的形状合批（canvas_batch.gd：攒成三角形一次画，画面不变），别的画面原样直接画
 func _draw() -> void:
+	if cb == null:
+		cb = CanvasBatch.new(self)
+	cb.begin(screen == "play")
+	_draw_all()
+	cb.flush()
+
+func _draw_all() -> void:
 	btns.clear()
 	match screen:
 		"loading": _draw_loading()
@@ -955,15 +968,15 @@ func _draw() -> void:
 func _draw_loading() -> void:
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(Vector2.ZERO, size), INK_DEEP)
+	cb.rect(Rect2(Vector2.ZERO, size), INK_DEEP)
 	var m: Dictionary = GameData.MAPS[load_map_i]
 	var acc: Color = m["accent"]
 	var zoom := 1.03 + 0.05 * minf(1.0, load_t / 12.0)
 	var iw := maxf(w, h * 16.0 / 9.0) * zoom
 	var ih := iw * 9.0 / 16.0
 	_thumb(load_map_i, Rect2((w - iw) * 0.5, (h - ih) * 0.5, iw, ih), Color(1, 1, 1, 0.95))
-	draw_polygon(PackedVector2Array([Vector2(0, h * 0.40), Vector2(w, h * 0.40), Vector2(w, h), Vector2(0, h)]), PackedColorArray([Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.94), Color(INK_DEEP, 0.94)]))
-	draw_polygon(PackedVector2Array([Vector2(0, 0), Vector2(w * 0.56, 0), Vector2(w * 0.56, h), Vector2(0, h)]), PackedColorArray([Color(INK_DEEP, 0.6), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.6)]))
+	cb.poly(PackedVector2Array([Vector2(0, h * 0.40), Vector2(w, h * 0.40), Vector2(w, h), Vector2(0, h)]), PackedColorArray([Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.94), Color(INK_DEEP, 0.94)]))
+	cb.poly(PackedVector2Array([Vector2(0, 0), Vector2(w * 0.56, 0), Vector2(w * 0.56, h), Vector2(0, h)]), PackedColorArray([Color(INK_DEEP, 0.6), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.6)]))
 	var x := maxf(safe_l + 24, 56.0)
 	var y := h - 56.0 - safe_b
 	var e := _ease_out(load_t / 0.5)
@@ -980,21 +993,21 @@ func _draw_loading() -> void:
 	# 细进度动画
 	var by := h - 22.0 - safe_b
 	var bw := w - x * 2.0
-	draw_rect(Rect2(x, by, bw, 2), Color(PAPER, 0.2))
+	cb.rect(Rect2(x, by, bw, 2), Color(PAPER, 0.2))
 	var ph := fmod(load_t * 0.55, 1.0)
 	var sw := bw * 0.26
 	var sx := x - sw + (bw + sw) * ph
 	var a0 := maxf(x, sx)
 	var a1 := minf(x + bw, sx + sw)
 	if a1 > a0 + 1.0:
-		draw_rect(Rect2(a0, by - 1.5, a1 - a0, 5), acc)
+		cb.rect(Rect2(a0, by - 1.5, a1 - a0, 5), acc)
 	# 右下：正在加载 + 转动的轮圈
 	var c := Vector2(w - safe_r - 40, y - 26)
-	draw_arc(c, 18, 0, TAU, 32, Color(PAPER, 0.9), 3.0, true)
+	cb.arc(c, 18, 0, TAU, 32, Color(PAPER, 0.9), 3.0, true)
 	for i in 5:
 		var ang := load_t * 4.2 + i * TAU / 5.0
-		draw_line(c + Vector2(cos(ang), sin(ang)) * 4.0, c + Vector2(cos(ang), sin(ang)) * 16.0, Color(PAPER, 0.85), 3.0, true)
-	draw_circle(c, 4, acc)
+		cb.line(c + Vector2(cos(ang), sin(ang)) * 4.0, c + Vector2(cos(ang), sin(ang)) * 16.0, Color(PAPER, 0.85), 3.0, true)
+	cb.circle(c, 4, acc)
 	_txt(f_zh, "正在加载", c + Vector2(-34, 8), 24, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 	_txt(f_body, "首次启动要编译画面着色器，可能要等十几秒，之后会很快", Vector2(w - safe_r - 20, 28), 12, Color(PAPER, 0.5), HORIZONTAL_ALIGNMENT_RIGHT)
 
@@ -1003,7 +1016,7 @@ func _draw_quit() -> void:
 	btns.clear()
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
 	var b := Rect2(w * 0.5 - 260, h * 0.5 - 118, 520, 236)
 	_skew(b, Color(INK, 0.94), SLANT * 0.5)
 	_skew_line(b, Color(PAPER, 0.2), 1.2, SLANT * 0.5)
@@ -1060,6 +1073,7 @@ func _draw_hud() -> void:
 	_hud_wrong(w)
 	# 检查点（race-godot 的 race_hud.gd，规格14 §1.13）：下一个门的箭头和距离、错过门、没碰折返点、出界倒计时
 	if not auto_on and race_hud() != null:
+		cb.flush()
 		race_hud().call("draw", self, main, w, h)
 	# 随机效果：轮盘 / 生效横幅 / 上方一行 / 短提示（chaos.gd 的 hud_state，只读）
 	if main.chaos != null:
@@ -1182,18 +1196,18 @@ func _hud_drift(w: float, sc: Score) -> void:
 	var c := Vector2(w * 0.5, 66)
 	var gc := Vector2(w * 0.5, 150)
 	var gr := 108.0
-	draw_arc(gc, gr, _gang(-12.5), _gang(12.5), 10, Color(PAPER, 0.26 * a), 3.0, true)
+	cb.arc(gc, gr, _gang(-12.5), _gang(12.5), 10, Color(PAPER, 0.26 * a), 3.0, true)
 	_gauge_band(gc, gr, 12.5, 35.0, Color(GREEN, 0.5 * a))
 	_gauge_band(gc, gr, 35.0, 55.0, Color(ORANGE, 0.55 * a))
 	_gauge_band(gc, gr, 55.0, 70.0, Color(RED, 0.65 * a))
 	var slip := clampf(disp_slip, -70.0, 70.0)
 	var acol := _angle_col(absf(slip))
 	if absf(slip) > 0.5:
-		draw_arc(gc, gr, minf(_gang(0.0), _gang(slip)), maxf(_gang(0.0), _gang(slip)), 16, Color(acol, 0.9 * a), 5.0, true)
+		cb.arc_now(gc, gr, minf(_gang(0.0), _gang(slip)), maxf(_gang(0.0), _gang(slip)), 16, Color(acol, 0.9 * a), 5.0, true)
 	var ang := _gang(slip)
 	var dv := Vector2(cos(ang), sin(ang))
 	var tv := Vector2(-dv.y, dv.x)
-	draw_colored_polygon(PackedVector2Array([gc + dv * (gr + 5.0), gc + dv * (gr + 17.0) + tv * 6.0, gc + dv * (gr + 17.0) - tv * 6.0]), Color(acol, a))
+	cb.cpoly(PackedVector2Array([gc + dv * (gr + 5.0), gc + dv * (gr + 17.0) + tv * 6.0, gc + dv * (gr + 17.0) - tv * 6.0]), Color(acol, a))
 	_txt(f_num, Score.fmt_num(int(disp_score)), c + Vector2(0, 18), 54, Color(PAPER, a), HORIZONTAL_ALIGNMENT_CENTER)
 	var grow := 6.0 * mult_pop
 	var mr := Rect2(c.x - 34 - grow, c.y + 26 - grow * 0.5, 68 + grow * 2.0, 24 + grow)
@@ -1209,16 +1223,16 @@ func _hud_drift(w: float, sc: Score) -> void:
 	var g := 1.0 - sc.grace / Score.GRACE if (sc.drifting and sc.grace > 0.0) else (1.0 if sc.drifting else 0.0)
 	var counting := g > 0.0 and g < 0.995
 	var br := Rect2(c.x - 90, c.y + 58, 180, 4)
-	draw_rect(br, Color(PAPER, 0.18 * a))
+	cb.rect(br, Color(PAPER, 0.18 * a))
 	var bc := (ORANGE if g > 0.4 else RED) if counting else Color(PAPER, 0.75)
-	draw_rect(Rect2(br.get_center().x - br.size.x * g * 0.5, br.position.y, br.size.x * g, br.size.y), Color(bc, bc.a * a))
+	cb.rect(Rect2(br.get_center().x - br.size.x * g * 0.5, br.position.y, br.size.x * g, br.size.y), Color(bc, bc.a * a))
 	if counting:
 		var d10 := ceili(g * 24.0)
 		_txt(f_body, "衔接 %d.%d 秒" % [d10 / 10, d10 % 10], c + Vector2(0, 78), 13, Color(bc, a), HORIZONTAL_ALIGNMENT_CENTER)
 
 func _gauge_band(gc: Vector2, gr: float, d0: float, d1: float, col: Color) -> void:
-	draw_arc(gc, gr, _gang(d0) + 0.006, _gang(d1) - 0.006, 12, col, 3.0, true)
-	draw_arc(gc, gr, _gang(-d1) + 0.006, _gang(-d0) - 0.006, 12, col, 3.0, true)
+	cb.arc(gc, gr, _gang(d0) + 0.006, _gang(d1) - 0.006, 12, col, 3.0, true)
+	cb.arc(gc, gr, _gang(-d1) + 0.006, _gang(-d0) - 0.006, 12, col, 3.0, true)
 
 static func _gang(deg: float) -> float:
 	return -PI * 0.5 + clampf(deg, -70.0, 70.0) / 70.0 * 1.0821
@@ -1233,9 +1247,9 @@ func _hud_callout(w: float) -> void:
 	var x := w * 0.5 + 34.0 * (1.0 - e)
 	var col := RED if callout_k == 2 else GOLD
 	var mw := maxf(_tw(f_zh, callout, 30), _tw(f_num2, callout_sub, 15)) + 110.0
-	draw_polygon(PackedVector2Array([Vector2(x - mw * 0.5, y - 30), Vector2(x, y - 30), Vector2(x, y + 28), Vector2(x - mw * 0.5, y + 28)]),
+	cb.poly(PackedVector2Array([Vector2(x - mw * 0.5, y - 30), Vector2(x, y - 30), Vector2(x, y + 28), Vector2(x - mw * 0.5, y + 28)]),
 		PackedColorArray([Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.62 * a * e), Color(INK_DEEP, 0.62 * a * e), Color(INK_DEEP, 0.0)]))
-	draw_polygon(PackedVector2Array([Vector2(x, y - 30), Vector2(x + mw * 0.5, y - 30), Vector2(x + mw * 0.5, y + 28), Vector2(x, y + 28)]),
+	cb.poly(PackedVector2Array([Vector2(x, y - 30), Vector2(x + mw * 0.5, y - 30), Vector2(x + mw * 0.5, y + 28), Vector2(x, y + 28)]),
 		PackedColorArray([Color(INK_DEEP, 0.62 * a * e), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.62 * a * e)]))
 	var k := 1.0 + 0.2 * exp(-callout_t * 9.0)
 	_txt(f_zh, callout, Vector2(x, y + 6), int(30 * k), Color(col, a * e), HORIZONTAL_ALIGNMENT_CENTER)
@@ -1249,7 +1263,7 @@ func _hud_zone(x0: float, y: float) -> void:
 	var a := minf(e, clampf((3.2 - zone_t) / 0.4, 0.0, 1.0))
 	var zw := maxf(200.0, maxf(_tw(f_zh, zone_main, 24), _tw(f_num2, zone_sub, 12)) + 64.0)
 	var r := Rect2(x0 - 40.0 * (1.0 - e), y, zw, 52)
-	draw_polygon(PackedVector2Array([r.position + Vector2(4, 0), Vector2(r.end.x + 4, r.position.y), Vector2(r.end.x - 4, r.end.y), Vector2(r.position.x - 4, r.end.y)]),
+	cb.poly(PackedVector2Array([r.position + Vector2(4, 0), Vector2(r.end.x + 4, r.position.y), Vector2(r.end.x - 4, r.end.y), Vector2(r.position.x - 4, r.end.y)]),
 		PackedColorArray([Color(INK, 0.80 * a), Color(INK, 0.40 * a), Color(INK, 0.40 * a), Color(INK, 0.80 * a)]))
 	_skew(Rect2(r.position.x, r.position.y, 6, r.size.y), Color(accent, a))
 	_txt(f_zh, zone_main, r.position + Vector2(24, 26), 24, Color(PAPER, a))
@@ -1267,7 +1281,7 @@ func _hud_wrong(w: float) -> void:
 		var bx2 := r.position.x + 34.0 if i == 0 else r.end.x - 34.0
 		for k in 2:
 			var xx := bx2 + dir * k * 15.0
-			draw_polyline(PackedVector2Array([Vector2(xx + dir * 8.0, r.get_center().y - 13), Vector2(xx - dir * 6.0, r.get_center().y), Vector2(xx + dir * 8.0, r.get_center().y + 13)]),
+			cb.polyline(PackedVector2Array([Vector2(xx + dir * 8.0, r.get_center().y - 13), Vector2(xx - dir * 6.0, r.get_center().y), Vector2(xx + dir * 8.0, r.get_center().y + 13)]),
 				Color(PAPER, wrong_a * (0.55 + 0.45 * sin(t * 8.0 - k * 1.2))), 4.0, true)
 	_txt(f_zh, "方向错误", r.get_center() + Vector2(0, 4), 30, Color(PAPER, wrong_a), HORIZONTAL_ALIGNMENT_CENTER)
 	var sub := ("请掉头，或按 %s 复位到赛道" % Keys.name("reset")) if Desk.active else "请掉头，或点左上的复位键回到赛道"
@@ -1278,14 +1292,14 @@ func _hud_auto(w: float, h: float, car: Car) -> void:
 	var r2 := Rect2(safe_l, h - 70 - safe_b, 420, 48)
 	_skew(r2, Color(INK, 0.70))
 	_skew(Rect2(r2.position.x, r2.position.y, 7, r2.size.y), accent)
-	draw_circle(Vector2(r2.position.x + 26, r2.position.y + 18), 5, Color(RED, 0.55 + 0.45 * sin(t * 5.0)))
+	cb.circle(Vector2(r2.position.x + 26, r2.position.y + 18), 5, Color(RED, 0.55 + 0.45 * sin(t * 5.0)))
 	_txt(f_zh, "自动漂移", Vector2(r2.position.x + 38, r2.position.y + 26), 21, PAPER)
 	var dr: bool = main.cam.director
 	var tip := ("任意驾驶键接管 · %s %s运镜 · 跑完复位" % [Keys.name("director"), "关" if dr else "开"]) if Desk.active else "碰任意驾驶键接管 · 跑完复位"
 	_txt_fit(f_body, tip, Vector2(r2.end.x - 14, r2.position.y + 24), 13, r2.size.x - 140.0, Color(PAPER, 0.82), HORIZONTAL_ALIGNMENT_RIGHT)
 	var bar := Rect2(r2.position.x + 24, r2.end.y - 13, r2.size.x - 50, 4)
-	draw_rect(bar, Color(PAPER, 0.18))
-	draw_rect(Rect2(bar.position, Vector2(maxf(4.0, bar.size.x * clampf(car.auto.s / maxf(car.auto.total, 1.0), 0.0, 1.0)), bar.size.y)), accent)
+	cb.rect(bar, Color(PAPER, 0.18))
+	cb.rect(Rect2(bar.position, Vector2(maxf(4.0, bar.size.x * clampf(car.auto.s / maxf(car.auto.total, 1.0), 0.0, 1.0)), bar.size.y)), accent)
 	if not Desk.active:
 		_draw_touch(0.35)
 		var rd := Rect2(w - safe_r - 330, 14, 96, 36)
@@ -1304,18 +1318,18 @@ func _hud_count(w: float, h: float) -> void:
 		var f := 1.0 - (count - floorf(count))
 		var k := 1.0 + 0.7 * (1.0 - _ease_out(f / 0.28))
 		var a := minf(_ease_out(f / 0.10), clampf((1.02 - f) / 0.22, 0.0, 1.0))
-		draw_circle(c, 122, Color(INK_DEEP, 0.28))
-		draw_arc(c, 100, 0, TAU, 64, Color(PAPER, 0.18), 4.0, true)
-		draw_arc(c, 100, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - f), 64, accent, 6.0, true)
+		cb.circle(c, 122, Color(INK_DEEP, 0.28))
+		cb.arc(c, 100, 0, TAU, 64, Color(PAPER, 0.18), 4.0, true)
+		cb.arc_now(c, 100, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - f), 64, accent, 6.0, true)
 		var rt := _ease_out(f / 0.55)
-		draw_arc(c, 100.0 + 80.0 * rt, 0, TAU, 64, Color(accent, 0.55 * (1.0 - rt)), 3.0, true)
+		cb.arc_now(c, 100.0 + 80.0 * rt, 0, TAU, 64, Color(accent, 0.55 * (1.0 - rt)), 3.0, true)
 		var sz := int(130.0 * k)
 		_txt(f_num, str(maxi(1, stp)), c + Vector2(0, sz * 0.36), sz, Color(ORANGE if stp == 1 else PAPER, a), HORIZONTAL_ALIGNMENT_CENTER)
 	elif go_t < 1.1:
 		var k2 := 0.7 + 0.3 * _ease_back(go_t / 0.25) + 0.25 * maxf(0.0, go_t - 0.6)
 		var a2 := clampf((1.1 - go_t) / 0.45, 0.0, 1.0)
 		var rt2 := _ease_out(go_t / 0.7)
-		draw_arc(c, 90.0 + 280.0 * rt2, 0, TAU, 72, Color(accent, 0.6 * (1.0 - rt2)), 6.0, true)
+		cb.arc_now(c, 90.0 + 280.0 * rt2, 0, TAU, 72, Color(accent, 0.6 * (1.0 - rt2)), 6.0, true)
 		var sz2 := int(140.0 * k2)
 		_txt(f_num, "GO!", c + Vector2(0, sz2 * 0.36), sz2, Color(accent.lerp(PAPER, 0.35), a2), HORIZONTAL_ALIGNMENT_CENTER)
 
@@ -1339,7 +1353,7 @@ func _draw_key_hints(a: float, items_on: bool) -> void:
 		var px := x0 + col * 176.0
 		var py := y0 + row * 30.0 + 10.0
 		var kw := maxf(28.0, _tw(f_body, String(rows[i][0]), 12) + 14.0)
-		draw_rect(Rect2(px, py - 11, kw, 22), Color(PAPER, 0.94 * a))
+		cb.rect(Rect2(px, py - 11, kw, 22), Color(PAPER, 0.94 * a))
 		_txt(f_body, String(rows[i][0]), Vector2(px + kw * 0.5, py + 5), 12, Color(INK, a), HORIZONTAL_ALIGNMENT_CENTER)
 		_txt(f_body, String(rows[i][1]), Vector2(px + kw + 8, py + 5), 14, Color(PAPER, 0.92 * a))
 
@@ -1361,124 +1375,124 @@ func _draw_touch_tips(a: float) -> void:
 		var al: int = tp[2]
 		var tw := _tw(f_body, s, 13)
 		var x := p.x - (tw if al == HORIZONTAL_ALIGNMENT_RIGHT else (tw * 0.5 if al == HORIZONTAL_ALIGNMENT_CENTER else 0.0))
-		draw_rect(Rect2(x - 8, p.y - 16, tw + 16, 22), Color(INK, 0.72 * a))
+		cb.rect(Rect2(x - 8, p.y - 16, tw + 16, 22), Color(INK, 0.72 * a))
 		_txt(f_body, s, Vector2(x, p.y), 13, Color(GOLD, a))
 
 func _icon(k: String, c: Vector2, col: Color, sz := 18.0) -> void:
 	var s := sz / 18.0
 	match k:
 		"pause":
-			draw_rect(Rect2(c.x - 8 * s, c.y - 9 * s, 5 * s, 18 * s), col)
-			draw_rect(Rect2(c.x + 3 * s, c.y - 9 * s, 5 * s, 18 * s), col)
+			cb.rect(Rect2(c.x - 8 * s, c.y - 9 * s, 5 * s, 18 * s), col)
+			cb.rect(Rect2(c.x + 3 * s, c.y - 9 * s, 5 * s, 18 * s), col)
 		"reset":
-			draw_arc(c, 9 * s, 0.6, TAU - 0.5, 22, col, 2.6 * s, true)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(13, -9) * s, c + Vector2(13, 2) * s, c + Vector2(3, -2) * s]), col)
+			cb.arc(c, 9 * s, 0.6, TAU - 0.5, 22, col, 2.6 * s, true)
+			cb.cpoly(PackedVector2Array([c + Vector2(13, -9) * s, c + Vector2(13, 2) * s, c + Vector2(3, -2) * s]), col)
 		"restart":
-			draw_arc(c, 9 * s, -PI + 0.5, PI - 0.6, 22, col, 2.6 * s, true)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-13, -9) * s, c + Vector2(-13, 2) * s, c + Vector2(-3, -2) * s]), col)
+			cb.arc(c, 9 * s, -PI + 0.5, PI - 0.6, 22, col, 2.6 * s, true)
+			cb.cpoly(PackedVector2Array([c + Vector2(-13, -9) * s, c + Vector2(-13, 2) * s, c + Vector2(-3, -2) * s]), col)
 		"cam":
-			draw_rect(Rect2(c.x - 11 * s, c.y - 7 * s, 15 * s, 14 * s), col)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(5, 0) * s, c + Vector2(12, -7) * s, c + Vector2(12, 7) * s]), col)
+			cb.rect(Rect2(c.x - 11 * s, c.y - 7 * s, 15 * s, 14 * s), col)
+			cb.cpoly(PackedVector2Array([c + Vector2(5, 0) * s, c + Vector2(12, -7) * s, c + Vector2(12, 7) * s]), col)
 		"play":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-6, -9) * s, c + Vector2(9, 0) * s, c + Vector2(-6, 9) * s]), col)
+			cb.cpoly(PackedVector2Array([c + Vector2(-6, -9) * s, c + Vector2(9, 0) * s, c + Vector2(-6, 9) * s]), col)
 		"gear":
-			draw_arc(c, 6.5 * s, 0, TAU, 20, col, 3.0 * s, true)
+			cb.arc(c, 6.5 * s, 0, TAU, 20, col, 3.0 * s, true)
 			for i in 8:
 				var ang := i * TAU / 8.0
-				draw_line(c + Vector2(cos(ang), sin(ang)) * 7.5 * s, c + Vector2(cos(ang), sin(ang)) * 10.5 * s, col, 3.2 * s)
+				cb.line(c + Vector2(cos(ang), sin(ang)) * 7.5 * s, c + Vector2(cos(ang), sin(ang)) * 10.5 * s, col, 3.2 * s)
 		"pad":
-			draw_arc(c + Vector2(-5, 2) * s, 5.5 * s, PI * 0.5, PI * 1.5, 10, col, 3.0 * s, true)
-			draw_arc(c + Vector2(5, 2) * s, 5.5 * s, -PI * 0.5, PI * 0.5, 10, col, 3.0 * s, true)
-			draw_line(c + Vector2(-5, -3.5) * s, c + Vector2(5, -3.5) * s, col, 3.0 * s)
-			draw_line(c + Vector2(-5, 7.5) * s, c + Vector2(5, 7.5) * s, col, 3.0 * s)
-			draw_line(c + Vector2(-7, 2) * s, c + Vector2(-3, 2) * s, col, 1.6 * s)
-			draw_circle(c + Vector2(5, 2) * s, 1.4 * s, col)
+			cb.arc(c + Vector2(-5, 2) * s, 5.5 * s, PI * 0.5, PI * 1.5, 10, col, 3.0 * s, true)
+			cb.arc(c + Vector2(5, 2) * s, 5.5 * s, -PI * 0.5, PI * 0.5, 10, col, 3.0 * s, true)
+			cb.line(c + Vector2(-5, -3.5) * s, c + Vector2(5, -3.5) * s, col, 3.0 * s)
+			cb.line(c + Vector2(-5, 7.5) * s, c + Vector2(5, 7.5) * s, col, 3.0 * s)
+			cb.line(c + Vector2(-7, 2) * s, c + Vector2(-3, 2) * s, col, 1.6 * s)
+			cb.circle(c + Vector2(5, 2) * s, 1.4 * s, col)
 		"home":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(0, -10) * s, c + Vector2(10, -1) * s, c + Vector2(-10, -1) * s]), col)
-			draw_rect(Rect2(c.x - 6.5 * s, c.y - 1 * s, 13 * s, 10 * s), col)
+			cb.cpoly(PackedVector2Array([c + Vector2(0, -10) * s, c + Vector2(10, -1) * s, c + Vector2(-10, -1) * s]), col)
+			cb.rect(Rect2(c.x - 6.5 * s, c.y - 1 * s, 13 * s, 10 * s), col)
 		"exit":
-			draw_polyline(PackedVector2Array([c + Vector2(2, -9) * s, c + Vector2(-8, -9) * s, c + Vector2(-8, 9) * s, c + Vector2(2, 9) * s]), col, 2.4 * s, true)
-			draw_line(c + Vector2(-2, 0) * s, c + Vector2(10, 0) * s, col, 2.4 * s)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(11, 0) * s, c + Vector2(5, -5) * s, c + Vector2(5, 5) * s]), col)
+			cb.polyline(PackedVector2Array([c + Vector2(2, -9) * s, c + Vector2(-8, -9) * s, c + Vector2(-8, 9) * s, c + Vector2(2, 9) * s]), col, 2.4 * s, true)
+			cb.line(c + Vector2(-2, 0) * s, c + Vector2(10, 0) * s, col, 2.4 * s)
+			cb.cpoly(PackedVector2Array([c + Vector2(11, 0) * s, c + Vector2(5, -5) * s, c + Vector2(5, 5) * s]), col)
 		"map":
-			draw_polyline(PackedVector2Array([c + Vector2(-10, -7) * s, c + Vector2(-3, -9) * s, c + Vector2(3, -7) * s, c + Vector2(10, -9) * s, c + Vector2(10, 7) * s, c + Vector2(3, 9) * s, c + Vector2(-3, 7) * s, c + Vector2(-10, 9) * s, c + Vector2(-10, -7) * s]), col, 2.2 * s, true)
-			draw_line(c + Vector2(-3, -9) * s, c + Vector2(-3, 7) * s, col, 1.6 * s)
-			draw_line(c + Vector2(3, -7) * s, c + Vector2(3, 9) * s, col, 1.6 * s)
+			cb.polyline(PackedVector2Array([c + Vector2(-10, -7) * s, c + Vector2(-3, -9) * s, c + Vector2(3, -7) * s, c + Vector2(10, -9) * s, c + Vector2(10, 7) * s, c + Vector2(3, 9) * s, c + Vector2(-3, 7) * s, c + Vector2(-10, 9) * s, c + Vector2(-10, -7) * s]), col, 2.2 * s, true)
+			cb.line(c + Vector2(-3, -9) * s, c + Vector2(-3, 7) * s, col, 1.6 * s)
+			cb.line(c + Vector2(3, -7) * s, c + Vector2(3, 9) * s, col, 1.6 * s)
 		"check":
-			draw_polyline(PackedVector2Array([c + Vector2(-8, 0) * s, c + Vector2(-2, 6) * s, c + Vector2(9, -6) * s]), col, 3.0 * s, true)
+			cb.polyline(PackedVector2Array([c + Vector2(-8, 0) * s, c + Vector2(-2, 6) * s, c + Vector2(9, -6) * s]), col, 3.0 * s, true)
 		"arrow_l":
-			draw_polyline(PackedVector2Array([c + Vector2(4, -8) * s, c + Vector2(-4, 0) * s, c + Vector2(4, 8) * s]), col, 3.0 * s, true)
+			cb.polyline(PackedVector2Array([c + Vector2(4, -8) * s, c + Vector2(-4, 0) * s, c + Vector2(4, 8) * s]), col, 3.0 * s, true)
 		"arrow_r":
-			draw_polyline(PackedVector2Array([c + Vector2(-4, -8) * s, c + Vector2(4, 0) * s, c + Vector2(-4, 8) * s]), col, 3.0 * s, true)
+			cb.polyline(PackedVector2Array([c + Vector2(-4, -8) * s, c + Vector2(4, 0) * s, c + Vector2(-4, 8) * s]), col, 3.0 * s, true)
 		"crown":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-11, 7) * s, c + Vector2(-11, -6) * s, c + Vector2(-5, 0) * s, c + Vector2(0, -9) * s, c + Vector2(5, 0) * s, c + Vector2(11, -6) * s, c + Vector2(11, 7) * s]), col)
+			cb.cpoly(PackedVector2Array([c + Vector2(-11, 7) * s, c + Vector2(-11, -6) * s, c + Vector2(-5, 0) * s, c + Vector2(0, -9) * s, c + Vector2(5, 0) * s, c + Vector2(11, -6) * s, c + Vector2(11, 7) * s]), col)
 		"sun":
-			draw_circle(c, 5 * s, col)
+			cb.circle(c, 5 * s, col)
 			for i in 8:
 				var ang := i * TAU / 8.0
-				draw_line(c + Vector2(cos(ang), sin(ang)) * 8 * s, c + Vector2(cos(ang), sin(ang)) * 11 * s, col, 2.0 * s)
+				cb.line(c + Vector2(cos(ang), sin(ang)) * 8 * s, c + Vector2(cos(ang), sin(ang)) * 11 * s, col, 2.0 * s)
 		"sunset":
-			draw_arc(c + Vector2(0, 4) * s, 6 * s, PI, TAU, 12, col, 3.0 * s, true)
-			draw_line(c + Vector2(-11, 5) * s, c + Vector2(11, 5) * s, col, 2.0 * s)
+			cb.arc(c + Vector2(0, 4) * s, 6 * s, PI, TAU, 12, col, 3.0 * s, true)
+			cb.line(c + Vector2(-11, 5) * s, c + Vector2(11, 5) * s, col, 2.0 * s)
 			for i in 5:
 				var ang := PI + (i + 0.5) * PI / 5.0
-				draw_line(c + Vector2(0, 4) * s + Vector2(cos(ang), sin(ang)) * 9 * s, c + Vector2(0, 4) * s + Vector2(cos(ang), sin(ang)) * 12 * s, col, 1.8 * s)
+				cb.line(c + Vector2(0, 4) * s + Vector2(cos(ang), sin(ang)) * 9 * s, c + Vector2(0, 4) * s + Vector2(cos(ang), sin(ang)) * 12 * s, col, 1.8 * s)
 		"rain":
-			draw_circle(c + Vector2(-4, -3) * s, 5 * s, col)
-			draw_circle(c + Vector2(3, -4) * s, 6 * s, col)
-			draw_rect(Rect2(c.x - 9 * s, c.y - 3 * s, 17 * s, 4 * s), col)
+			cb.circle(c + Vector2(-4, -3) * s, 5 * s, col)
+			cb.circle(c + Vector2(3, -4) * s, 6 * s, col)
+			cb.rect(Rect2(c.x - 9 * s, c.y - 3 * s, 17 * s, 4 * s), col)
 			for i in 3:
-				draw_line(c + Vector2(-6 + i * 5, 4) * s, c + Vector2(-8 + i * 5, 9) * s, col, 1.8 * s)
+				cb.line(c + Vector2(-6 + i * 5, 4) * s, c + Vector2(-8 + i * 5, 9) * s, col, 1.8 * s)
 		"cloud":
 			# 阴天（UE ApexUIArt 的 Cloud：银岭峠“飘雪阴天”）：和“雨”同一朵云，不带雨丝，往下挪到正中
-			draw_circle(c + Vector2(-4, 0) * s, 5 * s, col)
-			draw_circle(c + Vector2(3, -1) * s, 6.5 * s, col)
-			draw_rect(Rect2(c.x - 9.5 * s, c.y, 18 * s, 5 * s), col)
+			cb.circle(c + Vector2(-4, 0) * s, 5 * s, col)
+			cb.circle(c + Vector2(3, -1) * s, 6.5 * s, col)
+			cb.rect(Rect2(c.x - 9.5 * s, c.y, 18 * s, 5 * s), col)
 		"moon":
-			draw_arc(c, 8 * s, PI * 0.35, PI * 1.65, 18, col, 3.2 * s, true)
-			draw_arc(c + Vector2(3, -1) * s, 6 * s, PI * 0.45, PI * 1.55, 14, col, 1.2 * s, true)
+			cb.arc(c, 8 * s, PI * 0.35, PI * 1.65, 18, col, 3.2 * s, true)
+			cb.arc(c + Vector2(3, -1) * s, 6 * s, PI * 0.45, PI * 1.55, 14, col, 1.2 * s, true)
 		"mist":
 			for i in 3:
 				var yy := (-6 + i * 6) * s
-				draw_polyline(PackedVector2Array([c + Vector2(-10 * s, yy), c + Vector2(-5 * s, yy - 2 * s), c + Vector2(0, yy), c + Vector2(5 * s, yy - 2 * s), c + Vector2(10 * s, yy)]), col, 2.0 * s, true)
+				cb.polyline(PackedVector2Array([c + Vector2(-10 * s, yy), c + Vector2(-5 * s, yy - 2 * s), c + Vector2(0, yy), c + Vector2(5 * s, yy - 2 * s), c + Vector2(10 * s, yy)]), col, 2.0 * s, true)
 		"mode_free":
-			draw_arc(c + Vector2(-5, 0) * s, 5 * s, 0, TAU, 16, col, 2.6 * s, true)
-			draw_arc(c + Vector2(5, 0) * s, 5 * s, 0, TAU, 16, col, 2.6 * s, true)
+			cb.arc(c + Vector2(-5, 0) * s, 5 * s, 0, TAU, 16, col, 2.6 * s, true)
+			cb.arc(c + Vector2(5, 0) * s, 5 * s, 0, TAU, 16, col, 2.6 * s, true)
 		"mode_attack":
-			draw_arc(c + Vector2(0, 2) * s, 8 * s, 0, TAU, 20, col, 2.6 * s, true)
-			draw_line(c + Vector2(0, 2) * s, c + Vector2(0, -3) * s, col, 2.2 * s)
-			draw_line(c + Vector2(0, 2) * s, c + Vector2(4, 4) * s, col, 2.2 * s)
-			draw_rect(Rect2(c.x - 3 * s, c.y - 10 * s, 6 * s, 3 * s), col)
+			cb.arc(c + Vector2(0, 2) * s, 8 * s, 0, TAU, 20, col, 2.6 * s, true)
+			cb.line(c + Vector2(0, 2) * s, c + Vector2(0, -3) * s, col, 2.2 * s)
+			cb.line(c + Vector2(0, 2) * s, c + Vector2(4, 4) * s, col, 2.2 * s)
+			cb.rect(Rect2(c.x - 3 * s, c.y - 10 * s, 6 * s, 3 * s), col)
 		"mode_circuit":
-			draw_line(c + Vector2(-8, -10) * s, c + Vector2(-8, 10) * s, col, 2.2 * s)
+			cb.line(c + Vector2(-8, -10) * s, c + Vector2(-8, 10) * s, col, 2.2 * s)
 			for i in 3:
 				for j in 2:
 					if (i + j) % 2 == 0:
-						draw_rect(Rect2(c.x + (-7 + i * 5) * s, c.y + (-9 + j * 5) * s, 5 * s, 5 * s), col)
-			draw_rect(Rect2(c.x - 7 * s, c.y - 9 * s, 15 * s, 10 * s), col, false, 1.2 * s)
+						cb.rect(Rect2(c.x + (-7 + i * 5) * s, c.y + (-9 + j * 5) * s, 5 * s, 5 * s), col)
+			cb.rect(Rect2(c.x - 7 * s, c.y - 9 * s, 15 * s, 10 * s), col, false, 1.2 * s)
 		"display":
-			draw_rect(Rect2(c.x - 10 * s, c.y - 8 * s, 20 * s, 13 * s), col, false, 2.2 * s)
-			draw_line(c + Vector2(0, 5) * s, c + Vector2(0, 9) * s, col, 2.2 * s)
-			draw_line(c + Vector2(-5, 9) * s, c + Vector2(5, 9) * s, col, 2.2 * s)
+			cb.rect(Rect2(c.x - 10 * s, c.y - 8 * s, 20 * s, 13 * s), col, false, 2.2 * s)
+			cb.line(c + Vector2(0, 5) * s, c + Vector2(0, 9) * s, col, 2.2 * s)
+			cb.line(c + Vector2(-5, 9) * s, c + Vector2(5, 9) * s, col, 2.2 * s)
 		"wheel":
-			draw_arc(c, 9 * s, 0, TAU, 22, col, 2.6 * s, true)
-			draw_circle(c, 2.5 * s, col)
-			draw_line(c + Vector2(-9, 0) * s, c + Vector2(9, 0) * s, col, 2.2 * s)
-			draw_line(c, c + Vector2(0, 9) * s, col, 2.2 * s)
+			cb.arc(c, 9 * s, 0, TAU, 22, col, 2.6 * s, true)
+			cb.circle(c, 2.5 * s, col)
+			cb.line(c + Vector2(-9, 0) * s, c + Vector2(9, 0) * s, col, 2.2 * s)
+			cb.line(c, c + Vector2(0, 9) * s, col, 2.2 * s)
 		"speaker":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-10, -4) * s, c + Vector2(-5, -4) * s, c + Vector2(1, -9) * s, c + Vector2(1, 9) * s, c + Vector2(-5, 4) * s, c + Vector2(-10, 4) * s]), col)
-			draw_arc(c + Vector2(2, 0) * s, 5 * s, -0.9, 0.9, 8, col, 2.0 * s, true)
-			draw_arc(c + Vector2(2, 0) * s, 9 * s, -0.9, 0.9, 10, col, 2.0 * s, true)
+			cb.cpoly(PackedVector2Array([c + Vector2(-10, -4) * s, c + Vector2(-5, -4) * s, c + Vector2(1, -9) * s, c + Vector2(1, 9) * s, c + Vector2(-5, 4) * s, c + Vector2(-10, 4) * s]), col)
+			cb.arc(c + Vector2(2, 0) * s, 5 * s, -0.9, 0.9, 8, col, 2.0 * s, true)
+			cb.arc(c + Vector2(2, 0) * s, 9 * s, -0.9, 0.9, 10, col, 2.0 * s, true)
 		"keyboard":
-			draw_rect(Rect2(c.x - 11 * s, c.y - 7 * s, 22 * s, 14 * s), col, false, 2.0 * s)
+			cb.rect(Rect2(c.x - 11 * s, c.y - 7 * s, 22 * s, 14 * s), col, false, 2.0 * s)
 			for i in 4:
-				draw_rect(Rect2(c.x + (-8 + i * 4.5) * s, c.y - 4 * s, 2.5 * s, 2.5 * s), col)
-			draw_rect(Rect2(c.x - 6 * s, c.y + 2 * s, 12 * s, 2.5 * s), col)
+				cb.rect(Rect2(c.x + (-8 + i * 4.5) * s, c.y - 4 * s, 2.5 * s, 2.5 * s), col)
+			cb.rect(Rect2(c.x - 6 * s, c.y + 2 * s, 12 * s, 2.5 * s), col)
 		"globe":
-			draw_arc(c, 9 * s, 0, TAU, 22, col, 2.0 * s, true)
-			draw_line(c + Vector2(-9, 0) * s, c + Vector2(9, 0) * s, col, 1.6 * s)
-			draw_arc(c, 4.5 * s, -PI * 0.5, PI * 0.5, 10, col, 1.6 * s, true)
-			draw_arc(c, 4.5 * s, PI * 0.5, PI * 1.5, 10, col, 1.6 * s, true)
+			cb.arc(c, 9 * s, 0, TAU, 22, col, 2.0 * s, true)
+			cb.line(c + Vector2(-9, 0) * s, c + Vector2(9, 0) * s, col, 1.6 * s)
+			cb.arc(c, 4.5 * s, -PI * 0.5, PI * 0.5, 10, col, 1.6 * s, true)
+			cb.arc(c, 4.5 * s, PI * 0.5, PI * 1.5, 10, col, 1.6 * s, true)
 		"warn":
 			lan_warn_mark(c, 18.0 * s)
 
@@ -1536,10 +1550,10 @@ func _draw_chaos(hs: Dictionary, w: float, h: float) -> void:
 			_txt(f_num, lab, sp + Vector2(0, fs * 0.35), fs, Color(1, 0.3, 0.2), HORIZONTAL_ALIGNMENT_CENTER)
 
 func _circle_btn(c: Vector2, r: float, label: String, on: bool, col: Color, al: float, fs := 24) -> void:
-	draw_circle(c, r, Color(INK, (0.42 if not on else 0.15) * al))
+	cb.circle(c, r, Color(INK, (0.42 if not on else 0.15) * al))
 	if on:
-		draw_circle(c, r, Color(col, 0.72 * al))
-	draw_arc(c, r, 0, TAU, 48, Color(PAPER if not on else col, 0.75 * al), 2.2, true)
+		cb.circle(c, r, Color(col, 0.72 * al))
+	cb.arc(c, r, 0, TAU, 48, Color(PAPER if not on else col, 0.75 * al), 2.2, true)
 	_txt(f_zh, label, c + Vector2(0, fs * 0.375), fs, Color(INK if on else PAPER, (1.0 if on else 0.92) * al), HORIZONTAL_ALIGNMENT_CENTER)
 
 func _draw_touch(al := 1.0) -> void:
@@ -1578,25 +1592,25 @@ func _draw_touch(al := 1.0) -> void:
 			var c: Vector2 = rc[k][0]
 			var on := (steer_out < -0.5) if k == "left" else (steer_out > 0.5)
 			var r: float = rc[k][1]
-			draw_circle(c, r, Color(accent, 0.7 * al) if on else Color(INK, 0.42 * al))
-			draw_arc(c, r, 0, TAU, 48, Color(PAPER, 0.75 * al), 2.2, true)
+			cb.circle(c, r, Color(accent, 0.7 * al) if on else Color(INK, 0.42 * al))
+			cb.arc(c, r, 0, TAU, 48, Color(PAPER, 0.75 * al), 2.2, true)
 			var s := -1.0 if k == "left" else 1.0
-			draw_colored_polygon(PackedVector2Array([c + Vector2(s * 24, 0), c + Vector2(-s * 14, -24), c + Vector2(-s * 14, 24)]), Color(INK if on else PAPER, 0.95 * al))
+			cb.cpoly(PackedVector2Array([c + Vector2(s * 24, 0), c + Vector2(-s * 14, -24), c + Vector2(-s * 14, 24)]), Color(INK if on else PAPER, 0.95 * al))
 	elif Save.steer_mode == 0:
 		var c2 := Vector2(safe_l + 150, size.y - 104 - safe_b)
 		for i in touches:
 			if touches[i]["role"] == "steer":
 				c2 = touches[i]["start"]
-		draw_arc(c2, 78, PI * 1.12, PI * 1.88, 40, Color(PAPER, 0.5 * al), 3.0, true)
-		draw_arc(c2, 78, PI * 0.12, PI * 0.88, 40, Color(PAPER, 0.2 * al), 2.0, true)
+		cb.arc(c2, 78, PI * 1.12, PI * 1.88, 40, Color(PAPER, 0.5 * al), 3.0, true)
+		cb.arc(c2, 78, PI * 0.12, PI * 0.88, 40, Color(PAPER, 0.2 * al), 2.0, true)
 		var kx := c2 + Vector2(steer_disp * 70.0, 0)
-		draw_circle(kx, 34, Color(accent, 0.75 * al) if absf(steer_disp) > 0.03 else Color(INK, 0.45 * al))
-		draw_arc(kx, 34, 0, TAU, 40, Color(PAPER, 0.8 * al), 2.2, true)
+		cb.circle(kx, 34, Color(accent, 0.75 * al) if absf(steer_disp) > 0.03 else Color(INK, 0.45 * al))
+		cb.arc(kx, 34, 0, TAU, 40, Color(PAPER, 0.8 * al), 2.2, true)
 		_txt(f_zh, "方向", kx + Vector2(0, 7), 18, Color(PAPER, 0.95 * al), HORIZONTAL_ALIGNMENT_CENTER)
 	else:
 		var c3 := Vector2(safe_l + 120, size.y - 70 - safe_b)
-		draw_rect(Rect2(c3.x - 90, c3.y - 4, 180, 8), Color(INK, 0.5 * al))
-		draw_rect(Rect2(c3.x, c3.y - 4, steer_disp * 90.0, 8) if steer_disp > 0.0 else Rect2(c3.x + steer_disp * 90.0, c3.y - 4, -steer_disp * 90.0, 8), Color(accent, al))
+		cb.rect(Rect2(c3.x - 90, c3.y - 4, 180, 8), Color(INK, 0.5 * al))
+		cb.rect(Rect2(c3.x, c3.y - 4, steer_disp * 90.0, 8) if steer_disp > 0.0 else Rect2(c3.x + steer_disp * 90.0, c3.y - 4, -steer_disp * 90.0, 8), Color(accent, al))
 		_txt(f_zh, "左右倾斜手机转向", c3 + Vector2(0, -16), 17, Color(PAPER, 0.7 * al), HORIZONTAL_ALIGNMENT_CENTER)
 
 # 联机道具格：拿着什么（名字 + 说明，规格13 §1.1）、怎么用；等房主发道具时写“等房主发道具…”；
@@ -1683,8 +1697,8 @@ func _draw_boost(c: Vector2, car: Car) -> void:
 		var kb := car.boost_t / _boost_max if _boost_max > 0.0 else 0.0
 		var kk := clampf(maxf(kb, car.nitro_t / maxf(_nitro_max, 1.8)), 0.0, 1.0)
 		var br := Rect2(c.x - 90, c.y + 2, 180, 5)
-		draw_rect(br, Color(INK_DEEP, 0.55))
-		draw_rect(Rect2(br.position, Vector2(br.size.x * kk, br.size.y)), blue)
+		cb.rect(br, Color(INK_DEEP, 0.55))
+		cb.rect(Rect2(br.position, Vector2(br.size.x * kk, br.size.y)), blue)
 		return
 	_boost_max = 0.0
 	_nitro_max = 0.0
@@ -1694,30 +1708,30 @@ func _draw_boost(c: Vector2, car: Car) -> void:
 	var bw := 180.0
 	var u := clampf(ch / 3.0, 0.0, 1.0)
 	var r := Rect2(c.x - bw * 0.5, c.y - 10.0, bw, 8.0)
-	draw_rect(r, Color(INK, 0.55))
+	cb.rect(r, Color(INK, 0.55))
 	var lv := 0 if ch < 0.6 else (1 if ch < 1.4 else (2 if ch < 2.4 else 3))
 	var cols := [Color(PAPER, 0.5), Color(0.45, 0.85, 1.0), Color(0.6, 0.6, 1.0), Color(1.0, 0.55, 0.95)]
 	var col: Color = cols[lv]
-	draw_rect(Rect2(r.position, Vector2(bw * u, 8.0)), col)
+	cb.rect(Rect2(r.position, Vector2(bw * u, 8.0)), col)
 	for th in [0.6, 1.4, 2.4]:
 		var x := r.position.x + bw * float(th) / 3.0
-		draw_line(Vector2(x, r.position.y - 2.0), Vector2(x, r.end.y + 2.0), Color(PAPER, 0.75), 1.5)
+		cb.line(Vector2(x, r.position.y - 2.0), Vector2(x, r.end.y + 2.0), Color(PAPER, 0.75), 1.5)
 	if lv > 0:
 		_txt(f_zh, "漂移加速 Lv%d" % lv, c + Vector2(0, -16), 16, col, HORIZONTAL_ALIGNMENT_CENTER)
 
 # 车速表（中下小表盘，ui_parity 第 3 节：只加自动 / 手动、手刹灯、换挡提示；踏板弧和增压弧不做）
 func _speedo(c: Vector2, car: Car) -> void:
-	draw_circle(c, 74, Color(INK, 0.42))
+	cb.circle(c, 74, Color(INK, 0.42))
 	var a0 := PI * 0.80
 	var a1 := PI * 2.20
 	var red0 := 0.86
-	draw_arc(c, 66, a0, lerpf(a0, a1, red0), 40, Color(PAPER, 0.18), 6.0, true)
-	draw_arc(c, 66, lerpf(a0, a1, red0 + 0.006), a1, 10, Color(RED, 0.5), 6.0, true)
+	cb.arc(c, 66, a0, lerpf(a0, a1, red0), 40, Color(PAPER, 0.18), 6.0, true)
+	cb.arc(c, 66, lerpf(a0, a1, red0 + 0.006), a1, 10, Color(RED, 0.5), 6.0, true)
 	var u := clampf((car.rpm - 900.0) / 7200.0, 0.0, 1.0)
 	var redl := u > red0
-	draw_arc(c, 66, a0, lerpf(a0, a1, minf(u, red0)), 48, accent, 6.0, true)
+	cb.arc_now(c, 66, a0, lerpf(a0, a1, minf(u, red0)), 48, accent, 6.0, true)
 	if redl:
-		draw_arc(c, 66, lerpf(a0, a1, red0), lerpf(a0, a1, u), 12, RED, 8.0, true)
+		cb.arc_now(c, 66, lerpf(a0, a1, red0), lerpf(a0, a1, u), 12, RED, 8.0, true)
 	_txt(f_num, "%d" % int(car.kmh), c + Vector2(0, 14), 52, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_num2, "km/h", c + Vector2(0, 33), 16, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
 	var g := "R" if car.gear < 0 else str(car.gear)
@@ -1804,14 +1818,15 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 	if Save.map_heading:
 		var fw := xf.basis.x
 		_mm_rot = -PI * 0.5 - Vector2(fw.z, -fw.x).angle()
-		draw_circle(c, 62.0, Color(INK, 0.5))
+		cb.circle(c, 62.0, Color(INK, 0.5))
 		var k := _mm_k()
 		var pts := PackedVector2Array()
 		for p in map_pts:
 			pts.append(c + ((p - map_min) * k).rotated(_mm_rot))
 		pts.append(pts[0])
-		draw_polyline(pts, Color(INK_DEEP, 0.85), 4.6, true)
-		draw_polyline(pts, Color(PAPER, 0.75), 2.4, true)
+		cb.polyline(pts, Color(INK_DEEP, 0.85), 4.6, true)
+		cb.polyline(pts, Color(PAPER, 0.75), 2.4, true)
+		cb.flush()
 		_mm_zones(self, pts)
 		_mm_start(self, pts)
 	if main.net_on():
@@ -1820,16 +1835,20 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 			if pp.visible:
 				var mp := c + _mm_pt(pp.global_position)
 				if mp.distance_to(c) < r + 6.0:
-					draw_circle(mp, 4.4, INK)
-					draw_circle(mp, 3.2, ORANGE)
+					cb.circle(mp, 4.4, INK)
+					cb.circle(mp, 3.2, ORANGE)
 	# 检查点的门（RaceHud.minimap_gates 按北朝上画；车头朝上时用画布变换绕圆心转同样的角度）
 	var rh := race_hud()
 	if rh != null:
 		if _mm_rot != 0.0:
+			cb.flush()
 			draw_set_transform(c, _mm_rot, Vector2.ONE)
+			cb.flush()
 			rh.call("minimap_gates", self, main, Vector2.ZERO, _mm_k(), map_min)
+			cb.flush()
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		else:
+			cb.flush()
 			rh.call("minimap_gates", self, main, c, _mm_k(), map_min)
 	var m := c + _mm_pt(cpos)
 	if m.distance_to(c) < r + 6.0:
@@ -1838,13 +1857,13 @@ func _minimap(c: Vector2, r: float, car: Car) -> void:
 		var hd := Vector2(f.z, -f.x).normalized().rotated(_mm_rot)
 		var sd := Vector2(-hd.y, hd.x)
 		var arrow := PackedVector2Array([m + hd * 7.0, m - hd * 5.0 + sd * 5.0, m - hd * 2.5, m - hd * 5.0 - sd * 5.0])
-		draw_colored_polygon(arrow, accent)
+		cb.cpoly(arrow, accent)
 		arrow.append(arrow[0])
-		draw_polyline(arrow, INK_DEEP, 1.4, true)
+		cb.polyline(arrow, INK_DEEP, 1.4, true)
 
 # ------------------------------------------------------------------ 主菜单（B1–B4：内容同 UE ApexMenuScreens；布局按 ui_parity 第 3 节保留手机的底部地图卡 + 选项条，点卡就载入）
 func _panel(r: Rect2, al := 0.62) -> void:
-	draw_rect(r, Color(INK, al))
+	cb.rect(r, Color(INK, al))
 
 func _seg(id: String, items: Array, sel: int, r: Rect2, gap := 8.0) -> void:
 	var n := items.size()
@@ -1888,10 +1907,10 @@ func _draw_menu() -> void:
 	var m: Dictionary = GameData.MAPS[Save.map]
 	var hints := Desk.active or Input.get_connected_joypads().size() > 0
 	# 压暗
-	draw_polygon(PackedVector2Array([Vector2(0, 0), Vector2(w * 0.5, 0), Vector2(w * 0.34, h), Vector2(0, h)]), PackedColorArray([Color(INK, 0.78), Color(INK, 0.0), Color(INK, 0.0), Color(INK, 0.78)]))
-	draw_polygon(PackedVector2Array([Vector2(0, h - 300), Vector2(w, h - 300), Vector2(w, h), Vector2(0, h)]), PackedColorArray([Color(INK, 0.0), Color(INK, 0.0), Color(INK, 0.92), Color(INK, 0.92)]))
-	draw_polygon(PackedVector2Array([Vector2(w - 560, 0), Vector2(w - 310, 0), Vector2(w - 310, h), Vector2(w - 520, h)]), PackedColorArray([Color(INK, 0.0), Color(INK, 0.80), Color(INK, 0.80), Color(INK, 0.0)]))
-	draw_rect(Rect2(w - 310, 0, 310, h), Color(INK, 0.80))
+	cb.poly(PackedVector2Array([Vector2(0, 0), Vector2(w * 0.5, 0), Vector2(w * 0.34, h), Vector2(0, h)]), PackedColorArray([Color(INK, 0.78), Color(INK, 0.0), Color(INK, 0.0), Color(INK, 0.78)]))
+	cb.poly(PackedVector2Array([Vector2(0, h - 300), Vector2(w, h - 300), Vector2(w, h), Vector2(0, h)]), PackedColorArray([Color(INK, 0.0), Color(INK, 0.0), Color(INK, 0.92), Color(INK, 0.92)]))
+	cb.poly(PackedVector2Array([Vector2(w - 560, 0), Vector2(w - 310, 0), Vector2(w - 310, h), Vector2(w - 520, h)]), PackedColorArray([Color(INK, 0.0), Color(INK, 0.80), Color(INK, 0.80), Color(INK, 0.0)]))
+	cb.rect(Rect2(w - 310, 0, 310, h), Color(INK, 0.80))
 	var x := safe_l + 6
 	var rx := w - safe_r
 	# ---- 顶栏：字标 + “日本漂移之旅”；右边 联机对战 / 设置 / 操作说明 /（Mac）退出（B1、B3）
@@ -1958,8 +1977,8 @@ func _draw_menu() -> void:
 		var yy := cy0 + 128.0 + i * 17.0
 		_txt(f_body, String(st5[i][0]), Vector2(px + 2, yy + 5), 12, Color(PAPER, 0.72))
 		var bw := 176.0 if i == 0 else 250.0
-		draw_rect(Rect2(px + 40, yy - 3, bw, 7), Color(1, 1, 1, 0.14))
-		draw_rect(Rect2(px + 40, yy - 3, bw * clampf(float(st5[i][1]), 0.1 if i < 4 else 0.0, 1.0), 7), accent)
+		cb.rect(Rect2(px + 40, yy - 3, bw, 7), Color(1, 1, 1, 0.14))
+		cb.rect(Rect2(px + 40, yy - 3, bw * clampf(float(st5[i][1]), 0.1 if i < 4 else 0.0, 1.0), 7), accent)
 		if i == 0:
 			_txt(f_num2, "%d km/h" % int(float(c["top"])), Vector2(rx - 8, yy + 6), 16, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 	var nc := GameData.cars.size()
@@ -1979,10 +1998,10 @@ func _draw_menu() -> void:
 	_txt(f_body, String(GameData.PAINTS[pai][0]), Vector2(px + pw + 4, cy0 + 286), 14, Color(PAPER, 0.76))
 	for i in GameData.PAINTS.size():
 		var pc := Vector2(px + 14 + i * 35.0, cy0 + 310)
-		draw_circle(pc, 14.5, Color(1, 1, 1, 0.45))
-		draw_circle(pc, 13, GameData.PAINTS[i][4])
+		cb.circle(pc, 14.5, Color(1, 1, 1, 0.45))
+		cb.circle(pc, 13, GameData.PAINTS[i][4])
 		if pai == i:
-			draw_arc(pc, 17, 0, TAU, 32, PAPER, 2.5, true)
+			cb.arc(pc, 17, 0, TAU, 32, PAPER, 2.5, true)
 		_b("paint:%d" % i, Rect2(pc.x - 17, pc.y - 20, 34, 40))
 	# ---- 底部：选项条（02 比赛模式 / 03 时段天气）+ 地图卡（01 选择赛道）
 	var hint_h := 24.0 if hints else 0.0
@@ -1997,7 +2016,7 @@ func _draw_menu() -> void:
 		_map_card(i, Rect2(x + i * (cw + 12), cy, cw, card_h))
 	var ow := minf(4.0 * 178.0 + 36.0, row_w)
 	var oy := cy - 82
-	draw_rect(Rect2(x - 12, oy - 32, ow + 30, cy - oy + 32), Color(INK, 0.45))
+	cb.rect(Rect2(x - 12, oy - 32, ow + 30, cy - oy + 32), Color(INK, 0.45))
 	var mw := ow * 0.54
 	_section(x, oy - 10, "02", "比赛模式", "MODE", 16)
 	_icon_seg("mode", GameData.MODES, GameData.MODE_ICON, GameData.MODE_DESC, Save.mode, Rect2(x, oy, mw, 48))
@@ -2032,7 +2051,7 @@ func _map_card(i: int, r: Rect2) -> void:
 	var sel := i == Save.map
 	var dn := _b("map:%d" % i, r)
 	_thumb(i, r, Color(1, 1, 1) if sel else Color(0.62, 0.62, 0.62))
-	draw_polygon(PackedVector2Array([r.position + Vector2(0, r.size.y * 0.32), Vector2(r.end.x, r.position.y + r.size.y * 0.32), r.end, Vector2(r.position.x, r.end.y)]), PackedColorArray([Color(INK, 0), Color(INK, 0), Color(INK, 0.92), Color(INK, 0.92)]))
+	cb.poly(PackedVector2Array([r.position + Vector2(0, r.size.y * 0.32), Vector2(r.end.x, r.position.y + r.size.y * 0.32), r.end, Vector2(r.position.x, r.end.y)]), PackedColorArray([Color(INK, 0), Color(INK, 0), Color(INK, 0.92), Color(INK, 0.92)]))
 	_txt_fit(f_zh, String(mi["name"]), Vector2(r.position.x + 9, r.end.y - 27), 20, r.size.x - 18.0, PAPER)
 	var km := "%s km" % mi["km"]
 	_txt(f_num2, km, Vector2(r.position.x + 9, r.end.y - 8), 14, Color(PAPER, 0.88))
@@ -2049,10 +2068,10 @@ func _map_card(i: int, r: Rect2) -> void:
 		best = Score.fmt_num(int(v)) if v > 0.0 else "暂无"
 	if r.end.x - 8.0 - bx0 > _tw(f_num2, best, 14):
 		_txt(f_num2 if best != "暂无" else f_body, best, Vector2(r.end.x - 8, r.end.y - 8), 14 if best != "暂无" else 11, Color(PAPER, 0.9), HORIZONTAL_ALIGNMENT_RIGHT)
-	draw_rect(r, mi["accent"] if sel else Color(1, 1, 1, 0.35 if dn else 0.16), false, 3.5 if sel else 1.5)
+	cb.rect(r, mi["accent"] if sel else Color(1, 1, 1, 0.35 if dn else 0.16), false, 3.5 if sel else 1.5)
 	if sel:
 		var cc := Vector2(r.end.x - 16, r.position.y + 16)
-		draw_circle(cc, 11, mi["accent"])
+		cb.circle(cc, 11, mi["accent"])
 		_icon("check", cc, INK, 12.0)
 
 # 主菜单顶部：联网更新（有新版本、下载进度、下好了重开、要重新安装、失败重试）
@@ -2088,7 +2107,7 @@ func _draw_update_banner(r: Rect2) -> void:
 	_skew(r, Color(accent, 0.95) if (hot or dn) else Color(INK, 0.82))
 	_skew_line(r, accent, 1.5)
 	if u.state == Update.S.DOWNLOADING:
-		draw_rect(Rect2(r.position.x + 12, r.end.y - 6, (r.size.x - 24) * u.progress, 3), PAPER)
+		cb.rect(Rect2(r.position.x + 12, r.end.y - 6, (r.size.x - 24) * u.progress, 3), PAPER)
 	var fs := 19
 	while fs > 12 and f_zh.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > r.size.x - 28.0:
 		fs -= 1
@@ -2126,14 +2145,14 @@ func _slider(id: String, r: Rect2, val: String) -> void:
 	_b("slider:" + id, r)
 	var u := clampf(_slider_u(id), 0.0, 1.0)
 	var cy := r.get_center().y
-	draw_rect(Rect2(r.position.x, cy - 3, r.size.x, 6), Color(1, 1, 1, 0.18))
-	draw_rect(Rect2(r.position.x, cy - 3, r.size.x * u, 6), accent)
-	draw_circle(Vector2(r.position.x + r.size.x * u, cy), 13, PAPER)
+	cb.rect(Rect2(r.position.x, cy - 3, r.size.x, 6), Color(1, 1, 1, 0.18))
+	cb.rect(Rect2(r.position.x, cy - 3, r.size.x * u, 6), accent)
+	cb.circle(Vector2(r.position.x + r.size.x * u, cy), 13, PAPER)
 	_txt(f_num2, val, Vector2(r.end.x + 18, cy + 7), 20, PAPER)
 
 func _draw_settings() -> void:
 	var w := size.x
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.9))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.9))
 	var x := maxf(safe_l + 20, w * 0.5 - 540)
 	var ww := minf(w - x - safe_r - 20, 1080.0)
 	_title(x, 50, "设置", "SETTINGS")
@@ -2256,7 +2275,7 @@ func _set_page_keys(x: float, y: float, ww: float) -> void:
 		var kr := Rect2(rx0 + colw - 124, ry + 8, 108, 32)
 		var cap := key_capture == String(a[0])
 		var dn := _b("set_key:%s" % String(a[0]), kr)
-		draw_rect(kr, Color(GOLD, 0.65 + 0.35 * sin(t * 8.0)) if cap else (accent if dn else Color(PAPER, 0.94)))
+		cb.rect(kr, Color(GOLD, 0.65 + 0.35 * sin(t * 8.0)) if cap else (accent if dn else Color(PAPER, 0.94)))
 		_txt_fit(f_body, "按新键…" if cap else Keys.name(String(a[0])), kr.get_center() + Vector2(0, 6), 15, kr.size.x - 12.0, INK, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt_fit(f_body, "点一项再按新键（Esc 取消），和别的动作冲突时两个键互换；方向键、Esc / P、回车、Tab 固定，手柄键位固定", Vector2(x, y + 7 * 54.0 + 14), 11, ww, Color(PAPER, 0.5))
 
@@ -2288,8 +2307,8 @@ func _big(id: String, label: String, r: Rect2, hot := false) -> void:
 func _draw_pause() -> void:
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.70))
-	draw_polygon(PackedVector2Array([Vector2(0, 0), Vector2(w * 0.62, 0), Vector2(w * 0.62, h), Vector2(0, h)]), PackedColorArray([Color(INK_DEEP, 0.6), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.6)]))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.70))
+	cb.poly(PackedVector2Array([Vector2(0, 0), Vector2(w * 0.62, 0), Vector2(w * 0.62, h), Vector2(0, h)]), PackedColorArray([Color(INK_DEEP, 0.6), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.0), Color(INK_DEEP, 0.6)]))
 	var x0 := maxf(safe_l + 24, w * 0.5 - 600)
 	_txt(f_num2, "PAUSED", Vector2(x0 + 2, 46), 18, accent)
 	_txt(f_zh, "暂停", Vector2(x0 - 4, 108), 64, PAPER)
@@ -2334,19 +2353,19 @@ func _session_card(r0: Rect2) -> void:
 	var cw := r0.size.x
 	var art := Rect2(cx, cy, cw, 150)
 	_thumb(mi, art)
-	draw_polygon(PackedVector2Array([Vector2(cx, cy + 50), Vector2(cx + cw, cy + 50), Vector2(cx + cw, cy + 150), Vector2(cx, cy + 150)]), PackedColorArray([Color(INK, 0.0), Color(INK, 0.0), Color(INK, 0.86), Color(INK, 0.86)]))
+	cb.poly(PackedVector2Array([Vector2(cx, cy + 50), Vector2(cx + cw, cy + 50), Vector2(cx + cw, cy + 150), Vector2(cx, cy + 150)]), PackedColorArray([Color(INK, 0.0), Color(INK, 0.0), Color(INK, 0.86), Color(INK, 0.86)]))
 	_seal(Rect2(cx + 16, cy + 14, 30, 30), String(m["seal"]))
 	_txt(f_zh, String(m["name"]), Vector2(cx + 16, cy + 138), 34, PAPER)
 	var mode: int = clampi(int(main.cur_mode), 0, 2)
 	_txt(f_zh, "自动漂移" if main.car.auto != null else String(GameData.MODES[mode]), Vector2(cx + cw - 16, cy + 134), 19, accent, HORIZONTAL_ALIGNMENT_RIGHT)
-	draw_rect(Rect2(cx, cy + 150, cw, 196), Color(INK, 0.86))
+	cb.rect(Rect2(cx, cy + 150, cw, 196), Color(INK, 0.86))
 	var by := cy + 150.0 + 36.0
 	_txt(f_body, "本局得分", Vector2(cx + 18, by - 12), 12, Color(PAPER, 0.55))
 	_txt(f_num, Score.fmt_num(sc.total), Vector2(cx + 16, by + 30), 40, PAPER)
 	var three: bool = mode == 1 and main.car.auto == null and not main.net_on()
 	_txt(f_body, "剩余时间" if three else "当前圈", Vector2(cx + cw - 18, by - 12), 12, Color(PAPER, 0.55), HORIZONTAL_ALIGNMENT_RIGHT)
 	_txt(f_num2, Score.fmt_lap(maxf(0.0, 180.0 - sc.time)) if three else Score.fmt_lap(sc.lap_t), Vector2(cx + cw - 18, by + 26), 30, accent, HORIZONTAL_ALIGNMENT_RIGHT)
-	draw_rect(Rect2(cx + 18, by + 46, cw - 36, 1), Color(PAPER, 0.14))
+	cb.rect(Rect2(cx + 18, by + 46, cw - 36, 1), Color(PAPER, 0.14))
 	var st := [["最佳单漂", Score.fmt_num(sc.best)], ["最大角度", "%d°" % roundi(sc.peak)], ["最高倍率", "×%.1f" % sc.max_mult], ["最快圈", Score.fmt_lap(sc.best_lap)]]
 	var qw := (cw - 36.0) * 0.25
 	for i in 4:
@@ -2374,7 +2393,7 @@ func _grade(r: Dictionary) -> String:
 func _draw_result() -> void:
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.80))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.80))
 	var r := result
 	var mi := clampi(int(r.get("map", Save.map)), 0, GameData.MAPS.size() - 1)
 	var mode := clampi(int(r.get("mode", 1)), 0, 2)
@@ -2391,7 +2410,7 @@ func _draw_result() -> void:
 	var gt := (result_t - 1.55) / 0.45
 	if gt > 0.0:
 		var kk := clampf(gt, 0.0, 1.0)
-		draw_circle(Vector2(gx, 280), 150, Color(gc, 0.10 * kk))
+		cb.circle(Vector2(gx, 280), 150, Color(gc, 0.10 * kk))
 		var dy := 30.0 * (1.0 - _ease_back(gt))
 		var gs := int(minf(260.0, w * 0.2))
 		_txt(f_num, g, Vector2(gx, 360 - dy), gs, Color(gc, kk), HORIZONTAL_ALIGNMENT_CENTER)
@@ -2445,7 +2464,7 @@ func _draw_result() -> void:
 		_hint_bar(x0, h - 12 - safe_b, [["←|→", "左摇杆", "选择"], ["Enter", "A", "确认"], ["Esc", "B", "返回主菜单"]])
 
 func _draw_credits() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.02, 0.03, 0.95))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.02, 0.03, 0.95))
 	var x := maxf(safe_l + 20, 40.0)
 	_txt(f_zh, "素材署名与许可", Vector2(x, 46), 32, PAPER)
 	if credits.is_empty():
@@ -2473,7 +2492,7 @@ const HELP_TABS := [["操作", "CONTROLS", "pad"], ["三步学会漂移", "HOW T
 func _draw_help() -> void:
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.92))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.92))
 	var x := maxf(safe_l + 20, w * 0.5 - 560)
 	var ww := minf(w - x - safe_r - 20, 1120.0)
 	_title(x, 50, "操作说明", "CONTROLS")
@@ -2496,7 +2515,7 @@ func _help_controls(a: Rect2) -> void:
 		_section(a.position.x, a.position.y + 6, "", "键盘", "KEYBOARD", 18)
 		_draw_keyboard(Rect2(a.position.x, a.position.y + 22, kw, a.size.y - 22))
 		var gx := a.position.x + kw + 24.0
-		draw_rect(Rect2(gx - 12, a.position.y, 1, a.size.y), Color(PAPER, 0.12))
+		cb.rect(Rect2(gx - 12, a.position.y, 1, a.size.y), Color(PAPER, 0.12))
 		_section(gx, a.position.y + 6, "", "手柄", "GAMEPAD", 18)
 		_draw_gamepad(Rect2(gx, a.position.y + 22, a.end.x - gx, a.size.y - 22))
 		return
@@ -2505,7 +2524,7 @@ func _help_controls(a: Rect2) -> void:
 	_draw_touch_map(Rect2(a.position.x, a.position.y + 22, tw, a.size.y - 22))
 	if pad:
 		var gx2 := a.position.x + tw + 24.0
-		draw_rect(Rect2(gx2 - 12, a.position.y, 1, a.size.y), Color(PAPER, 0.12))
+		cb.rect(Rect2(gx2 - 12, a.position.y, 1, a.size.y), Color(PAPER, 0.12))
 		_section(gx2, a.position.y + 6, "", "手柄", "GAMEPAD", 18)
 		_draw_gamepad(Rect2(gx2, a.position.y + 22, a.end.x - gx2, a.size.y - 22))
 
@@ -2530,10 +2549,10 @@ func _draw_keyboard(r: Rect2) -> void:
 	var ay := r.position.y + 2.0 * (u + g)
 	for k in [[1, 0, "油门", Vector2(0, -1)], [0, 1, "左转", Vector2(-1, 0)], [1, 1, "刹车", Vector2(0, 1)], [2, 1, "右转", Vector2(1, 0)]]:
 		var kr := Rect2(ax + int(k[0]) * (u + g), ay + int(k[1]) * (u + g), u, u)
-		draw_rect(kr, accent)
+		cb.rect(kr, accent)
 		var dv: Vector2 = k[3]
 		var cc := Vector2(kr.get_center().x, kr.position.y + u * 0.36)
-		draw_colored_polygon(PackedVector2Array([cc + dv * 7.0, cc - dv * 3.0 + Vector2(-dv.y, dv.x) * 6.0, cc - dv * 3.0 - Vector2(-dv.y, dv.x) * 6.0]), INK)
+		cb.cpoly(PackedVector2Array([cc + dv * 7.0, cc - dv * 3.0 + Vector2(-dv.y, dv.x) * 6.0, cc - dv * 3.0 - Vector2(-dv.y, dv.x) * 6.0]), INK)
 		_txt(f_body, String(k[2]), Vector2(kr.get_center().x, kr.end.y - 4), 10, Color(INK, 0.8), HORIZONTAL_ALIGNMENT_CENTER)
 	var ks := PackedStringArray([Keys.name("throttle"), Keys.name("left"), Keys.name("brake"), Keys.name("right")])
 	var short := ks[0].length() == 1 and ks[1].length() == 1 and ks[2].length() == 1 and ks[3].length() == 1
@@ -2559,8 +2578,8 @@ func _key_cap(r: Rect2, code: int) -> void:
 		if act == "hand" and code == KEY_SPACE:
 			lab = "手刹（起漂）"
 	var drive := act in ["throttle", "brake", "left", "right", "hand"]
-	draw_rect(Rect2(r.position + Vector2(0, 3), r.size), Color(INK_DEEP, 0.65))
-	draw_rect(r, accent if drive else (Color(PAPER, 0.92) if lab != "" else Color(PAPER, 0.10)))
+	cb.rect(Rect2(r.position + Vector2(0, 3), r.size), Color(INK_DEEP, 0.65))
+	cb.rect(r, accent if drive else (Color(PAPER, 0.92) if lab != "" else Color(PAPER, 0.10)))
 	var col := INK if (drive or lab != "") else Color(PAPER, 0.5)
 	_txt_fit(f_body, "空格 Space" if code == KEY_SPACE else Keys.key_name(code), Vector2(r.position.x + 5, r.position.y + 14), 11, r.size.x - 8.0, col)
 	if lab != "":
@@ -2571,21 +2590,21 @@ func _draw_gamepad(r: Rect2) -> void:
 	var c := Vector2(r.get_center().x, r.position.y + minf(r.size.y * 0.36, 110.0))
 	var s := clampf(r.size.x / 520.0, 0.45, 0.8)
 	var body := Color(0.17, 0.17, 0.19)
-	draw_circle(c + Vector2(-120, 30) * s, 62 * s, body)
-	draw_circle(c + Vector2(120, 30) * s, 62 * s, body)
-	draw_rect(Rect2(c + Vector2(-120, -32) * s, Vector2(240, 100) * s), body)
-	draw_rect(Rect2(c + Vector2(-160, -62) * s, Vector2(70, 18) * s), accent)
-	draw_rect(Rect2(c + Vector2(90, -62) * s, Vector2(70, 18) * s), accent)
+	cb.circle(c + Vector2(-120, 30) * s, 62 * s, body)
+	cb.circle(c + Vector2(120, 30) * s, 62 * s, body)
+	cb.rect(Rect2(c + Vector2(-120, -32) * s, Vector2(240, 100) * s), body)
+	cb.rect(Rect2(c + Vector2(-160, -62) * s, Vector2(70, 18) * s), accent)
+	cb.rect(Rect2(c + Vector2(90, -62) * s, Vector2(70, 18) * s), accent)
 	_txt(f_body, "LT", c + Vector2(-125, -48) * s, 11, INK, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_body, "RT", c + Vector2(125, -48) * s, 11, INK, HORIZONTAL_ALIGNMENT_CENTER)
-	draw_circle(c + Vector2(-112, -4) * s, 24 * s, INK_DEEP)
-	draw_arc(c + Vector2(-112, -4) * s, 20 * s, 0, TAU, 24, accent, 2.5, true)
-	draw_rect(Rect2(c + Vector2(-72, 30) * s, Vector2(12, 34) * s), INK_DEEP)
-	draw_rect(Rect2(c + Vector2(-83, 41) * s, Vector2(34, 12) * s), INK_DEEP)
-	draw_circle(c + Vector2(55, 46) * s, 20 * s, INK_DEEP)
+	cb.circle(c + Vector2(-112, -4) * s, 24 * s, INK_DEEP)
+	cb.arc(c + Vector2(-112, -4) * s, 20 * s, 0, TAU, 24, accent, 2.5, true)
+	cb.rect(Rect2(c + Vector2(-72, 30) * s, Vector2(12, 34) * s), INK_DEEP)
+	cb.rect(Rect2(c + Vector2(-83, 41) * s, Vector2(34, 12) * s), INK_DEEP)
+	cb.circle(c + Vector2(55, 46) * s, 20 * s, INK_DEEP)
 	for b in [[118, 10, "A", true], [148, -16, "B", false], [88, -16, "X", true], [118, -42, "Y", true]]:
 		var bc := c + Vector2(float(b[0]), float(b[1])) * s
-		draw_circle(bc, 12 * s, accent if bool(b[3]) else INK_DEEP)
+		cb.circle(bc, 12 * s, accent if bool(b[3]) else INK_DEEP)
 		_txt(f_body, String(b[2]), bc + Vector2(0, 5), 11, INK if bool(b[3]) else Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_CENTER)
 	var left := ["LT 刹车 / 倒车", "LB 降挡", "左摇杆 转向", "十字键 ↑ 车灯", "十字键 ↓ 自动漂移", "十字键 → 运镜", "View 复位到赛道"]
 	var right := ["RT 油门", "RB 升挡", "A / X 手刹", "Y 切换视角", "B 道具", "右摇杆按下 后视", "Menu 暂停"]
@@ -2602,23 +2621,23 @@ func _draw_touch_map(r: Rect2) -> void:
 	k = maxf(k, 0.2)
 	var o := Vector2(r.position.x + 170.0, r.position.y + 6.0)
 	var scr := Rect2(o, Vector2(sw, sh) * k)
-	draw_rect(scr, Color(0.11, 0.12, 0.15))
-	draw_rect(scr, Color(PAPER, 0.4), false, 1.5)
-	draw_rect(Rect2(o, Vector2(sw * 0.47, sh) * k), Color(accent, 0.10))
+	cb.rect(scr, Color(0.11, 0.12, 0.15))
+	cb.rect(scr, Color(PAPER, 0.4), false, 1.5)
+	cb.rect(Rect2(o, Vector2(sw * 0.47, sh) * k), Color(accent, 0.10))
 	var rc := _rects()
 	var pt := {}
 	for key in rc:
 		pt[key] = o + (rc[key][0] as Vector2) * k
 	for key in ["gas", "brake", "hand", "item"]:
-		draw_circle(pt[key], float(rc[key][1]) * k, Color(PAPER, 0.25))
-		draw_arc(pt[key], float(rc[key][1]) * k, 0, TAU, 24, Color(PAPER, 0.8), 1.5, true)
+		cb.circle(pt[key], float(rc[key][1]) * k, Color(PAPER, 0.25))
+		cb.arc(pt[key], float(rc[key][1]) * k, 0, TAU, 24, Color(PAPER, 0.8), 1.5, true)
 	if Save.manual:
 		for key in ["up", "dn"]:
-			draw_arc(pt[key], float(rc[key][1]) * k, 0, TAU, 16, Color(GOLD, 0.9), 1.5, true)
+			cb.arc(pt[key], float(rc[key][1]) * k, 0, TAU, 16, Color(GOLD, 0.9), 1.5, true)
 	for i in 3:
-		draw_rect(Rect2(o + Vector2(safe_l + i * 68, 14) * k, Vector2(54, 46) * k), Color(PAPER, 0.3))
+		cb.rect(Rect2(o + Vector2(safe_l + i * 68, 14) * k, Vector2(54, 46) * k), Color(PAPER, 0.3))
 	var steer := o + Vector2(safe_l + 150, sh - 104) * k
-	draw_circle(steer, 34 * k, Color(accent, 0.5))
+	cb.circle(steer, 34 * k, Color(accent, 0.5))
 	var lx := scr.position.x - 8.0
 	var rx2 := scr.end.x + 8.0
 	_lead(o + Vector2(safe_l + 90, 37) * k, Vector2(lx, scr.position.y + 10), "暂停 · 复位 · 视角", false)
@@ -2639,8 +2658,8 @@ func _draw_touch_map(r: Rect2) -> void:
 	_txt_fit(f_body, "游乐场：复位键原地扶正，1.2 秒内连按两次回起点并复原所有道具 · 接蓝牙手柄 / 键盘也能玩（键位同电脑版）", Vector2(r.position.x, minf(ny, r.end.y)), 12, r.size.x, Color(PAPER, 0.6))
 
 func _lead(from: Vector2, to: Vector2, text: String, right_side: bool) -> void:
-	draw_line(from, to, Color(PAPER, 0.42), 1.2, true)
-	draw_circle(from, 3, accent)
+	cb.line(from, to, Color(PAPER, 0.42), 1.2, true)
+	cb.circle(from, 3, accent)
 	_txt(f_body, text, to + Vector2(6 if right_side else -6, 4), 12, PAPER, HORIZONTAL_ALIGNMENT_LEFT if right_side else HORIZONTAL_ALIGNMENT_RIGHT)
 
 # 三步学会漂移（同 UE DriftStep：小动画 + 编号 + 标题 + 说明）
@@ -2653,9 +2672,9 @@ func _help_drift(a: Rect2) -> void:
 		"踩住油门、方向继续打向弯心就能一直漂；松方向或反打马上回正。连漂：反方向打，再点一下手刹。"]
 	for i in 3:
 		var r := Rect2(a.position.x + i * (cw + gap), a.position.y, cw, minf(a.size.y - 46.0, 300.0))
-		draw_rect(r, Color(PAPER, 0.06))
+		cb.rect(r, Color(PAPER, 0.06))
 		var pic := Rect2(r.position.x + 12, r.position.y + 12, r.size.x - 24, 118)
-		draw_rect(pic, Color(0.106, 0.11, 0.13))
+		cb.rect(pic, Color(0.106, 0.11, 0.13))
 		_drift_pic(pic, i)
 		_txt(f_num, str(i + 1), Vector2(r.position.x + 14, pic.end.y + 40), 40, accent)
 		_txt_fit(f_zh, titles[i], Vector2(r.position.x + 44, pic.end.y + 36), 22, r.size.x - 56.0, PAPER)
@@ -2669,9 +2688,9 @@ func _drift_pic(p: Rect2, stp: int) -> void:
 	var tm := Time.get_ticks_msec() * 0.001
 	var piv := Vector2(p.end.x - 30, p.end.y - 8)
 	var rm := minf(p.size.y - 20.0, p.size.x * 0.55)
-	draw_arc(piv, rm, PI * 0.98, PI * 1.56, 24, Color(0.23, 0.23, 0.26), 46.0)
-	draw_arc(piv, rm - 23.0, PI * 0.98, PI * 1.56, 24, accent, 2.0, true)
-	draw_arc(piv, rm + 23.0, PI * 0.98, PI * 1.56, 24, Color(PAPER, 0.8), 2.0, true)
+	cb.arc(piv, rm, PI * 0.98, PI * 1.56, 24, Color(0.23, 0.23, 0.26), 46.0)
+	cb.arc(piv, rm - 23.0, PI * 0.98, PI * 1.56, 24, accent, 2.0, true)
+	cb.arc(piv, rm + 23.0, PI * 0.98, PI * 1.56, 24, Color(PAPER, 0.8), 2.0, true)
 	var pulse := 0.5 + 0.5 * sin(tm * 4.0)
 	var angs := [PI * 1.10, PI * 1.22, PI * 1.34]
 	var yaw_add := [0.06, 0.50, 0.72]
@@ -2679,27 +2698,27 @@ func _drift_pic(p: Rect2, stp: int) -> void:
 	var pos := piv + Vector2(cos(ang), sin(ang)) * (rm + 4.0)
 	var heading := ang - PI * 0.5 + float(yaw_add[stp])
 	if stp >= 1:
-		draw_arc(piv, rm + 12.0, PI * 1.02, ang - 0.12, 12, Color(INK_DEEP, 0.85), 3.0)
-		draw_arc(piv, rm - 4.0, PI * 1.02, ang - 0.10, 12, Color(INK_DEEP, 0.85), 3.0)
+		cb.arc(piv, rm + 12.0, PI * 1.02, ang - 0.12, 12, Color(INK_DEEP, 0.85), 3.0)
+		cb.arc(piv, rm - 4.0, PI * 1.02, ang - 0.10, 12, Color(INK_DEEP, 0.85), 3.0)
 	if stp == 2:
 		for i in 5:
 			var ft := fmod(tm * 0.7 + i * 0.2, 1.0)
 			var sa := ang - 0.24 - ft * 0.34
-			draw_circle(piv + Vector2(cos(sa), sin(sa)) * (rm + 14.0 + ft * 12.0), 4.0 + ft * 9.0, Color(PAPER, 0.22 * (1.0 - ft)))
+			cb.circle(piv + Vector2(cos(sa), sin(sa)) * (rm + 14.0 + ft * 12.0), 4.0 + ft * 9.0, Color(PAPER, 0.22 * (1.0 - ft)))
 	var fw := Vector2(cos(heading), sin(heading))
 	var sd := Vector2(-fw.y, fw.x)
-	draw_colored_polygon(PackedVector2Array([pos + fw * 12 + sd * 6, pos + fw * 12 - sd * 6, pos - fw * 12 - sd * 6, pos - fw * 12 + sd * 6]), PAPER)
-	draw_colored_polygon(PackedVector2Array([pos + fw * 12 + sd * 6, pos + fw * 12 - sd * 6, pos + fw * 6 - sd * 6, pos + fw * 6 + sd * 6]), accent)
+	cb.cpoly(PackedVector2Array([pos + fw * 12 + sd * 6, pos + fw * 12 - sd * 6, pos - fw * 12 - sd * 6, pos - fw * 12 + sd * 6]), PAPER)
+	cb.cpoly(PackedVector2Array([pos + fw * 12 + sd * 6, pos + fw * 12 - sd * 6, pos + fw * 6 - sd * 6, pos + fw * 6 + sd * 6]), accent)
 	var tag := ""
 	if stp == 0:
-		draw_arc(pos + Vector2(26, -8), 18, -PI * 0.95, -PI * 0.25, 12, Color(accent, 0.6 + 0.4 * pulse), 3.0, true)
+		cb.arc(pos + Vector2(26, -8), 18, -PI * 0.95, -PI * 0.25, 12, Color(accent, 0.6 + 0.4 * pulse), 3.0, true)
 	elif stp == 1:
 		tag = Keys.name("hand") if Desk.active else "手刹"
 	else:
 		tag = ("油门 " + Keys.name("throttle")) if Desk.active else "油门"
 	if tag != "":
 		var tr := Rect2(p.position.x + 10, p.position.y + 10, maxf(64.0, _tw(f_body, tag, 13) + 16.0), 24)
-		draw_rect(tr, Color(accent, 0.55 + 0.45 * pulse) if stp == 1 else Color(PAPER, 0.92))
+		cb.rect(tr, Color(accent, 0.55 + 0.45 * pulse) if stp == 1 else Color(PAPER, 0.92))
 		_txt(f_body, tag, tr.get_center() + Vector2(0, 5), 13, INK, HORIZONTAL_ALIGNMENT_CENTER)
 
 # 比赛规则：检查点（规格14 §1.2–§1.4、§1.6、§1.13）、越野（§1.7、§1.8）、漂移计分（§3：衔接 2.4 秒、贴弯 ×1.65…）、模式、道具和随机效果
@@ -2745,16 +2764,16 @@ func lan_notice_show(s: String) -> void:
 # 警告标记（字体里没有 ⚠，自己画一个黄色三角 + 叹号），c = 三角形中心
 func lan_warn_mark(c: Vector2, sz: float) -> void:
 	var hh := sz * 0.5
-	draw_colored_polygon(PackedVector2Array([c + Vector2(0, -hh), c + Vector2(hh * 1.1, hh * 0.8), c + Vector2(-hh * 1.1, hh * 0.8)]), Color(1.0, 0.78, 0.15))
-	draw_rect(Rect2(c.x - sz * 0.06, c.y - hh * 0.45, sz * 0.12, hh * 0.75), INK)
-	draw_rect(Rect2(c.x - sz * 0.06, c.y + hh * 0.42, sz * 0.12, sz * 0.12), INK)
+	cb.cpoly(PackedVector2Array([c + Vector2(0, -hh), c + Vector2(hh * 1.1, hh * 0.8), c + Vector2(-hh * 1.1, hh * 0.8)]), Color(1.0, 0.78, 0.15))
+	cb.rect(Rect2(c.x - sz * 0.06, c.y - hh * 0.45, sz * 0.12, hh * 0.75), INK)
+	cb.rect(Rect2(c.x - sz * 0.06, c.y + hh * 0.42, sz * 0.12, sz * 0.12), INK)
 
 # 联机界面的横幅：本机自检发现修改（底部一直显示）、最近的踢人通知（顶部 6 秒，同 UE notice）。y0 ≥ 0：自检横幅的位置（主菜单上往上放）
 func lan_banners(y0 := -1.0) -> void:
 	var y := y0 if y0 >= 0.0 else size.y - 46 - safe_b
 	if Guard.tampered != "":
 		var r := Rect2(safe_l, y, size.x - safe_l - safe_r, 36)
-		draw_rect(r, Color(0.55, 0.06, 0.05, 0.92))
+		cb.rect(r, Color(0.55, 0.06, 0.05, 0.92))
 		var tw0 := f_zh.get_string_size(Guard.TAMPER_TEXT, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
 		lan_warn_mark(r.get_center() + Vector2(-tw0 * 0.5 - 18, 0), 20)
 		_txt(f_zh, Guard.TAMPER_TEXT, r.get_center() + Vector2(0, 7), 20, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
@@ -2856,7 +2875,7 @@ func _draw_lan() -> void:
 	var net: Net = main.net
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.82))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.82))
 	var x := safe_l + 6
 	var room_view := net.active() and net.phase() == "lobby"
 	# 联网房间（经服务器中转）：在会话里看会话走的是哪条路，否则看选的是哪个页签
@@ -2906,7 +2925,7 @@ func _draw_lan() -> void:
 		_txt(f_body, "第一次会问“查找本地网络设备”，请选允许", Vector2(rx + 4, 440), 13, Color(PAPER, 0.55))
 	if net.joining():
 		btns.clear()
-		draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.6))
+		cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.6))
 		var jt := "正在连接联网服务器" if (net.via_relay and net.host_ip == "") else "正在加入房间"
 		if net.via_relay and net.relay_code != "":
 			jt += " " + net.relay_code
@@ -2918,8 +2937,8 @@ func _draw_lan() -> void:
 # 联网房间的房间号（房主 / 客户端的房间界面右上角，大字）+ 到服务器的延迟
 func _draw_room_code(r: Rect2) -> void:
 	var net: Net = main.net
-	draw_rect(r, Color(1, 1, 1, 0.08))
-	draw_rect(Rect2(r.position, Vector2(6, r.size.y)), accent)
+	cb.rect(r, Color(1, 1, 1, 0.08))
+	cb.rect(Rect2(r.position, Vector2(6, r.size.y)), accent)
 	if net.relay_code == "":
 		_txt(f_zh, "申请中" + ".".repeat(1 + int(t * 2.0) % 3), r.position + Vector2(22, r.size.y * 0.5 + 9), 22, PAPER)
 		return
@@ -2938,7 +2957,7 @@ func _draw_relay_rooms(r: Rect2) -> void:
 	var net: Net = main.net
 	if net.relay_rooms.is_empty():
 		var box := Rect2(r.position.x, r.position.y, r.size.x, 250)
-		draw_rect(box, Color(1, 1, 1, 0.05))
+		cb.rect(box, Color(1, 1, 1, 0.05))
 		var conn_ok := net.relay != null and net.relay.is_ready()
 		var head := "还没有公开的联网房间" if conn_ok else ("正在连接服务器" + ".".repeat(1 + int(t * 2.0) % 3))
 		_txt(f_zh, head, box.position + Vector2(28, 50), 28, PAPER if conn_ok else Color(1, 0.8, 0.5))
@@ -2950,11 +2969,11 @@ func _draw_relay_rooms(r: Rect2) -> void:
 		var rm: Dictionary = net.relay_rooms[i]
 		var q := Rect2(r.position.x, r.position.y + i * 64.0, r.size.x, 56)
 		var dn := _b("lan_join:%d" % i, q)
-		draw_rect(q, Color(1, 1, 1, 0.16 if dn else 0.07))
+		cb.rect(q, Color(1, 1, 1, 0.16 if dn else 0.07))
 		var mi := GameData.map_index(String(rm.get("map", "")))
 		# 房间行带地图缩略图（G1，同 UE）
 		_thumb(mi, Rect2(q.position.x + 6, q.position.y + 4, 72, 48))
-		draw_rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
+		cb.rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
 		_txt(f_zh, String(rm.get("name", "")), q.position + Vector2(92, 26), 22, PAPER)
 		var mode := "自由驾驶" if rm.get("mode", "") == "free" else ("竞速 3 圈 · 道具" if rm.get("items", false) else "竞速 3 圈")
 		if rm.get("chaos", false):
@@ -2982,7 +3001,7 @@ func _draw_lan_rooms(r: Rect2) -> void:
 	var net: Net = main.net
 	if net.rooms.is_empty():
 		var box := Rect2(r.position.x, r.position.y, r.size.x, 250)
-		draw_rect(box, Color(1, 1, 1, 0.05))
+		cb.rect(box, Color(1, 1, 1, 0.05))
 		_txt(f_zh, "正在搜索房间" + ".".repeat(1 + int(t * 2.0) % 3), box.position + Vector2(28, 50), 28, PAPER)
 		var lines := ["没有房间就自己点“创建房间”，让朋友在他那边加入", "Windows 第一次会弹防火墙提示：勾选“专用网络”并允许", "iPhone 第一次会问“查找本地网络上的设备”：选允许", "找不到？用右边“输入 IP 加入”，房主的房间界面上有地址"]
 		for i in lines.size():
@@ -2992,10 +3011,10 @@ func _draw_lan_rooms(r: Rect2) -> void:
 		var rm: Dictionary = net.rooms[i]
 		var q := Rect2(r.position.x, r.position.y + i * 64.0, r.size.x, 56)
 		var dn := _b("lan_join:%d" % i, q)
-		draw_rect(q, Color(1, 1, 1, 0.16 if dn else 0.07))
+		cb.rect(q, Color(1, 1, 1, 0.16 if dn else 0.07))
 		var mi := GameData.map_index(String(rm.get("map", "")))
 		_thumb(mi, Rect2(q.position.x + 6, q.position.y + 4, 72, 48))
-		draw_rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
+		cb.rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
 		_txt(f_zh, String(rm.get("name", "")), q.position + Vector2(92, 26), 22, PAPER)
 		var mode := "自由驾驶" if rm.get("mode", "") == "free" else ("竞速 3 圈 · 道具" if rm.get("items", false) else "竞速 3 圈")
 		if rm.get("chaos", false):
@@ -3021,12 +3040,12 @@ func _draw_lan_players(r: Rect2, results: bool) -> void:
 	for i in n:
 		var q := Rect2(r.position.x, r.position.y + i * (rh + 6.0), r.size.x, rh)
 		if i >= list.size():
-			draw_rect(q, Color(1, 1, 1, 0.025))
+			cb.rect(q, Color(1, 1, 1, 0.025))
 			_txt(f_body, "空位", q.position + Vector2(20, 30), 14, Color(PAPER, 0.4))
 			continue
 		var p: Dictionary = list[i]
 		var me := int(p["slot"]) == net.slot
-		draw_rect(q, Color(accent, 0.30) if me else Color(1, 1, 1, 0.07))
+		cb.rect(q, Color(accent, 0.30) if me else Color(1, 1, 1, 0.07))
 		var xx := q.position.x + 16
 		if results:
 			var rk := int(p.get("rank", 0))
@@ -3068,8 +3087,9 @@ func _draw_lan_room_side(rx: float) -> void:
 		var tx: Texture2D = thumbs[mi]
 		var ts := tx.get_size()
 		var sw := ts.y * tr.size.x / tr.size.y
+		cb.flush()
 		draw_texture_rect_region(tx, tr, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y))
-	draw_rect(Rect2(tr.position.x, tr.end.y - 40, tr.size.x, 40), Color(INK, 0.75))
+	cb.rect(Rect2(tr.position.x, tr.end.y - 40, tr.size.x, 40), Color(INK, 0.75))
 	_txt(f_zh, m["name"], Vector2(tr.position.x + 12, tr.end.y - 12), 24, PAPER)
 	var mode_free: bool = room.get("mode", "") == "free"
 	var items_on: bool = room.get("items", false) and not mode_free
@@ -3115,16 +3135,17 @@ func _draw_lan_modal() -> void:
 		btns.clear()
 	match lan_modal:
 		"msg":
-			draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
+			cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
 			var pr := Rect2(w * 0.5 - 330, h * 0.5 - 120, 660, 230)
-			draw_rect(pr, Color(0.06, 0.06, 0.075, 0.97))
+			cb.rect(pr, Color(0.06, 0.06, 0.075, 0.97))
 			_txt(f_zh, "提示", pr.position + Vector2(30, 44), 28, accent)
+			cb.flush()
 			draw_multiline_string(f_body, pr.position + Vector2(30, 84), lan_msg, HORIZONTAL_ALIGNMENT_LEFT, pr.size.x - 60, 17, 4, PAPER)
 			_btn("lan_msg_ok", "知道了", Rect2(w * 0.5 - 100, pr.end.y - 62, 200, 46), true)
 		"text":
-			draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
+			cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.7))
 			var pr2 := Rect2(w * 0.5 - 300, h * 0.5 - 140, 600, 250)
-			draw_rect(pr2, Color(0.06, 0.06, 0.075, 0.97))
+			cb.rect(pr2, Color(0.06, 0.06, 0.075, 0.97))
 			var tt := "修改车手名"
 			var th := "最多 16 个字"
 			var tb := "确定"
@@ -3141,9 +3162,9 @@ func _draw_lan_modal() -> void:
 			_btn("lan_text_cancel", "取消", Rect2(w * 0.5 - 230, pr2.end.y - 62, 200, 46))
 			_btn("lan_text_ok", tb, Rect2(w * 0.5 + 30, pr2.end.y - 62, 200, 46), true)
 		"create":
-			draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.75))
+			cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.75))
 			var pr3 := Rect2(w * 0.5 - 450, h * 0.5 - 250, 900, 500)
-			draw_rect(pr3, Color(0.06, 0.06, 0.075, 0.97))
+			cb.rect(pr3, Color(0.06, 0.06, 0.075, 0.97))
 			var x0 := pr3.position.x + 30
 			_title(x0 - 4, pr3.position.y + 50, "创建房间", "NEW ROOM", 32)
 			_txt(f_body, "模式", Vector2(x0, pr3.position.y + 86), 14, Color(PAPER, 0.75))
@@ -3166,11 +3187,12 @@ func _draw_lan_modal() -> void:
 					var tx: Texture2D = thumbs[i]
 					var ts := tx.get_size()
 					var sw := ts.y * q.size.x / q.size.y
+					cb.flush()
 					draw_texture_rect_region(tx, q, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y), Color(1, 1, 1, 1.0 if ok else 0.35))
-				draw_rect(Rect2(q.position.x, q.end.y - 36, q.size.x, 36), Color(INK, 0.8))
+				cb.rect(Rect2(q.position.x, q.end.y - 36, q.size.x, 36), Color(INK, 0.8))
 				_txt_fit(f_zh, GameData.MAPS[i]["name"], Vector2(q.position.x + 10, q.end.y - 10), 20, q.size.x - 16.0, Color(PAPER, 1.0 if ok else 0.5))
 				var sel := int(lan_c["map"]) == i
-				draw_rect(q, GameData.MAPS[i]["accent"] if sel else Color(1, 1, 1, 0.3 if dn else 0.12), false, 3.5 if sel else 1.5)
+				cb.rect(q, GameData.MAPS[i]["accent"] if sel else Color(1, 1, 1, 0.3 if dn else 0.12), false, 3.5 if sel else 1.5)
 			_txt(f_body, "天气", Vector2(x0, pr3.position.y + 330), 14, Color(PAPER, 0.75))
 			_seg("lan_c_weather", GameData.MAPS[int(lan_c["map"])]["weathers"], int(lan_c["weather"]), Rect2(x0, pr3.position.y + 340, 520, 42))
 			# 联网房间：私密（不出现在列表里，只能输房间号进）
@@ -3193,7 +3215,7 @@ func _draw_lan_wait() -> void:
 	var ph := net.phase()
 	if ph == "loading":
 		var box := Rect2(w * 0.5 - 380, h - 160 - safe_b, 760, 120)
-		draw_rect(box, Color(INK, 0.8))
+		cb.rect(box, Color(INK, 0.8))
 		var n_ready := 0
 		for p in net.room.get("players", []):
 			if String(p.get("loaded", "")) == String(net.room.get("map", "")):
@@ -3204,9 +3226,9 @@ func _draw_lan_wait() -> void:
 		_btn("lan_leave", "离开房间", Rect2(box.end.x - 200, box.position.y + 36, 180, 46))
 		lan_banners()
 		return
-	draw_rect(Rect2(Vector2.ZERO, size), Color(INK, 0.55))
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.55))
 	var pr := Rect2(w * 0.5 - 470, 40, 940, h - 80)
-	draw_rect(pr, Color(0.05, 0.05, 0.065, 0.92))
+	cb.rect(pr, Color(0.05, 0.05, 0.065, 0.92))
 	var results := ph == "results"
 	_title(pr.position.x + 24, pr.position.y + 52, "比赛结果" if results else "完成！等其他车手冲线", "RESULTS" if results else "FINISHED", 32)
 	if not results and net.end_time > 0.0:

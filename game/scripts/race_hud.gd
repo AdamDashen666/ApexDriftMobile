@@ -55,7 +55,7 @@ static func _arrow(ui: Ui, cam: Camera3D, gp: Vector3, dist: float, w: float, h:
 	var txt := "%d m" % int(round(dist))
 	var col := Color(ui.accent, 0.95)
 	if not behind and sp.x > EDGE and sp.x < w - EDGE and sp.y > EDGE and sp.y < h - EDGE:
-		ui.draw_colored_polygon(PackedVector2Array([sp + Vector2(-10.0, -18.0), sp + Vector2(10.0, -18.0), sp + Vector2(0.0, -4.0)]), col)
+		ui.cb.cpoly(PackedVector2Array([sp + Vector2(-10.0, -18.0), sp + Vector2(10.0, -18.0), sp + Vector2(0.0, -4.0)]), col)
 		ui._txt(ui.f_num2, txt, sp + Vector2(0.0, -24.0), 20, Ui.PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 		return
 	var ctr := Vector2(w * 0.5, h * 0.5)
@@ -70,7 +70,7 @@ static func _arrow(ui: Ui, cam: Camera3D, gp: Vector3, dist: float, w: float, h:
 	var t := minf(hx / maxf(absf(d.x), 0.0001), hy / maxf(absf(d.y), 0.0001))
 	var ap := ctr + d * t
 	var sd := Vector2(-d.y, d.x)
-	ui.draw_colored_polygon(PackedVector2Array([ap + d * 20.0, ap - d * 6.0 + sd * 14.0, ap - d * 6.0 - sd * 14.0]), col)
+	ui.cb.cpoly(PackedVector2Array([ap + d * 20.0, ap - d * 6.0 + sd * 14.0, ap - d * 6.0 - sd * 14.0]), col)
 	ui._txt(ui.f_num2, txt, ap - d * 34.0 + Vector2(0.0, 7.0), 20, Ui.PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 
 # 小地图上的门：c 小地图圆心、k 世界米 → 像素、mn 小地图中心对应的世界点（Ui 的 map_min）。下一个门高亮
@@ -84,11 +84,11 @@ static func minimap_gates(ui: Ui, main: Node, c: Vector2, k: float, mn: Vector2)
 		var p := cp.gp[i]
 		var m := c + (Vector2(p.z, -p.x) - mn) * k
 		if i == rg.next:
-			ui.draw_circle(m, 5.6, Ui.INK)
-			ui.draw_circle(m, 4.2, Color(1.0, 0.85, 0.3))
+			ui.cb.circle(m, 5.6, Ui.INK)
+			ui.cb.circle(m, 4.2, Color(1.0, 0.85, 0.3))
 		elif i == 0:
 			# 终点线：横在路上的一小段
 			var l := Vector2(cp.gl[0].y, -cp.gl[0].x)
-			ui.draw_line(m - l * 5.0, m + l * 5.0, Color(Ui.PAPER, 0.9), 2.4)
+			ui.cb.line(m - l * 5.0, m + l * 5.0, Color(Ui.PAPER, 0.9), 2.4)
 		else:
-			ui.draw_circle(m, 2.8, Color(Ui.PAPER, 0.75))
+			ui.cb.circle(m, 2.8, Color(Ui.PAPER, 0.75))

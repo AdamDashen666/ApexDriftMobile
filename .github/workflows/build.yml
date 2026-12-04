@@ -267,13 +267,19 @@ jobs:
           path: ${{ env.OUT }}
           if-no-files-found: ignore
 
-  # 提交信息里带 [ipa] 或手动触发时才出包
+  # 提交信息里带 [ipa] 或手动触发时才出包。
+  # 带 [perf]（跑分排查，v214-perf）：只导入工程，不出包、不截图，跑 --perfbench（v2.14 新增的东西逐项关掉各量一遍）和下面的 A/B 跑分
   ios:
     name: iOS (unsigned IPA)
     # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
-    if: contains(github.event.head_commit.message, '[ipa]') || github.event_name == 'workflow_dispatch'
+    if: contains(github.event.head_commit.message, '[ipa]') || contains(github.event.head_commit.message, '[perf]') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 70
+    # [perf]（跑分排查）：--perfbench 约 7–22 分钟 + A/B 约 40 分钟；[ipa] 出包约 25 分钟 + Metal 截图 / 画质 A/B 约 14 分钟 + A/B 约 40 分钟（v214-* / main 上跑）。都给 100 分钟
+    timeout-minutes: 100
+    env:
+      PERF_RUN: ${{ contains(github.event.head_commit.message, '[perf]') && github.event_name != 'workflow_dispatch' }}
+      # [perf] [gfxonly]：只拍 Metal 的画质对比图（--gfxshots，六张图第一种天气的追车 / 路外两个机位），不跑 --perfbench 和 A/B
+      GFX_ONLY: ${{ contains(github.event.head_commit.message, '[gfxonly]') }}
     steps:
       - uses: actions/checkout@v5
 
@@ -316,7 +322,19 @@ jobs:
           key: import-macos-${{ env.GODOT_VERSION }}-${{ hashFiles('game/assets/**', 'game/project.godot') }}
           restore-keys: import-macos-${{ env.GODOT_VERSION }}-
 
+      - name: Import project (perf run)
+        if: env.PERF_RUN == 'true'
+        run: |
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
+          # --import 不编脚本：先编一遍 main.gd 和它用到的脚本，编不过就不白跑二十分钟
+          "$G" --headless --path game --check-only -s res://scripts/main.gd > "$OUT/logs/check.log" 2>&1 || true
+          if grep -q -E "Parse Error|Compile Error|Failed to load script" "$OUT/logs/import.log" "$OUT/logs/check.log"; then
+            grep -h -E -A1 "Parse Error|Compile Error|Failed to load script" "$OUT/logs/import.log" "$OUT/logs/check.log" | head -40; echo "::error::脚本编译不过"; exit 1
+          fi
+
       - name: Export Xcode project
+        if: env.PERF_RUN != 'true'
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包；见 UE 工程 Tools/update/README.md）
@@ -335,6 +353,7 @@ jobs:
           ls -la "$OUT/update"; test -s "$OUT/update/apex-ios-$GITHUB_RUN_NUMBER.pck"
 
       - name: Build device app (unsigned)
+        if: env.PERF_RUN != 'true'
         run: |
           set -o pipefail
           xcodebuild build -project build/ios/ApexDrift.xcodeproj -scheme ApexDrift -configuration Release \
@@ -346,6 +365,7 @@ jobs:
           ls -la "$APP" | head -30; du -sh "$APP"
 
       - name: Check that 120 Hz is unlocked
+        if: env.PERF_RUN != 'true'
         run: |
           P="$DEVICE_APP/Info.plist"
           plutil -convert xml1 -o "$OUT/logs/Info.plist" "$P"
@@ -359,6 +379,7 @@ jobs:
           echo "NSLocalNetworkUsageDescription=$L"
 
       - name: Package unsigned IPA
+        if: env.PERF_RUN != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/unsigned/Payload"
           cp -R "$DEVICE_APP" "$RUNNER_TEMP/unsigned/Payload/"
@@ -366,11 +387,13 @@ jobs:
           ls -la "$OUT"/*.ipa
 
       - uses: actions/upload-artifact@v6
+        if: env.PERF_RUN != 'true'
         with:
           name: ios-app
           path: ${{ env.OUT }}/*.ipa
 
       - uses: actions/upload-artifact@v6
+        if: env.PERF_RUN != 'true'
         with:
           name: update-ios
           path: ${{ env.OUT }}/update/
@@ -378,6 +401,7 @@ jobs:
       # Godot 官方 iOS 模板的模拟器库只有 x86_64，且模拟器不支持 Mobile/Metal 渲染器，所以改在 macOS 上
       # 用同一套 Mobile 渲染器 + Metal 驱动跑真画面（着色器走 Metal 编译），再关垂直同步跑一遍分。
       - name: Metal run on macOS
+        if: env.PERF_RUN != 'true'
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
           system_profiler SPDisplaysDataType | head -20; sysctl -n machdep.cpu.brand_string
@@ -404,23 +428,61 @@ jobs:
           grep -q "shot ui_pause" "$OUT/logs/metal-shots.log" || { echo "::error::Metal 截图没跑完"; exit 1; }
           if grep -q -E "Failed to compile Metal library|out of bounds" "$OUT/logs/metal-shots.log"; then echo "::error::有着色器在 Metal 上编译不过"; exit 1; fi
 
+      # 跑分排查（[perf] 提交，perf_test.gd）：每张图白天，v2.14 新增 / 改过的东西逐项关掉各量四段（正序 + 倒序两轮 × 自动漂移两个时刻），
+      # 和全开比；每帧分脚本 / 渲染 / 物理等三段；场景清单（各类节点、实例、三角形、内存）；最后运镜开 / 关对比。约 20 分钟
+      - name: Graphics A/B shots (Metal, perf run)
+        if: env.PERF_RUN == 'true' && env.GFX_ONLY == 'true'
+        run: |
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          mkdir -p "$OUT/screenshots/gfx"
+          run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
+          run 900 "$OUT/logs/metal-gfxshots.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/screenshots/gfx" --gfxlite --gfxmaps=0,1,2,3,4,5
+          grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT" "$OUT/logs/metal-gfxshots.log" | grep -v "\[APEX\] shot" | head -80 || true
+          ls "$OUT/screenshots/gfx" | wc -l
+
+      - name: Perf bench (Metal)
+        if: env.PERF_RUN == 'true' && env.GFX_ONLY != 'true'
+        run: |
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          system_profiler SPDisplaysDataType | head -20; sysctl -n machdep.cpu.brand_string
+          run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
+          run 2100 "$OUT/logs/perfbench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --perfbench
+          grep -E "\[PERF(SUM|TAB|DIR|CENSUS)\]|\[PERF\] (开始|结束)|SCRIPT ERROR|Parse Error|Failed to compile" "$OUT/logs/perfbench.log" | head -300 || true
+          mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -name "Godot*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
+          grep -q "\[PERF\] 结束" "$OUT/logs/perfbench.log" || echo "::warning::--perfbench 没跑完（perfbench.log）"
+
       # v2.14：同一台机器上和 v2.13 交替跑分两轮（规格14 §0：每张老图平均帧数不低于 v2.13 的 90%；CI 机器之间能差 2–3 倍，只有同一次比才作数）。
       # 基线固定为 v2.13 的提交 4a224d6（已在 origin/main 上；game/ 和 e8b0abc 一样，之后只改过文档和 Python 参考端），合进 main 以后照样能比；v2.14 发布后改基线或删掉这一步。
       # 只出数（ab-*.log 和下面的汇总），不拦后面的步骤
       - name: Bench A/B vs v2.13 (Metal)
-        if: startsWith(github.ref_name, 'v214-') || github.ref_name == 'main'
+        if: (startsWith(github.ref_name, 'v214-') || github.ref_name == 'main') && env.GFX_ONLY != 'true'
         continue-on-error: true
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
           git fetch --depth=1 origin 4a224d6027f417b6be419bd1dddb82ed2fcdf3fe
           git worktree add "$RUNNER_TEMP/base" FETCH_HEAD
+          # 两边同一套分段计时和内存（[BENCHX] / [BENCHMEM]）：把 bench_probe.gd 和 _bench 里用它的几行插进基线（只改这个临时 worktree）
+          python3 scripts/bench_base_patch.py "$RUNNER_TEMP/base/game" game/scripts/bench_probe.gd
           "$G" --headless --path "$RUNNER_TEMP/base/game" --import > "$OUT/logs/base-import.log" 2>&1 || true
           run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
-          for r in 1 2; do
-            run 300 "$OUT/logs/ab-new-$r.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
-            run 300 "$OUT/logs/ab-base-$r.log" "$G" --path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench
+          NEW=(--path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
+          BASE=(--path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
+          # 先各跑一遍全部地图：[BENCHX] 每帧分脚本 / 渲染 / 物理等、[BENCHHUD] 界面开 / 关、[BENCHMEM] 随机效果车模池的内存
+          run 420 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
+          run 300 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
+          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧 / 旧 / 新，载入后先开 6 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
+          #（虚拟机偶尔有一遍整体慢三四成的离群值，每边四遍、按中位数比）
+          for mi in 0 1 2 3; do
+            k=0
+            for side in new base base new new base base new; do
+              k=$((k + 1))
+              if [ "$side" = new ]; then run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi
+              else run 150 "$OUT/logs/ab-m$mi-$k-base.log" "$G" "${BASE[@]}" --benchmap=$mi; fi
+            done
+            # 两张新图只有新版（规格14 §0：不慢于老图平均）：每张老图之后各跑一遍，和老图的新版分布在同一段时间里（机器忽快忽慢对两边一样）
+            for nm in 4 5; do run 150 "$OUT/logs/ab-m$nm-$((mi + 1))-new.log" "$G" "${NEW[@]}" --benchmap=$nm; done
           done
-          for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep "\[BENCH\]" "$f" || tail -5 "$f"; done
+          for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep -E "\[BENCH(X|MEM|HUD)?\]" "$f" || tail -5 "$f"; done
 
       - uses: actions/upload-artifact@v6
         if: always()

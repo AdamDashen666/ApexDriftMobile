@@ -51,7 +51,7 @@ void fragment() {
 }
 """
 
-const CHASE := [9.0, 8.0, 12.0, 3.0]     # 各图追车机位：自动漂移第几秒（和 --shots 的第一张一样）
+const CHASE := [9.0, 8.0, 12.0, 3.0, 10.0, 10.0]     # 各图追车机位：自动漂移第几秒（和 --shots 的第一张一样）
 static var fails := 0
 
 static func _ck(ok: bool, msg: String) -> void:
@@ -177,7 +177,7 @@ static func _field(w: World) -> Array:
 
 static func _load(m, mi: int, on: bool) -> World:
 	set_mode(on)
-	Save.car = [0, 5, 4, 1][mi]
+	Save.car = [0, 5, 4, 1, 7, 8][mi]
 	m.loaded_map = -1
 	m.load_map(mi)
 	m.car.set_car(Save.car, int(Save.paints[Save.car]))
@@ -238,8 +238,17 @@ static func shots(m, dir: String) -> void:
 	var tone0 := Gfx.tone
 	# --gfxlite（CI 的软件 Vulkan，慢）：只出第一种天气的追车和路外草地两个机位
 	var lite := OS.get_cmdline_user_args().has("--gfxlite")
-	var names := ["fuji", "momiji", "kuro", "park"]
-	for mi in 4:
+	var names := ["fuji", "momiji", "kuro", "park", "ginrei", "hoshi"]
+	# --gfxmaps=0,4,5：只拍这几张图（默认四张老图；两张新图没有 v2.13 的图可比，“v2.13”那张是新图用 v2.13 的画法，看调色 / 雾 / 泛光的差别）
+	var sel: Array[int] = [0, 1, 2, 3]
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--gfxmaps="):
+			sel = []
+			for t in a.substr(10).split(",", false):
+				sel.append(int(t))
+	for mi in sel:
+		if mi >= GameData.MAPS.size():
+			continue
 		var views := {}
 		for on in [false, true]:
 			var t0 := Time.get_ticks_msec()

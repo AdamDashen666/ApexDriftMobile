@@ -20,6 +20,20 @@ static func ensure_globals() -> void:
 	_globals_ok = true
 	RenderingServer.global_shader_parameter_add(&"lava", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
 
+# LEAF / IMPOSTOR 的 alpha scissor 版（v214-perf，= v2.13 的画法）：用了 alpha-to-coverage 的材质引擎放进 alpha 队列
+#（从后往前画、开混合，叠在一起的树叶层层都要算），树多的图很费。按 mip 级放大 alpha（mip_k，v2.13 树叶 0.22、impostor 0.25），
+# 门槛 = 原来的 scissor + edge（树叶 0.42、impostor 0.38，和 alpha-to-coverage 的 50% 覆盖同一条边）。走不透明队列、照样投影
+static func scissor_code(code: String, mip_k: float) -> String:
+	var re := RegEx.new()
+	re.compile("ALPHA = t\\.a;\\s*ALPHA_SCISSOR_THRESHOLD = ([0-9.]+);\\s*ALPHA_ANTIALIASING_EDGE = ([0-9.]+);\\s*ALPHA_TEXTURE_COORDINATE = [^;]+;")
+	var m := re.search(code)
+	if m == null or not code.contains(", alpha_to_coverage"):
+		push_error("Mats.scissor_code：着色器里找不到 alpha-to-coverage 那几行")
+		return code
+	var th := float(m.get_string(1)) + float(m.get_string(2))
+	var a := "ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * %.2f);\n\tALPHA_SCISSOR_THRESHOLD = %.2f;" % [mip_k, th]
+	return (code.substr(0, m.get_start()) + a + code.substr(m.get_end())).replace(", alpha_to_coverage", "")
+
 static func _shader(name: String, code: String) -> Shader:
 	if not cache.has("sh_" + name):
 		if code.contains("global uniform"):
@@ -309,7 +323,8 @@ void fragment() {
 # 树叶 / 远景 impostor：alpha-to-coverage（规格14 §4.2 G5）。开着 MSAA 时叶子边缘按覆盖率抗锯齿，远处树冠不闪。
 # 引擎先按 mip 级把 alpha 放大（远处叶子不变稀），再以 scissor + edge（树叶 0.12 + 0.30 = 0.42、impostor 0.12 + 0.26 = 0.38，
 # 和 v2.13 的 alpha scissor 门槛一样）为 50% 覆盖；没开 MSAA 时等同同一门槛的 alpha scissor。
-# 用了 alpha-to-coverage 的材质引擎放进 alpha 队列（在不透明物体之后、照样写深度、照样投影）
+# 用了 alpha-to-coverage 的材质引擎放进 alpha 队列（在不透明物体之后、照样写深度、照样投影）。
+# v214-perf：World 建树的 impostor 时用 scissor_code 换成 v2.13 的 alpha scissor（远处的树冠层层叠叠，alpha 队列太费），近处低模的树叶照旧用这里的
 const LEAF := """
 shader_type spatial;
 render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
