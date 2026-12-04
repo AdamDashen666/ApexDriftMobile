@@ -16,7 +16,7 @@ const FAR := 400.0
 const SLOTS := 8
 const RAMP := 0.4
 const ORB_MIN_R := 4.0           # 环绕镜头防穿（规格14 §8 第 9 条）：半径最小 4 m
-const ORB_SMOOTH_S := 0.3        # 半径变化的平滑时间常数
+const ORB_SMOOTH_S := 0.3        # 半径放大的平滑时间常数（收小立即生效）
 const ORB_NEAR_M := 2.5          # 探测碰到东西时离车最近 2.5 m
 const CAM_PROBE_R := 0.3         # 镜头防穿的球形探测半径
 const CAM_BACK_M := 0.5          # 放在碰撞点前 0.5 m
@@ -1130,9 +1130,10 @@ func _tv_cut(tr: Track, my_s: float) -> void:
 	_st("tv_cut")
 
 # 环绕镜头（规格14 §8.7 93）：半径 dist、高 height、rev_s 秒一圈绕车转，一直看着车；从车后开始。
-# 防穿（规格14 §8 第 9 条）：半径按角度收，机位离样条中线的横向距离 ≤ 路面半宽 + 1 m（最小 4 m；车已在路外时就按 4 m），
-# 半径按 0.3 秒平滑（生效第一帧直接取目标值）；再从车顶上方 1.2 m 向机位做 0.3 m 球形探测（只查地图 / 障碍），
-# 碰到就把机位放在碰撞点前 0.5 m（离车最近 2.5 m）。树冠没有碰撞，靠半径留在路面上空躲开
+# 防穿（规格14 §8 第 9 条，UE 6d43ef9）：半径按角度收，机位离样条中线的横向距离 ≤ 路面半宽 8.95 m（最小 4 m；车已在路外时就按 4 m），
+# 半径收小立即生效、放大按 0.3 秒平滑（生效第一帧直接取目标值；收小也平滑的话机位会越界 0.5–1.5 m）；
+# 再从车顶上方 1.2 m 向机位做 0.3 m 球形探测（只查地图 / 障碍），碰到就把机位放在碰撞点前 0.5 m（离车最近 2.5 m）。
+# 树冠没有碰撞，靠半径留在路面上空躲开
 func _orbit_frame(k: float, dt: float) -> void:
 	var cam: Camera3D = ch.cam
 	var car := _car()
@@ -1151,7 +1152,7 @@ func _orbit_frame(k: float, dt: float) -> void:
 			r_want = ORB_MIN_R
 		else:
 			var dl := dir.dot(Vector3(-tr.q_dir.y, 0.0, tr.q_dir.x))     # 半径每米带来的横向变化（q_lat 为正的一边为正）
-			var lim := ROAD_HW + 1.0
+			var lim := ROAD_HW
 			if dl > 0.001:
 				r_want = minf(r_want, (lim - lat) / dl)
 			elif dl < -0.001:
@@ -1160,7 +1161,10 @@ func _orbit_frame(k: float, dt: float) -> void:
 			if r_want > ORB_MIN_R:
 				# 测试看：目标机位（平滑前、没碰到 4 m 下限时）离中线最远多少
 				stat["orbit_lat_w"] = maxf(float(stat.get("orbit_lat_w", 0.0)), absf(lat + dl * r_want))
-	_orb_r = r_want if _orb_r < 0.0 else lerpf(_orb_r, r_want, 1.0 - exp(-dt / ORB_SMOOTH_S))
+	if _orb_r < 0.0 or r_want < _orb_r:
+		_orb_r = r_want
+	else:
+		_orb_r = lerpf(_orb_r, r_want, 1.0 - exp(-dt / ORB_SMOOTH_S))
 	var pos := c + dir * _orb_r + Vector3(0, _f("height", 3.0) - 0.8, 0)
 	var top := o + Vector3(0, float(_car_h(_me())) + 1.2, 0)
 	var hit := _cam_cast(top, pos, ORB_NEAR_M)

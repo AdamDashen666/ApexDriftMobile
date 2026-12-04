@@ -5418,7 +5418,7 @@ func _uishots(dir: String) -> void:
 		fw = Vector3(world.track.q_dir.x, 0.0, world.track.q_dir.y)
 		car.teleport(car.global_position, atan2(fw.z, fw.x), fw * 20.0)
 		cam.snap()
-		for q in 60:
+		for q in 40:
 			car.in_throttle = 0.7
 			car.in_steer = 0.0
 			await get_tree().physics_frame
