@@ -19,10 +19,10 @@ const SETTLE_US := 8000000      # 载入后先开 8 秒再量
 # glb:名字前缀 = map.glb 里这个前缀的网格（只在有的图上量）；这张图上不适用的项（白天的泛光、没有近处树……）跳过
 # r_ 开头的是“撤销这一项改动”（量这一项省了多少）。CI 47277300118 跑过全部逐项（hud / 树 / 道具 / 星汐湾的各种网格 / 泛光级数 / 脚本……），
 # 这一版只量改动本身和星汐湾的泛光；要逐项全量就用 --perfitems= 指定，或把 ALL_ITEMS 换回 ITEMS
-const ITEMS := ["all", "hud_batch", "r_imp_a2c", "glow", "r_glow3"]
+const ITEMS := ["all", "hud_batch", "r_imp_a2c", "glow", "r_glow3", "p_ui", "p_cam", "p_ref", "p_sfx", "obst", "v_director"]
 const ALL_ITEMS := ["all", "hud", "hud_batch", "tree_near", "tree_mid", "tree_far", "a2c", "v_leaf_ring", "terrain", "props", "clutter", "scatter", "glb_far", "road",
 	"glb:Refl", "v_refl600", "glb:Bld", "glb:Sea", "glb:PolishNear", "glb:PolishFar", "glb:CableBeads", "glb:SnowWall", "glow", "v_glow2", "v_glow1", "fog_ap", "tonemap", "shadow",
-	"scripts", "p_ui", "p_main", "p_car", "r_imp_a2c", "r_glow3"]
+	"scripts", "p_ui", "p_main", "p_car", "p_cam", "p_ref", "p_sfx", "obst", "v_director", "r_imp_a2c", "r_glow3"]
 const NOTE := {
 	"terrain": "地形 HLOD（250 m 小块 / 500 m 中块 / 1000 m 大块，顶点着色器取高度）",
 	"tree_near": "树的近处低模（60 m 内，按镜头重选）",
@@ -64,6 +64,10 @@ const NOTE := {
 	"p_ui": "查脚本时间：界面的 _process（读操作、HUD 平滑值、60 Hz 重画请求；关 HUD 只停画，这个照跑）",
 	"p_main": "查脚本时间：main 的 _process（world.follow：近处树重选、降雪跟随；检查点标记）",
 	"p_car": "查脚本时间：自己车的 _process（车模 / 轮子的外观更新）",
+	"p_cam": "查脚本时间：镜头的 _process（停了镜头就不动，只看脚本那一栏）",
+	"p_ref": "查脚本时间：本机裁判的 _process（referee.gd）",
+	"p_sfx": "查脚本时间：声音的 _process（跑分时声音关着）",
+	"v_director": "参照：自动漂移的运镜打开（--bench 的 A/B 用的是运镜，--perfbench 平时用追车镜头）",
 	"obst": "可撞障碍的碰撞池（obstacle_pool.gd，物理）",
 }
 
@@ -378,6 +382,16 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 			w.follow(m.car.visual_xf().origin)     # seek 之后近处的树先按新机位选一次（之后这段里不再跟）
 		"p_car":
 			m.car.set_process(on)
+		"p_cam":
+			m.cam.set_process(on)
+		"p_ref":
+			if m.referee != null:
+				(m.referee as Node).set_process(on)
+		"p_sfx":
+			if m.sfx != null:
+				(m.sfx as Node).set_process(on)
+		"v_director":
+			m.cam.director = off
 		"scripts":
 			var pm := Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
 			for n in [m.chaos, m.items, m.fx]:
