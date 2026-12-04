@@ -274,8 +274,8 @@ jobs:
     # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
     if: contains(github.event.head_commit.message, '[ipa]') || contains(github.event.head_commit.message, '[perf]') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    # [perf]（跑分排查）：--perfbench 约 22 分钟 + A/B 约 40 分钟，放宽到 95 分钟；出包照旧 70
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[perf]') && 95 || 70 }}
+    # [perf]（跑分排查）：--perfbench 约 7–22 分钟 + A/B 约 40 分钟；[ipa] 出包约 25 分钟 + Metal 截图 / 画质 A/B 约 14 分钟 + A/B 约 40 分钟（v214-* / main 上跑）。都给 100 分钟
+    timeout-minutes: 100
     env:
       PERF_RUN: ${{ contains(github.event.head_commit.message, '[perf]') && github.event_name != 'workflow_dispatch' }}
       # [perf] [gfxonly]：只拍 Metal 的画质对比图（--gfxshots，六张图第一种天气的追车 / 路外两个机位），不跑 --perfbench 和 A/B
