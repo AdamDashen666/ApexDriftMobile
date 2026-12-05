@@ -24,6 +24,7 @@ param(
 	[string]$Godot = 'D:\ProgramFiles\Godot\4.7.2\Godot_v4.7.2-stable_win64_console.exe'
 )
 $ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch {}
 $repo = Split-Path -Parent $PSScriptRoot
 $wt = Join-Path $repo '.wt\local'
 $game = Join-Path $wt 'game'
