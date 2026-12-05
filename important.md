@@ -2,10 +2,10 @@
 
 ## 用户要求和长期决定
 - 用户要求：移动端 120fps 以上、不限帧率；iOS 交付未签名 IPA（用户自签，不要催证书），安卓交付已签名可直接安装的 APK；沟通、注释、界面用中文。
-- 内容原创，不复刻任何具体游戏；素材只用原创或 CC0 / CC-BY，包内必须带 `CREDITS.txt`。
+- 不复刻任何具体游戏；素材只用原创或 CC0 / CC-BY 等许可明确的来源，包内必须带 `CREDITS.txt`。2026-12-04 用户说不是商业游戏、不要求完全原创、效果优先：可以直接用许可明确的第三方素材，但不从别的游戏里扒。
 - 拟真档跟 Windows 版 v2.10 走（`ApexDriftVehiclePawn.cpp` 里 `UpdateHandling` 的 `bSimRaw` 分支 + `UpdateSimSlide`）：平时是带车身稳定的抓地态（`car.gd` 的 `_drive`），只有手刹+方向 >30km/h 才进自由滑动 `_sim_slide`，甩起来以后不许加任何拉回 / 摆正。用户试过 v2.6–v2.9 的四轮轮胎物理，觉得“超级打滑、基本玩不了”，不要再改回轮胎物理。两边要一起改，改完对照两边的拟真测试数值。
 - 仓库公开（macOS 构建免费），代码和素材别人都能看到，不要放任何密钥、密钥库、密码；签名 secrets 只能由用户自己设置（`scripts/set-android-signing.sh`），代理不要代设、不要接触用户证书。例外：联机协议的共享密钥（`guard.gd` 拆段异或存放、`tools/net/apex_lan_peer.py`）是有意放在公开仓库里的——用户 2026-12-02 决定不隐藏：它随安装包分发，本来就能被读出，防作弊靠房主判定。不要再把它移到 CI 机密里。
-- 发布（UE 工程的 `Tools/update/publish_update.py`）只由用户在 UE 工程那台电脑上做，代理不发布。
+- 发布用 UE 工程的 `Tools/update/publish_update.py`（`godot android|ios|mac`），在 UE 工程那台电脑上做；代理只在用户当次明确说“发布”时才发（v2.14 是用户授权代理发的）。
 - 用户要求（2026-11-30）：Mac 版用本工程出 dmg（iOS 同款画质），不再靠削减 UE 版；`Desk.active` 为假时行为必须和手机版一致。
 - Mac 版在 Linux 上打 dmg（2026-12-02 用户决定）：GitHub 的 macOS arm64 构建机经常排不上（v2.12 那天 Mac 任务连续 3 次没分到机器被取消），别改回在 macOS 构建机上出包。Godot 导出时已用内置临时签名签好整个 .app，导出后不能再改里面任何文件（Linux 上没法重签）；dmg 里的文件名只能用 ASCII（libdmg-hfsplus 按字节写文件名，中文会乱码）。
 - 用户要求（2026-12-02 / 12-03）：大的更新能并行就并行；各路只写代码、自查、在本地提交，不单独推 CI，“全部做完一起编译测试”（合并到 main 后统一跑 CI，问题那时再改）。移动版并行时用分支 + worktree（`.wt/`，写进 `.git/info/exclude`）；workflow 的 `on.push.branches` 认 main 和当次的分支前缀（v2.14 是 `v214-*`，下次要换），合并后删分支。
