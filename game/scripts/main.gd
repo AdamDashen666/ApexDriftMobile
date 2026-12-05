@@ -293,6 +293,13 @@ func load_map(i: int) -> void:
 func _light_fx() -> void:
 	var n: bool = world.wx["night"]
 	fx.set_light(Color(0.40, 0.42, 0.48) if n else Color(0.90, 0.91, 0.94).lerp(world.wx["color"], 0.4))
+	# v2.15 R5b 水花 / 雪粉 / 扬尘（fx.gd）：天气湿度、这张图的地面、画质档（Gfx.real = false 不喷）
+	fx.wet = float(world.wx.get("wet", 0.0))
+	var mid := world.map_id
+	fx.map_kind = 1 if mid == "GinreiPass" else (2 if mid == "KuroshioCircuit" else (3 if mid == "HoshishioBay" else 0))
+	var sk: float = 1.0 if Desk.active else float([0.5, 0.75, 1.0][clampi(world.quality, 0, 2)])
+	fx.spray_k = sk if Gfx.real else 0.0
+	fx.set_real(Gfx.real)
 	_apply_lights()
 
 # 车灯开关（夜里强、白天弱，同 UE SetHeadlightsEnabled）
@@ -1028,6 +1035,7 @@ func _on_action(id: String) -> void:
 		"set_q":
 			Save.quality = v
 			world.set_quality(v)
+			_light_fx()
 			world._petals()
 			perf.setup(v)
 			Save.store()

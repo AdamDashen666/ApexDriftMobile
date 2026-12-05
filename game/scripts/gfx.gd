@@ -154,6 +154,42 @@ static func fog_base(wx: Dictionary, ap: float) -> Color:
 	var k := 1.0 / (1.0 - ap)
 	return Color(clampf((f.r - ap * r.r * g) * k, 0.0, 1.8), clampf((f.g - ap * r.g * g) * k, 0.0, 1.8), clampf((f.b - ap * r.b * g) * k, 0.0, 1.8))
 
+# ---------------------------------------------------------------- 规格15 写实化（v2.15，RealFx 读）
+# real = false：v2.14 的画面（gfx_test 的 A/B 截图用；正式版永远 true）
+static var real := true
+
+# 按天气：cloud 云影强度（0 = 不开）、cover 云量、scale 一块云图多少米、wind 云影漂移（m/s，Godot x / z）；
+# rain 雨丝量（0–1）、rain_wind 雨的水平风（m/s）；vig 暗角。数值同 UE 的 ApexWeatherV215.cpp（训练场：夜间借黑潮午夜，其余借富士同序号）
+static func real_look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictionary:
+	var l := {"cloud": 0.0, "cover": 0.35, "scale": 1100.0, "wind": Vector2.ZERO, "rain": 0.0, "rain_wind": Vector2.ZERO, "vig": 0.0}
+	if not real:
+		return l
+	l["vig"] = 0.32 if wx.get("night", false) else 0.25
+	var m := map_id
+	var i := idx
+	if m == "TrainingPark":
+		m = "KuroshioCircuit" if i == 2 else "FujiSakura"
+		i = 1 if i == 2 else i
+	var c := []    # 强度, 云量, 尺度, 风 x, 风 z
+	match m:
+		"FujiSakura":
+			c = [[0.45, 0.32, 1100.0, 7.0, 3.0], [0.30, 0.35, 1300.0, 5.0, 2.0], [0.55, 0.48, 900.0, 9.0, 3.0]][clampi(i, 0, 2)]
+		"MomijiTouge":
+			c = [[0.45, 0.33, 1000.0, 6.0, -2.0], [0.20, 0.40, 900.0, 3.0, 1.0], [0.30, 0.35, 1300.0, 5.0, 2.0]][clampi(i, 0, 2)]
+		"GinreiPass":
+			if i != 2:    # 飘雪阴天没有直射光
+				c = [[0.50, 0.28, 1500.0, 10.0, 4.0], [0.25, 0.35, 1300.0, 5.0, 2.0]][clampi(i, 0, 1)]
+		"KuroshioCircuit":
+			if i != 1:    # 午夜霓虹没有云影
+				c = [[0.30, 0.35, 1300.0, 6.0, 2.0], [], [0.45, 0.30, 1100.0, 8.0, 3.0]][clampi(i, 0, 2)]
+		"HoshishioBay":
+			if i == 1:    # 雨夜
+				l["rain"] = 1.0
+				l["rain_wind"] = Vector2(1.5, 0.6)
+	if c.size() == 5:
+		l.merge({"cloud": c[0], "cover": c[1], "scale": c[2], "wind": Vector2(c[3], c[4])}, true)
+	return l
+
 # ---------------------------------------------------------------- §2.5 地表散布
 # 半径（米，按画质档）：手机 流畅 不放 / 均衡 36 / 精致 50；Mac 36 / 50 / 60
 static func scatter_radius(q: int) -> float:

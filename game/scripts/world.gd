@@ -1300,6 +1300,7 @@ func set_weather(idx: int) -> void:
 	_petals()
 	_snow()
 	_post()
+	_real()
 	# 随机效果开着的时候换了天气：照样叠加
 	if cx_fog_k > 0.0 or cx_light != 1.0:
 		_chaos_env()
@@ -1316,6 +1317,16 @@ func _mat_param(param: StringName, v: float) -> void:
 			if StringName(String((u as Dictionary).get("name", ""))) == param:
 				sm.set_shader_parameter(param, v)
 				break
+
+# 规格15 写实化（real_fx.gd）：云影、雨丝、暗角、楼窗室内。换天气、换画质、掉帧兜底、换调色时重设（不在 _post 里调：随机效果过渡时每帧调 _post）
+var real_fx: RealFx = null
+
+func _real() -> void:
+	if real_fx == null:
+		real_fx = RealFx.new()
+		real_fx.name = "RealFx"
+		add_child(real_fx)
+	real_fx.apply(self)
 
 # 后期。Mac 好画质档：柔和泛光（夜里的灯、霓虹、车灯）+ 色彩调整。
 # 手机（规格14 §4.2 G10）：只在夜图开泛光（流畅档、掉帧兜底 lod_k < 1 时不开；夜里天气写了 glow = false 的——星汐湾蓝调黄昏——也不开）；
@@ -1624,6 +1635,7 @@ func set_quality(q: int) -> void:
 		scatter.set_quality(q)
 	if not wx.is_empty():
 		_post()
+		_real()
 
 # Mac 掉帧兜底（perf.gd 的 cheap：关完抗锯齿还掉帧、降分辨率之前；main._perf_step 调）：
 # 两级阴影、4096 阴影图、树投影、泛光都和分辨率无关，先换便宜的——正交阴影、阴影图 2048、树不投影、关泛光、阴影最远距离 ×0.6。
@@ -1680,6 +1692,7 @@ func refresh_look() -> void:
 		return
 	_env_look()
 	_post()
+	_real()
 	if cx_fog_k > 0.0 or cx_light != 1.0:
 		_chaos_env()
 
@@ -1732,6 +1745,7 @@ func lod_trim(level: int) -> void:
 		scatter.set_trim(k)
 	if not wx.is_empty():
 		_post()
+		_real()
 
 func _scatter_setup() -> void:
 	if not Gfx.on or map_id == "":

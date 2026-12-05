@@ -16,6 +16,11 @@ var paint := -1
 var info: Dictionary = {}
 var mats: Dictionary = {}
 var body_mesh: MeshInstance3D
+var lean := BodyLean.new()    # v2.15 R9 车身侧倾 / 俯仰（lean.gd）：加速度从网络给的速度差出来
+var _lean_v := Vector3.ZERO
+var _lean_a := Vector3.ZERO
+var _lean_ok := false
+var _body_lift := 0.0         # 大脚怪只抬车身（cx_shape 记下，侧倾的变换里带上）
 var pivots: Array = []
 var wheels: Array = []
 var vis: Node3D
@@ -142,6 +147,20 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 		var q := Quaternion(global_transform.basis.orthonormalized()).slerp(Quaternion(target.basis.orthonormalized()), 1.0 - exp(-dt * 18.0))
 		global_transform = Transform3D(Basis(q), pred.lerp(target.origin, k))
 	visible = true
+	# v2.15 R9 车身侧倾 / 俯仰：速度差 / dt 平滑 60 ms 当加速度；瞬移、速度跳变超过 25 m/s 时重来
+	if Gfx.real and body_mesh != null and pivots.size() == 4 and dt > 0.0:
+		if jump or not _lean_ok or vel.distance_to(_lean_v) > 25.0:
+			_lean_a = Vector3.ZERO
+			lean.reset()
+			_lean_ok = true
+		else:
+			_lean_a = _lean_a.lerp((vel - _lean_v) / dt, 1.0 - exp(-dt / 0.06))
+		_lean_v = vel
+		var lb := global_transform.basis
+		lean.step(_lean_a.dot(lb.x), _lean_a.dot(lb.z), dt)
+		var w0 := (pivots[0] as Node3D).position
+		var w2 := (pivots[2] as Node3D).position
+		body_mesh.transform = lean.xform(w0.x, w2.x, absf(w0.z), _body_lift)
 	# 轮子：前轮转角、自转
 	if pivots.size() == 4 and not info.is_empty():
 		var vl := global_transform.basis.inverse() * vel
@@ -205,6 +224,7 @@ func cx_shape(lift: float, body_lift: float, wheel_k: float, flat: bool, look_v:
 	_cx_wk = wheel_k
 	vis.position = Vector3(0.0, lift, 0.0)
 	vis.scale = Vector3.ONE * _cx_sc * it_scale * _cx_v
+	_body_lift = body_lift
 	if body_mesh != null:
 		body_mesh.position.y = body_lift
 	var rf: float = info.get("rf", 0.32)

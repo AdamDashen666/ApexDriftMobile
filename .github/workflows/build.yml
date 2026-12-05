@@ -2,8 +2,8 @@ name: Build
 
 on:
   push:
-    # v214-*：v2.14 的工作分支（并进 main 前在自己的分支上跑 CI）
-    branches: [main, 'v214-*']
+    # v214-*：v2.14 的工作分支；v215 / v215-*：v2.15（并进 main 前在自己的分支上跑 CI）
+    branches: [main, 'v214-*', 'v215', 'v215-*']
   workflow_dispatch:
 
 concurrency:
@@ -274,7 +274,7 @@ jobs:
     # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
     if: contains(github.event.head_commit.message, '[ipa]') || contains(github.event.head_commit.message, '[perf]') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    # [perf]（跑分排查）：--perfbench 约 7–22 分钟 + A/B 约 40 分钟；[ipa] 出包约 25 分钟 + Metal 截图 / 画质 A/B 约 14 分钟 + A/B 约 40 分钟（v214-* / main 上跑）。都给 100 分钟
+    # [perf]（跑分排查）：--perfbench 约 7–22 分钟 + A/B 约 40 分钟；[ipa] 出包约 25 分钟 + Metal 截图 / 画质 A/B 约 14 分钟 + A/B 约 40 分钟（v215 / v215-* / main 上跑）。都给 100 分钟
     timeout-minutes: 100
     env:
       PERF_RUN: ${{ contains(github.event.head_commit.message, '[perf]') && github.event_name != 'workflow_dispatch' }}
@@ -451,36 +451,32 @@ jobs:
           mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -name "Godot*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
           grep -q "\[PERF\] 结束" "$OUT/logs/perfbench.log" || echo "::warning::--perfbench 没跑完（perfbench.log）"
 
-      # v2.14：同一台机器上和 v2.13 交替跑分两轮（规格14 §0：每张老图平均帧数不低于 v2.13 的 90%；CI 机器之间能差 2–3 倍，只有同一次比才作数）。
-      # 基线固定为 v2.13 的提交 4a224d6（已在 origin/main 上；game/ 和 e8b0abc 一样，之后只改过文档和 Python 参考端），合进 main 以后照样能比；v2.14 发布后改基线或删掉这一步。
+      # v2.15：同一台机器上和 v2.14 交替跑分（规格15：每张图平均帧数不低于 v2.14 的 90%；CI 机器之间能差 2–3 倍，只有同一次比才作数）。
+      # 基线固定为 v2.14 发布的提交 aaaf4ca（game/ 和线上 build 85 一样）。v2.14 自带 bench_probe.gd 和 _bench 里的探针，不用再插。
       # 只出数（ab-*.log 和下面的汇总），不拦后面的步骤
-      - name: Bench A/B vs v2.13 (Metal)
-        if: (startsWith(github.ref_name, 'v214-') || github.ref_name == 'main') && env.GFX_ONLY != 'true'
+      - name: Bench A/B vs v2.14 (Metal)
+        if: (github.ref_name == 'v215' || startsWith(github.ref_name, 'v215-') || github.ref_name == 'main') && env.GFX_ONLY != 'true'
         continue-on-error: true
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
-          git fetch --depth=1 origin 4a224d6027f417b6be419bd1dddb82ed2fcdf3fe
+          git fetch --depth=1 origin aaaf4ca699b65decb381b4cb5a131b810c6d21b0
           git worktree add "$RUNNER_TEMP/base" FETCH_HEAD
-          # 两边同一套分段计时和内存（[BENCHX] / [BENCHMEM]）：把 bench_probe.gd 和 _bench 里用它的几行插进基线（只改这个临时 worktree）
-          python3 scripts/bench_base_patch.py "$RUNNER_TEMP/base/game" game/scripts/bench_probe.gd
           "$G" --headless --path "$RUNNER_TEMP/base/game" --import > "$OUT/logs/base-import.log" 2>&1 || true
           run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
           NEW=(--path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
           BASE=(--path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
           # 先各跑一遍全部地图：[BENCHX] 每帧分脚本 / 渲染 / 物理等、[BENCHHUD] 界面开 / 关、[BENCHMEM] 随机效果车模池的内存
-          run 420 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
-          run 300 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
-          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧 / 旧 / 新，载入后先开 6 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
-          #（虚拟机偶尔有一遍整体慢三四成的离群值，每边四遍、按中位数比）
-          for mi in 0 1 2 3; do
+          run 480 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
+          run 480 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
+          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧，载入后先开 6 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
+          #（虚拟机偶尔有一遍整体慢三四成的离群值，每边三遍、按中位数比）。六张图都在基线里
+          for mi in 0 1 2 3 4 5; do
             k=0
-            for side in new base base new new base base new; do
+            for side in new base base new new base; do
               k=$((k + 1))
               if [ "$side" = new ]; then run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi
               else run 150 "$OUT/logs/ab-m$mi-$k-base.log" "$G" "${BASE[@]}" --benchmap=$mi; fi
             done
-            # 两张新图只有新版（规格14 §0：不慢于老图平均）：每张老图之后各跑一遍，和老图的新版分布在同一段时间里（机器忽快忽慢对两边一样）
-            for nm in 4 5; do run 150 "$OUT/logs/ab-m$nm-$((mi + 1))-new.log" "$G" "${NEW[@]}" --benchmap=$nm; done
           done
           for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep -E "\[BENCH(X|MEM|HUD)?\]" "$f" || tail -5 "$f"; done
 

@@ -363,6 +363,7 @@ var _pending_vel := Vector3.ZERO
 # ---- 外观
 var vis: Node3D
 var body_mesh: MeshInstance3D
+var lean := BodyLean.new()    # v2.15 R9 车身侧倾 / 俯仰（lean.gd）
 var wheels: Array[Node3D] = []
 var wheel_pivots: Array[Node3D] = []
 var mats: Dictionary = {}
@@ -542,6 +543,7 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO, w := Vector3.ZERO) 
 	_cur = _pending_xf
 
 func reset_state() -> void:
+	lean.reset()
 	drift_on = false
 	sim_free = false
 	sim_rate = 0.0
@@ -2400,9 +2402,15 @@ func _process(dt: float) -> void:
 			pv.rotation.y = lerp_angle(pv.rotation.y, -steer_vis, 1.0 - exp(-22.0 * dt))
 		wheels[i].rotation.z = -wheel_rot[0 if i < 2 else 1]
 	# 车身侧倾、俯仰（纯视觉）
-	var roll := clampf(deg_to_rad(path_rate) * speed * 0.0022, -0.045, 0.045)
-	var pit := clampf(-accel_f * 0.0016, -0.02, 0.022)
-	body_mesh.rotation = body_mesh.rotation.lerp(Vector3(-roll, 0, -pit), 1.0 - exp(-7.0 * dt))
+	if Gfx.real:
+		# v2.15 R9（lean.gd）：横向加速度 = 车速 × 行进方向的转速，纵向 = accel_f；弹簧阻尼去追，绕外侧车轮 / 前后轴附近转
+		lean.step(accel_f, speed * deg_to_rad(path_rate), dt)
+		body_mesh.transform = lean.xform(_wl[0].x, _wl[2].x, absf(_wl[0].z), cx_body_lift)
+	else:
+		body_mesh.position = Vector3(0.0, cx_body_lift, 0.0)
+		var roll := clampf(deg_to_rad(path_rate) * speed * 0.0022, -0.045, 0.045)
+		var pit := clampf(-accel_f * 0.0016, -0.02, 0.022)
+		body_mesh.rotation = body_mesh.rotation.lerp(Vector3(-roll, 0, -pit), 1.0 - exp(-7.0 * dt))
 	# 贴地阴影片
 	var g := xf.origin
 	if grounded > 0:
