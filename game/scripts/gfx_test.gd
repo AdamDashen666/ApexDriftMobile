@@ -110,6 +110,12 @@ static func _ground(w: World, x: float, z: float) -> float:
 	var hit := w.get_world_3d().direct_space_state.intersect_ray(q)
 	return (hit["position"] as Vector3).y if not hit.is_empty() else NAN
 
+# 散布能放东西的地面：从上往下打射线，什么都没打到、打到地形、或者打到的东西比地面低 1 m 以上（和 scatter.gd 的判法一样）
+static func _bare(w: World, p: Vector3, h: float) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(Vector3(p.x, h + 60.0, p.z), Vector3(p.x, h - 5.0, p.z), Scatter.RAY_MASK)
+	var hit := w.get_world_3d().direct_space_state.intersect_ray(q)
+	return hit.is_empty() or Scatter._is_ground(hit) or (hit["position"] as Vector3).y < h - 1.0
+
 # 远景机位：沿赛道每 60 m 看两侧 150 m 处比路面低多少，挑最低的（山谷、湖、海），从路边抬高 6 m 往那边看
 static func _vista(w: World) -> Array:
 	var tr := w.track
@@ -177,6 +183,9 @@ static func _field(w: World) -> Array:
 			if is_nan(ha) or is_nan(hb) or absf(ha - hb) > 3.0 or (wat != null and ha < float(wat) + 1.0):
 				continue
 			var score := absf(ha - p.y) + absf(ha - hb) * 2.0
+			# 铺了地面的地方（星汐湾摩天轮下的广场、房子）散布本来就不放，CI 47498317603 选到广场上只有 5 丛草：尽量挑长草的地
+			if not (_bare(w, a, ha) and _bare(w, b, hb)):
+				score += 1000.0
 			if score < best:
 				best = score
 				var t := tr.point(s + 25.0, side * 6.0)
@@ -458,10 +467,11 @@ static func _check_scatter(w: World) -> void:
 		b.sort()
 		same = a == b
 	var per_cell := float(sc.st_us) / maxf(1.0, float(sc.st_cells)) / 1000.0
-	# 能不能放是 5 m 采样点上的概率双线性插值出来的：发夹弯里两段路的距离场有折角，会比起点靠里几米（CI 实测草最近 16.4 m）。
-	# 这里只查“不上路面和路肩”：路面半宽 8.95 m + 路肩，草 ≥ 13 m、花和碎石 ≥ 10.5 m
-	var min_g := 13.0
-	var min_d := 10.5
+	# v2.15：散布按实际位置挡掉起放距离以内的（scatter.gd _gen；以前只看 5 m 采样点上插值的概率，发夹弯里会靠里几米）。
+	# 起放距离：草 _inner（有路边草带的图从草带外缘 19 m 起，没有的 12.5 m）、花和碎石 _inner2（12.5 m），都在路面半宽 8.95 m + 路肩以外；
+	# 散布量的是到中线点（3 m 一个）的距离，比到中线的实际距离远不到 0.1 m
+	var min_g := maxf(sc._inner, 12.5) - 0.2
+	var min_d := maxf(sc._inner2, 12.5) - 0.2
 	_ck(n[0] > 40 and near_g >= min_g and near_d >= min_d and low == 0 and pad == 0 and same,
 		"%s 散布：草 %d 花 %d 碎石 %d，块 %d（池 %d），离中线最近 草 %.1f m（≥ %.1f）/ 花石 %.1f m（≥ %.1f），水下 %d，平台上 %d，重新生成一样 %s，平均每格 %.2f ms，单帧最多 %.2f ms，高度来源 %s" % [
 			w.map_id, n[0], n[1], n[2], sc.active_blocks(), sc.slot_count(), near_g, min_g, near_d, min_d, low, pad, same, per_cell,

@@ -50,6 +50,9 @@ var _tree_shadow := false
 var _tree_lod_used := 0.0
 var tree_hidden := {}                   # 规格15 §5 撞断了藏起来的树（tree_data 序号 -> true；tree_break.gd 管）：近处低模不画、中格 impostor 里缩成 0
 var _mid_cells := {}                    # 中格 Vector2i -> [MultiMeshInstance3D, 树的序号表]（藏树时找实例）
+var ff_from := 0                        # v2.15 规格15 §7：trees.bin 里远处补种的树从第几棵起（map.json 的 trees_ff_from；没写 = 全是原来的树）
+var ff_mid_keep := 1.0                  # 补种的树在中格 impostor 里画多少（按画质档，载图时定）
+var ff_far := true                      # 补种的树在远格里画不画（画的话是导出时抽的 20 % 里、中格也画的那部分）
 var _imp_rect: Array = []
 var imp_mid: ShaderMaterial
 var imp_far: ShaderMaterial
@@ -634,6 +637,13 @@ func _tree_mesh(sp: String, scissor := false) -> Mesh:
 func _trees(dir: String) -> void:
 	tree_data = _bin(dir + "trees.bin")
 	var cnt := tree_data.size() / 8
+	# v2.15 规格15 §7：远处补种的树按画质档定 impostor 画多少（60 m 内的低模照旧全画，能撞的树都看得见）：极致全画（中格全部、远格导出时抽的 20 %），
+	# 精致中格 60 %、远格 12 %，均衡中格 35 %、远格不画，流畅中格 20 %；少画时单棵放大一点，远处靠 ground.jpg 里烘的树冠。
+	# CI 47498317603 的 Metal A/B（均衡档）：全画时富士只有 v2.14 的 76 %、红枫 92 %
+	var ffv: Variant = meta.get("trees_ff_from")
+	ff_from = int(ffv) if ffv != null else cnt
+	ff_mid_keep = [0.2, 0.35, 0.6, 1.0][clampi(quality, 0, 3)]
+	ff_far = quality >= 2
 	tree_lod = 60.0 * dist_mul
 	var mid_r := 500.0 * dist_mul      # 中格（全部树）中心离镜头多远以内画
 	var far_r := 1500.0 * dist_mul     # 远格（一部分树）逐棵画到多远
@@ -673,11 +683,14 @@ func _trees(dir: String) -> void:
 		if not tree_idx.has(k1):
 			tree_idx[k1] = []
 		tree_idx[k1].append(t)
-		var k2 := Vector2i(floori(x / TREE_MID), floori(y / TREE_MID))
-		if not mids.has(k2):
-			mids[k2] = []
-		mids[k2].append(t)
-		if tree_data[b + 7] > 0.5:
+		var in_mid := t < ff_from or _ff_hash(t) < ff_mid_keep
+		if in_mid:
+			var k2 := Vector2i(floori(x / TREE_MID), floori(y / TREE_MID))
+			if not mids.has(k2):
+				mids[k2] = []
+			mids[k2].append(t)
+		# 补种的树进远格的一定也在中格里（远格着色器在中格可见时把树交给中格画，不在中格的会凭空冒出来）
+		if tree_data[b + 7] > 0.5 and (t < ff_from or (ff_far and in_mid)):
 			var k3 := Vector2i(floori(x / TREE_FAR), floori(y / TREE_FAR))
 			if not fars.has(k3):
 				fars[k3] = []
@@ -724,9 +737,15 @@ func _imp_xf(t: int, far: bool, ctr: Vector3, rect: Array) -> Transform3D:
 	var b := t * 8
 	var r: Array = rect[int(tree_data[b + 5])]
 	var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
+	if t >= ff_from:
+		sc *= 1.0 + 0.15 * (1.0 - ff_mid_keep)              # 补种的树按画质档少画时也放大一点（均衡 ×1.10）
 	var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
 	var bs := Basis(Vector3.UP, -tree_data[b + 3]) * Basis.from_scale(Vector3(float(r[0]) * sc, float(r[1]) * sc, float(r[0]) * sc))
 	return Transform3D(bs, pos)
+
+# 补种的树按序号取一个 0–1 的固定随机数（定中格画哪些；和导出时远格的抽样无关）
+static func _ff_hash(t: int) -> float:
+	return fposmod(sin(float(t) * 12.9898 + 78.233) * 43758.5453, 1.0)
 
 # 规格15 §5 撞断树：藏起 / 放回第 t 棵树。近处低模马上重选（不画藏起来的）；中格 impostor 里那个实例缩成 0 / 放回原样
 # （远格 512 m 外才画，断了的树 150 m 外就长回来了，不用管）
