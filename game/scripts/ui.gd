@@ -2680,7 +2680,7 @@ func _help_drift(a: Rect2) -> void:
 		_txt_fit(f_zh, titles[i], Vector2(r.position.x + 44, pic.end.y + 36), 22, r.size.x - 56.0, PAPER)
 		_wrap(bodies[i], Vector2(r.position.x + 14, pic.end.y + 66), r.size.x - 28.0, 13, Color(PAPER, 0.76), 5)
 	var ny := a.position.y + minf(a.size.y - 46.0, 300.0) + 22.0
-	_wrap("漂移加速：漂得越久，出弯加速越猛（Lv1–3）；撞墙会大幅掉速并失速一会儿，贴墙直冲反而慢。拟真手感：平时打方向、给油不会滑出去；拉手刹甩起来以后要自己反打收车，甩过 90 度会一直倒着滑，也能做 360。",
+	_wrap("漂移加速：漂得越久，出弯加速越猛（Lv1–3）；撞墙会大幅掉速并失速一会儿，贴墙直冲反而慢。拟真手感：平时打方向、给油不会滑出去；拉手刹甩起来以后要自己反打收车，收油反打再给油能甩到另一边，甩过 90 度会一直倒着滑，也能做 360。",
 		Vector2(a.position.x, ny), a.size.x, 12, Color(PAPER, 0.6), 3)
 
 # 小插画：弯道从左下进右上出，车的姿态和提示按步骤画（动画按真实时间）

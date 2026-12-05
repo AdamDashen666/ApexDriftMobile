@@ -49,6 +49,16 @@ var drift_ang := 0.0
 var drift_t := 0.0
 var exit_t := 0.0
 var power_t := 0.0
+# 规格15 §6（参考 FH6，Windows 版 BrakeHoldT 那一组）：点刹 / 收油（重心前移）的时机——专业档点刹入弯、专业 / 拟真收油（或点刹）换向都看它
+var _brake_hold := 0.0       # 这次刹车已经按了多久
+var _tap_ago := 99.0         # 上一次点刹（按 0.04–0.4 秒就松开）松开到现在
+var _tap_steer := 0.0        # 点刹松开那一刻方向打向哪边（0 = 没打）
+var _shift_ago := 99.0       # 上一次收油 / 踩刹车结束到现在；正在收油 = 0
+var _dend_ago := 99.0        # 上一段漂移结束到现在
+var _last_dir := 0.0         # 上一段漂移的方向
+var _drift_was := false
+var _down_ago := 99.0        # 手动挡上一次高转速降挡到现在（FH6 的离合踢：转速一冲，后轮瞬间打滑）
+var _sim_kick := 0.0         # 拟真档离合踢甩起来以后这段时间里不算收住（车头刚开始转，还没甩过正前方）
 var path_rate := 0.0         # 度/秒，右正
 var accel_f := 0.0
 var sim_free := false
@@ -583,6 +593,15 @@ func reset_state() -> void:
 	_ice_ramp = 0.0
 	_tree_k = 1.0
 	_tree_w = 0.0
+	_brake_hold = 0.0
+	_tap_ago = 99.0
+	_tap_steer = 0.0
+	_shift_ago = 99.0
+	_dend_ago = 99.0
+	_last_dir = 0.0
+	_drift_was = false
+	_down_ago = 99.0
+	_sim_kick = 0.0
 
 # 联机道具：去掉身上所有效果（换局、回房间）
 func clear_items() -> void:
@@ -1208,6 +1227,24 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	var returning := absf(in_steer) < absf(steer) or in_steer * steer < 0.0
 	var hs := clampf(kmh / 260.0, 0.0, 1.0)
 	steer = move_toward(steer, in_steer, dt * float(info.get("agility", 1.0)) * cx_steer * (8.0 if returning else lerpf(5.5, 2.6, hs)))
+	# 规格15 §6（参考 FH6）：点刹（按 0.04–0.4 秒就松开）和收油 / 踩刹车（重心前移）的时机
+	_shift_ago = 0.0 if (in_throttle < 0.25 or in_brake > 0.3) else _shift_ago + dt
+	if in_brake > 0.35:
+		_brake_hold += dt
+	else:
+		if _brake_hold > 0.04 and _brake_hold < 0.4:
+			_tap_ago = 0.0
+			_tap_steer = signf(in_steer) if absf(in_steer) > 0.5 else 0.0
+		else:
+			_tap_ago += dt
+		_brake_hold = 0.0
+	_dend_ago += dt
+	_down_ago += dt
+	_sim_kick = maxf(0.0, _sim_kick - dt)
+	if _drift_was and not drift_on:
+		_dend_ago = 0.0
+		_last_dir = drift_dir
+	_drift_was = drift_on
 
 	if grounded >= 2:
 		air_t = 0.0
@@ -1349,21 +1386,38 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 	# ---- 进入漂移
 	if forward and kmh > 28.0 and not sim and not cx_no_drift:
 		var hand_entry := in_hand and absf(in_steer) > 0.18
+		# 规格15 §6（FH6 的换向）：专业档收油或点刹（重心前移）的同时往另一边打、再给油，不拉手刹也能甩到另一边
+		var flick := pro and absf(in_steer) > 0.5 and in_throttle > 0.6 and _shift_ago < 0.6 and kmh > 40.0
 		if not drift_on:
 			var enter := hand_entry or side_on
+			var kick := 8.0                 # 起始角下限
 			if not enter and pro:
 				var pw := th > 0.85 and absf(in_steer) > 0.8 and kmh > 36.0 and kmh < 105.0 and assist_t <= 0.0
 				power_t = power_t + dt if pw else 0.0
 				enter = power_t > 0.65
+				# FH6 的点刹入弯：打着方向点一下刹车，0.5 秒内给油就甩尾。长时间带刹车入弯（循迹刹车）不算
+				if not enter and _tap_ago < 0.5 and _tap_steer * in_steer > 0.5 and in_throttle > 0.6 and kmh > 45.0 and kmh < 170.0:
+					enter = true
+					kick = 16.0
+				# FH6 的离合踢（手动挡）：打着方向给油时高转速降一挡，0.35 秒内甩尾
+				if not enter and manual_on() and _down_ago < 0.35 and absf(in_steer) > 0.6 and in_throttle > 0.6 and kmh > 45.0 and kmh < 170.0:
+					enter = true
+					kick = 14.0
+				# 漂移刚收住 0.45 秒内：收油 / 点刹往另一边打再给油，直接甩到另一边
+				if not enter and flick and _dend_ago < 0.45 and _last_dir * in_steer < 0.0:
+					enter = true
+					kick = 12.0
 			if enter:
 				drift_on = true
 				# 横着走自动进入：方向随打方向的方向，没打方向就随当前侧滑方向
 				drift_dir = signf(in_steer) if absf(in_steer) > 0.1 else (-signf(b) if absf(b) > 1.0 else 1.0)
 				drift_t = 0.0
-				drift_ang = clampf(-b * drift_dir, 8.0, 30.0)
+				drift_ang = clampf(-b * drift_dir, kick, 30.0)
 				exit_t = 0.0
 				power_t = 0.0
-		elif hand_entry and in_steer * drift_dir < -0.3:
+				_tap_ago = 99.0
+				_down_ago = 99.0
+		elif (hand_entry and in_steer * drift_dir < -0.3) or (flick and in_steer * drift_dir < -0.5 and maxf(drift_ang, ab) > 8.0):
 			drift_dir = -drift_dir
 			drift_t = 0.0
 			drift_ang = 12.0
@@ -1380,11 +1434,11 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 			fall = 150.0 if pro else 175.0
 		if in_hand and si > -0.12:
 			goal = maxf(goal, 32.0) + 6.0
-		goal *= lerpf(0.30, 1.0, clampf(th * 1.6, 0.0, 1.0))
+		goal *= lerpf(0.30, 1.0, clampf(th * (1.25 if pro else 1.6), 0.0, 1.0))   # 专业（FH6）：油门控角度，80% 油门才到满角
 		goal *= 1.0 - 0.9 * clampf(br * 1.5, 0.0, 1.0)
 		goal *= lerpf(1.0, 0.72, clampf((kmh - 130.0) / 110.0, 0.0, 1.0))
 		if th < 0.2 or br > 0.3:
-			fall = maxf(fall, 95.0)
+			fall = maxf(fall, 70.0 if pro else 95.0)
 		goal = clampf(goal, 0.0, mx)
 		if side_on:
 			# 横着走：目标侧滑角固定 angle 度，方向键在 ±range 度内调（不管油门、刹车），不会自己收住
@@ -1416,7 +1470,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		var closing := ab > drift_ang + 2.0
 		var kk := 4.0 if in_hand else (4.8 if closing else 3.2)
 		var gain := clampf(ab / 30.0, 0.0, 1.1)
-		var lat_a := -signf(b) * 15.6 * lerpf(1.0, grip, 0.6) * gl * gain * (0.84 + 0.30 * maxf(si2, -0.6)) * lerpf(0.72, 1.0, th) * clampf(kmh / 55.0, 0.4, 1.0)
+		var lat_a := -signf(b) * 15.6 * lerpf(1.0, grip, 0.6) * gl * gain * (0.84 + 0.30 * maxf(si2, -0.6)) * (lerpf(1.12, 1.0, th) if pro else lerpf(0.72, 1.0, th)) * clampf(kmh / 55.0, 0.4, 1.0)   # 专业（FH6）：收一点油走线收紧
 		tgt_rate = rad_to_deg(lat_a / maxf(speed, 6.0))
 		path_rate = lerpf(path_rate, tgt_rate, 1.0 - exp(-9.0 * dt))
 		yaw_want = clampf(path_rate + kk * (b - bt), -145.0, 145.0)
@@ -1482,16 +1536,26 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	var psi := -beta if speed > 2.0 else 0.0     # 车头相对行进方向，右正
 	var yd := rad_to_deg(yaw)
 	if not sim_free:
-		if not (forward and kmh > 30.0 and in_hand and absf(in_steer) > 0.18):
+		# 规格15 §6（FH6 的离合踢，Windows 版同）：手动挡高转速降挡那一下后轮瞬间打滑，同时打着方向、给着油就甩起来
+		# （条件和专业档一样）。平时打方向、给油照旧不会滑出去
+		var kick := manual_on() and _down_ago < 0.35 and absf(in_steer) > 0.6 and in_throttle > 0.6 and kmh > 45.0 and kmh < 170.0
+		if not (forward and kmh > 30.0 and ((in_hand and absf(in_steer) > 0.18) or kick)):
 			sim_psi = psi
 			return false
 		sim_free = true
 		sim_rate = clampf(yd - path_rate, -60.0, 60.0)
+		if kick and not in_hand:
+			sim_rate = signf(in_steer) * 60.0
+			_sim_kick = 0.35
+			_down_ago = 99.0
 		sim_spin = 0.0
 		sim_psi = psi
 		sim_air = 0.0
 	sim_air = 0.0
-	if _sim_track(psi):
+	# 规格15 §6（FH6 的换向，Windows 版同）：收油或点刹以后再给油，同时方向一直往车头正在转的方向打着（反打不松），
+	# 车头甩过正前方不算收住，接着甩到另一边继续滑；不收油、不点刹的反打照旧在正前方收住。没有加任何拉回
+	var flick := not in_hand and kmh > 40.0 and absf(steer) > 0.5 and steer * sim_rate > 0.0 and in_throttle > 0.6 and _shift_ago < 0.6
+	if _sim_track(psi, flick):
 		return false
 	var ap := absf(psi)
 	var sp := clampf(speed / 13.0, 0.25, 1.0)
@@ -1513,10 +1577,11 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	sim_rate += (tq + al - dm * sim_rate) * dt
 	sim_rate = clampf(sim_rate, -345.0, 345.0)
 	if not in_hand and sim_rate * psi < 0.0 and ap < 90.0:
-		var cap := 5.2 * ap + 22.0
+		var cap := 5.2 * ap + (80.0 if flick else 22.0)   # 换向时带着转速甩过去
 		sim_rate = clampf(sim_rate, -cap, cap)
 	var cosp := cos(deg_to_rad(psi))
-	var lat := sinp * lerpf(5.0, 14.0, thr_eff) * lerpf(1.0, grip, 0.6) * minf(cx_grip_lat, 1.0) * clampf(speed / 14.0, 0.3, 1.0)
+	# 规格15 §6（FH6 “收一点油收紧走线”）：车头朝前滑时收油向心力掉得少（以前 14 → 5，一收油就往外跑）；倒着滑照旧
+	var lat := sinp * lerpf(lerpf(10.0, 5.0, back_w), 14.0, thr_eff) * lerpf(1.0, grip, 0.6) * minf(cx_grip_lat, 1.0) * clampf(speed / 14.0, 0.3, 1.0)
 	path_rate = lerpf(path_rate, rad_to_deg(lat / maxf(speed, 5.0)), 1.0 - exp(-7.0 * dt))
 	# 随机效果：车速轴按极速倍率伸缩，给油推力乘漂移推力 / 驱动抓地倍率，刹车乘驱动抓地倍率
 	var sk := speed / maxf(cx_top * it_top, 0.1)
@@ -1532,12 +1597,12 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	return true
 
 # 自由滑动的角度记账（地面和空中共用）：累计车头转过的角度、记 360；收住、太慢或飞太久就结束，返回 true
-func _sim_track(psi: float) -> bool:
+func _sim_track(psi: float, flick := false) -> bool:
 	var pp := sim_psi
 	sim_spin += wrapf(psi - pp, -180.0, 180.0)
 	sim_psi = psi
 	var ap := absf(psi)
-	var caught := not in_hand and ap < 60.0 and (pp * psi < 0.0 or (ap < 5.0 and absf(sim_rate) < 30.0))
+	var caught := not in_hand and not flick and _sim_kick <= 0.0 and ap < 60.0 and (pp * psi < 0.0 or (ap < 5.0 and absf(sim_rate) < 30.0))
 	if absf(sim_spin) > 325.0 and ap < 45.0:
 		sim_spin -= signf(sim_spin) * 360.0
 		spin_done.emit()
@@ -2294,6 +2359,9 @@ func shift_up() -> void:
 func shift_down() -> void:
 	if locked or not manual_on() or reverse or gear <= 1:
 		return
+	# 规格15 §6（FH6 的离合踢，Windows 版 ShiftDown 同）：高转速（> 55%）降挡记下时刻，专业档打着方向给油时会甩尾；转速太低才降挡的不算
+	if rpm > 0.55 * RPM_MAX:
+		_down_ago = 0.0
 	gear -= 1
 	shift_t = 0.18
 

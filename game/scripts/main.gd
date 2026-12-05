@@ -2149,6 +2149,43 @@ func _sim_tests() -> void:
 	_ck(car.reverse and rv < -2.0, "拟真 停车按住刹车：倒车 %.1f m/s" % rv)
 	await _run(2.0, 1, 0, 0, false)
 	_ck(car.linear_velocity.x > 1.0 and not car.reverse, "拟真 倒车后给油前进 %.1f m/s" % car.linear_velocity.x)
+	# 规格15 §6（FH6 的换向，Windows 版 -ApexBenchKeys 的 I 段）：手刹甩起来以后收油 0.2 秒 + 一直反打 + 再给油 → 甩到另一边接着滑；
+	# 全松以后自己转回朝前收住（不拉回）
+	await _sim_at(100.0)
+	await _run(0.35, 1, 0, 1, true)
+	await _run(0.8, 1, 0, 1, false)
+	var fa := -car.beta
+	await _run(0.2, 0, 0, -1, false)
+	await _run(1.0, 1, 0, -1, false)
+	var fb := -car.beta
+	var f_free := car.sim_free
+	await _run(3.0, 0, 0, 0, false)
+	_ck(fa > 25.0 and f_free and fb < -15.0 and not car.sim_free and absf(car.beta) < 5.0 and _flat(), "拟真 收油换向：右滑 %.0f° → 收油 0.2 秒 + 左打 + 给油 → 甩到左边 %.0f°（仍在自由滑=%s）；全松 3 秒后 ψ %.1f° 自由滑=%s" % [fa, fb, f_free, -car.beta, car.sim_free])
+	# 对照：一直按着油门反打 = 在正前方收住，不甩到另一边
+	await _sim_at(100.0)
+	await _run(0.35, 1, 0, 1, true)
+	await _run(0.8, 1, 0, 1, false)
+	var ca := -car.beta
+	var c_min := 0.0
+	for i in 144:
+		await _run(1.0 / 120.0, 1, 0, -1, false)
+		c_min = minf(c_min, -car.beta)
+	await _run(2.0, 1, 0, 0, false)
+	_ck(ca > 25.0 and c_min > -15.0 and not car.sim_free and absf(car.beta) < 5.0 and _flat(), "拟真 按住油门反打：右滑 %.0f° → 反打 1.2 秒最多到另一边 %.0f°（收住、不换向），松方向后 ψ %.1f°" % [ca, c_min, -car.beta])
+	# 离合踢（FH6，手动挡，Windows 版 -ApexBenchKeys 的 J 段）：120km/h 4 挡打着方向给油不滑，高转速降一挡 → 甩起来；全松收住
+	car.manual = true
+	await _sim_at(120.0)
+	car.gear = 4
+	await _run(0.3, 1, 0, 1, false)
+	var k_pre := car.sim_free
+	var k_rp := car.rpm
+	car.shift_down()
+	await _run(1.0, 1, 0, 1, false)
+	var k_b := -car.beta
+	var k_free := car.sim_free
+	await _run(3.0, 0, 0, 0, false)
+	car.manual = false
+	_ck(not k_pre and k_rp > 0.55 * Car.RPM_MAX and k_free and k_b > 25.0 and not car.sim_free and absf(car.beta) < 5.0 and _flat(), "拟真 离合踢（手动挡）：120km/h 4 挡打方向给油不滑（自由滑=%s，转速 %.0f），降一挡 → 自由滑=%s ψ %.0f°；全松 3 秒后 自由滑=%s ψ %.1f°" % [k_pre, k_rp, k_free, k_b, car.sim_free, -car.beta])
 	# 复位不能把设置换回默认（Windows 版 v2.6 修的问题）：甩起来后按复位，手感保持、滑动状态清零，重新起步正常
 	await _sim_at(90.0)
 	await _run(0.45, 1, 0, 1, true)
@@ -2161,6 +2198,53 @@ func _sim_tests() -> void:
 	_trk_reset()
 	await _run(2.0, 1, 0, 0, false)
 	_ck(was_free and keep_ok and _mxb < 3.0 and car.kmh > 40.0 and _flat(), "拟真 甩起来时复位：手感=%d 滑动状态清零=%s，重新起步 2 秒 %.0fkm/h 最大侧滑 %.1f°" % [car.assist, keep_ok, car.kmh, _mxb])
+
+# 规格15 §6（参考 FH6，Windows 版 -ApexBenchKeys 的 H / I 段）：专业档打着方向点刹再给油 = 甩尾；收油 + 往另一边打 + 再给油 = 不拉手刹换向；
+# 一直按着油门反打照旧是收车（不换向），松方向能拉直（均衡 / 专业必须收得住）
+func _pro_tests() -> void:
+	car.set_car(0, 0)
+	car.assist = 1
+	# 对照：120km/h 只打方向给油（高于“低速满油满舵”的 105km/h），不甩尾
+	await _sim_at(120.0)
+	await _run(1.4, 1, 0, 1, false)
+	var plain := car.drift_on
+	# 点刹入弯：打着方向点 0.2 秒刹车（油门一直按着，像键盘），再给油
+	await _sim_at(120.0)
+	await _run(0.2, 1, 1, 1, false)
+	await _run(1.2, 1, 0, 1, false)
+	var tap_on := car.drift_on and car.drift_dir > 0.0
+	var tap_b := -car.beta
+	_ck(not plain and tap_on and tap_b > 8.0, "专业 点刹入弯：120km/h 打着方向点刹 0.2 秒再给油 → 漂移=%s 侧滑 %.0f°（只打方向给油不甩尾：漂移=%s）" % [tap_on, tap_b, plain])
+	# 收油换向：收油 0.2 秒同时往左打，再给油 → 甩到左边接着漂；松方向拉直
+	await _run(0.2, 0, 0, -1, false)
+	await _run(1.0, 1, 0, -1, false)
+	var sw_on := car.drift_on and car.drift_dir < 0.0
+	var sw_b := car.beta
+	await _run(2.5, 1, 0, 0, false)
+	_ck(sw_on and sw_b > 8.0 and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 收油换向：收油 0.2 秒 + 左打 + 给油 → 左漂=%s 侧滑 %.0f°；松方向 2.5 秒后 漂移=%s 侧滑 %.1f°" % [sw_on, sw_b, car.drift_on, car.beta])
+	# 对照：一直按着油门反打 = 收车，不换向（键盘玩家的习惯）
+	await _sim_at(110.0)
+	await _run(0.35, 1, 0, 1, true)
+	await _run(1.0, 1, 0, 1, false)
+	var was := car.drift_on
+	await _run(1.0, 1, 0, -1, false)
+	var kept := car.drift_on and car.drift_dir < 0.0
+	await _run(2.5, 1, 0, 0, false)
+	_ck(was and not kept and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 按住油门反打：没有换向（左漂=%s），松方向后 漂移=%s 侧滑 %.1f°" % [kept, car.drift_on, car.beta])
+	# 离合踢（FH6，手动挡）：120km/h 4 挡打着方向给油不甩，高转速降一挡 → 甩尾；松方向拉直
+	car.manual = true
+	await _sim_at(120.0)
+	car.gear = 4
+	await _run(0.3, 1, 0, 1, false)
+	var pre := car.drift_on
+	var rp := car.rpm
+	car.shift_down()
+	await _run(1.0, 1, 0, 1, false)
+	var ck_on := car.drift_on
+	await _run(2.5, 1, 0, 0, false)
+	car.manual = false
+	_ck(not pre and rp > 0.55 * Car.RPM_MAX and ck_on and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 离合踢（手动挡）：120km/h 4 挡打方向给油不甩（漂移=%s，转速 %.0f），降一挡 → 漂移=%s；松方向后 漂移=%s 侧滑 %.1f°" % [pre, rp, ck_on, car.drift_on, car.beta])
+	car.assist = 0
 
 # 按界面上的按钮（真实触摸事件，和手指点一样走 Ui._input）
 func _tap(id: String) -> void:
@@ -2313,6 +2397,7 @@ func _autotest() -> void:
 				_ck(rot > 100.0 and ap > 165.0 and yr < 15.0 and car.sim_free and _flat(), "%s 手刹+满舵 0.9s 车头甩过 %.0f°，松手 3 秒后 ψ %.0f° 横摆 %.0f°/s %.0fkm/h（倒着滑）" % [tag, rot, ap, yr, car.kmh])
 	await _manual_test()
 	await _sim_tests()
+	await _pro_tests()
 	await _boost_test()
 	await _item_tests()
 	# 物理回归（physics_tests.gd）：贴墙过弯更慢、游乐场翻滚环 / 半管 / 碗池不当成墙
