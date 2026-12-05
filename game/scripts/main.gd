@@ -317,6 +317,9 @@ func place_at_start() -> void:
 	var s: Array = world.meta["start"]
 	car.teleport(Vector3(s[0], float(s[1]) + 0.06, s[2]), float(world.meta["start_yaw"]))
 	cam.snap()
+	# 放回发车位（开局、重开、回菜单）：断了的树全部长回来（规格15 §5，同 UE PlaceVehicleAtStartGrid）
+	if trees != null:
+		trees.restore_all()
 
 func goto_menu() -> void:
 	st = St.MENU
@@ -407,6 +410,9 @@ func _physics_process(dt: float) -> void:
 	# 可撞障碍：自己的车 60 m 内的变成静态碰撞体（规格14 §2.2；这张图没有 obstacles.json 时什么都不做）
 	if obstacles != null:
 		obstacles.tick(car.global_position)
+	# 撞断树（规格15 §5）：预测车身下一步碰到能断的树就当场撤掉它的碰撞体（所以在碰撞池挑完之后、这一步物理之前）
+	if trees != null:
+		trees.check(dt)
 	# 随机效果：每个物理帧调一次（不管什么状态；轮盘到点生效、到时结束、周期效果）
 	if chaos != null:
 		chaos.tick(dt)
@@ -607,7 +613,9 @@ func _track_point_place() -> void:
 var area := RaceArea.new()       # 出界倒计时、落水计时、复位提示（race_area.gd）
 var area_force := false          # 测试：脚本直接控车（external）时也按 §1.7 自动复位
 var gate_marks: GateMarks        # 下一个门的三维标记（gate_marks.gd，没有碰撞）
+var route_guide: RouteGuide      # 路线引导箭头（route_guide.gd，规格15 §4；只在标了 guide 的图上画）
 var obstacles: ObstaclePool      # 可撞障碍的碰撞池（obstacle_pool.gd，规格14 §2.2）
+var trees: TreeBreak             # 撞断树（tree_break.gd，规格15 §5）
 
 # 换图后：门标、碰撞池按新地图建
 func _race_world_setup() -> void:
@@ -616,6 +624,11 @@ func _race_world_setup() -> void:
 		gate_marks.name = "GateMarks"
 		add_child(gate_marks)
 	gate_marks.setup(world.track.cp)
+	if route_guide == null:
+		route_guide = RouteGuide.new()
+		route_guide.name = "RouteGuide"
+		add_child(route_guide)
+	route_guide.setup(world.track, bool(GameData.MAPS[GameData.map_index(world.map_id)].get("guide", false)))
 	# §1.8 路面判断：素材那一路的 world.gd 把路面 / 游乐场平台 / Solid_ 放在 world.road_body（地形是 terrain_body，meta offroad），
 	# 整个 body 标成路面（Car.is_road_hit 先看碰撞体的 road 元数据，再看形状的）；没有这个属性（老 world.gd）时形状上已经标了
 	var rb: Variant = world.get("road_body")
@@ -626,9 +639,22 @@ func _race_world_setup() -> void:
 		obstacles.name = "ObstaclePool"
 		add_child(obstacles)
 	obstacles.setup(world.map_id)
+	if trees == null:
+		trees = TreeBreak.new()
+		trees.name = "TreeBreak"
+		add_child(trees)
+	trees.setup(car, sfx, cam, world, obstacles)
 
-# 竞速中复位（规格14 §1.6，R、暂停菜单、翻车 / 出界 / 落水 / 掉落都走这里）：放回最后过的门——门中心、朝 d、贴地、车速 0，b_ref 重新取；
-# 还没出发时放回发车位
+# 竞速中复位（R、暂停菜单、翻车 / 出界 / 落水 / 掉落都走这里）。还没出发：放回发车位（规格14 §1.6）。
+# 出发后（规格15 §3，v2.15）：放回离车最近的赛道点（原来回最后过的门：只有两个门的图前半圈一按就回起点）。
+# 锚 = 最后一次“在路附近”时的样条位置（score.road_s）：最近点比锚往前超过 60 m、往后超过 250 m（跨弯 / 穿楼 / 越野开到了别的路段）时
+# 改放回锚——复位不能拿来抄近路，在城里走错路也是放回走错的那个路口。横向收到中线 ±4 m，朝样条切线，车速 0；
+# 进度不变（race.keep，同挪车 §1.5 反推 b_ref），冲线后门状态不动。错过了检查点：放回那道门前 30 m（最近点在门后面，放那儿补不了门）
+const RESET_AHEAD_M := 60.0
+const RESET_BACK_M := 250.0
+const MISS_BACK_M := 30.0
+var reset_s := -1.0               # 最近一次竞速复位放到的样条位置（测试看）
+
 func _race_reset() -> void:
 	var rg := score.race
 	if not rg.started:
@@ -638,11 +664,34 @@ func _race_reset() -> void:
 			place_at_start()
 		rg.put(0, false, car.global_position, car.teleports)
 		return
-	var cp := rg.cp
-	var p := cp.gp[rg.last]
-	p.y = _ground_y(p, 6.0, 30.0)
-	car.teleport(p + Vector3(0, 0.1, 0), cp.gate_yaw(rg.last))
-	rg.put(rg.last, true, car.global_position, car.teleports)
+	var lp := rg.progress(1)
+	var tr := world.track
+	tr.query(car.global_position, car.hint)
+	var ss := tr.q_s
+	var lat := clampf(tr.q_lat, -4.0, 4.0)
+	if rg.miss and rg.next < rg.cp.gs.size():
+		ss = fposmod(rg.cp.gs[rg.next] - MISS_BACK_M, rg.cp.L)
+		if rg.cp.gzone[rg.next] == 1:
+			# 点区（折返点）：门前 30 m 可能还在圈里（一放下就算碰到），沿赛道再往回退到圈外 10 m
+			var zc: Vector3 = rg.cp.gp[rg.next]
+			for i in 40:
+				var zp := tr.point(ss, 0.0)
+				if Vector2(zp.x - zc.x, zp.z - zc.z).length() >= rg.cp.gr[rg.next] + 10.0:
+					break
+				ss = fposmod(ss - 5.0, rg.cp.L)
+		lat = 0.0
+	elif score.road_s >= 0.0:
+		var d := tr.ds(ss, score.road_s)
+		if d > RESET_AHEAD_M or d < -RESET_BACK_M:
+			ss = score.road_s
+			lat = 0.0
+	var pt := tr.point(ss, lat)
+	car.teleport(pt + Vector3(0, 0.1, 0), tr.yaw_s(ss))
+	tr.query(pt, -1)
+	car.hint = tr.q_i
+	reset_s = ss
+	if not score.finished:
+		rg.keep(lp, car.global_position, car.teleports)
 
 # 测试：临时关掉 / 打开可撞障碍的碰撞池（规格14 §2.2）。自动一圈、贴墙过弯测的是走线和撞墙结算，障碍数据压在路上的问题另查（race_test._obst_on_road）
 func _obstacles_on(on: bool) -> void:
@@ -723,6 +772,9 @@ func _process(_dt: float) -> void:
 		# 下一个门的三维标记（竞速中才有，规格14 §1.13）
 		if gate_marks != null:
 			gate_marks.show_for(score.race if (st == St.PLAY or st == St.COUNT or st == St.PAUSE) else null)
+		if route_guide != null:
+			var live := (st == St.PLAY or st == St.COUNT or st == St.PAUSE) and not free_map() and not score.finished and car.auto == null
+			route_guide.tick(_dt, car, live, st == St.PLAY)
 
 func _set_paused(p: bool) -> void:
 	if net_on():
@@ -1622,6 +1674,8 @@ func _net_begin(race: bool) -> void:
 	if world.dyn_bodies.size() > 0:
 		_reset_props()
 	fx.clear()
+	if trees != null:
+		trees.restore_all()
 	score.reset()
 	score.laps_total = 3 if race else 0
 	# HUD 按模式显示（联机竞速 = 三圈竞速，自由驾驶 = 自由漂移，同 UE）

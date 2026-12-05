@@ -598,16 +598,24 @@ void fragment() {
 }
 """
 
-# 规格15 R1d 暗角（RealFx，HUD 下面的 CanvasLayer）：乘法叠加，中间不动、四角压暗 k
+# 规格15 R1d 暗角 + 胶片颗粒（RealFx，HUD 下面的 CanvasLayer）：乘法叠加，中间不动、四角压暗 k；
+# grain > 0 时每像素每帧一个随机数往下压（只能压暗：乘法混合，帧缓冲是 0–1）。手机屏幕像素太密、颗粒看不出来，只给 Mac
 const VIGNETTE := """
 shader_type canvas_item;
 render_mode blend_mul, unshaded;
 uniform float k = 0.25;
 uniform float aspect = 1.7778;
+uniform float grain = 0.0;
 void fragment() {
 	vec2 p = (UV - 0.5) * vec2(aspect, 1.0);
 	float r2 = dot(p, p) / (0.25 * (aspect * aspect + 1.0));
 	float v = 1.0 - k * smoothstep(0.2, 1.0, r2);
+	if (grain > 0.0) {
+		vec2 q = floor(FRAGCOORD.xy) + floor(fract(TIME * 0.37) * 4096.0);
+		vec3 p3 = fract(vec3(q.xyx) * 0.1031);
+		p3 += dot(p3, p3.yzx + 33.33);
+		v *= 1.0 - grain * fract((p3.x + p3.y) * p3.z);
+	}
 	COLOR = vec4(v, v, v, 1.0);
 }
 """

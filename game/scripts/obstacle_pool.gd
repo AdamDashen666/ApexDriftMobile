@@ -6,6 +6,7 @@ extends Node3D
 # 格式（UE 世界坐标，米）：{"version": 1, "map": "...", "cyl": [[x, y, z0, r, h], ...], "box": [[x, y, z0, hx, hy, hz, yaw], ...]}
 #   cyl 竖直圆柱（底面中心、半径、高）；box 长方体（底面中心、半长 / 半宽 / 半高、绕竖直轴的偏航角，度）。Godot 换算 (x, y, z) → (x, z, y)。
 # 碰撞层 1（和地图一样，车会撞、悬挂射线也会打到——不带 road 元数据，压上去算越野），撞上去走 Car 的撞墙结算。
+# 规格15 §5 撞断树（tree_break.gd）：kinds（网格名表）+ cyl_k（每个圆柱是表里第几个）记下来分树种；撞断的圆柱（broken）不再摆碰撞体。
 
 const RANGE := 60.0
 const MOVE_M := 10.0
@@ -30,6 +31,9 @@ var _last := Vector3.INF
 var _t := 0.0
 var active_n := 0                   # 现在开着的碰撞体数（测试看）
 var enabled := true                 # 测试临时关掉（自动一圈 / 贴墙过弯只测走线和车，不受障碍数据影响；障碍压在路上另查，见 race_test._obst_on_road）
+var kinds := PackedStringArray()    # 规格15 §5：障碍表的 kinds（网格名；富士 / 红叶 / 黑潮 / 训练场有）
+var cyl_k := PackedInt32Array()     # 每个圆柱在 kinds 里的序号（−1 = 表里没写）
+var broken := {}                    # 撞断了的圆柱（编号 -> true）：不摆碰撞体
 
 func set_enabled(on: bool) -> void:
 	enabled = on
@@ -65,15 +69,25 @@ func load_data(d: Dictionary) -> void:
 	box = PackedFloat32Array()
 	_grid.clear()
 	_last = Vector3.INF
+	broken.clear()
+	kinds = PackedStringArray()
+	cyl_k = PackedInt32Array()
 	if _body == null:
 		_build()
 	_release_all()
-	for c in d.get("cyl", []):
+	for kn in d.get("kinds", []):
+		kinds.append(str(kn))
+	var ck: Array = d.get("cyl_k", []) if d.get("cyl_k", []) is Array else []
+	var rows: Array = d.get("cyl", [])
+	for j in rows.size():
+		var c: Variant = rows[j]
 		if c is Array and (c as Array).size() >= 5:
 			var a: Array = c
 			var i := cyl.size() / 6
 			cyl.append_array(PackedFloat32Array([float(a[0]), float(a[1]), float(a[2]), maxf(float(a[3]), 0.05), maxf(float(a[4]), 0.1), 0.0]))
 			_add(Vector2(float(a[0]), float(a[1])), float(a[3]), i)
+			var kk := int(ck[j]) if j < ck.size() else -1
+			cyl_k.append(kk if kk >= 0 and kk < kinds.size() else -1)
 	for b in d.get("box", []):
 		if b is Array and (b as Array).size() >= 7:
 			var a: Array = b
@@ -117,6 +131,59 @@ func _build() -> void:
 		_body.add_child(cs)
 		_cs_b.append(cs)
 
+# 规格15 §5：圆柱 i 的网格名（障碍表没写 = ""）
+func cyl_kind(i: int) -> String:
+	return kinds[cyl_k[i]] if i >= 0 and i < cyl_k.size() and cyl_k[i] >= 0 else ""
+
+# 现在摆着碰撞体的圆柱编号
+func slot_cyls() -> Array:
+	return _slot_c.keys()
+
+# 撞断：碰撞体当场关掉（这一步物理就碰不到了），之后不再摆
+func break_cyl(i: int) -> void:
+	broken[i] = true
+	if _slot_c.has(i):
+		var sl: int = _slot_c[i]
+		(_cs_c[sl] as CollisionShape3D).disabled = true
+		_free_c.append(sl)
+		_slot_c.erase(i)
+		active_n = _slot_c.size() + _slot_b.size()
+
+# 长回来：下一个物理帧重新挑碰撞体
+func restore_cyl(i: int) -> void:
+	broken.erase(i)
+	_last = Vector3.INF
+
+# 测试（规格15 §5，同 UE CountObstaclesNear）：A–B 这条线段两侧 width 米内（水平）有几个障碍（不算圆柱 except_i；断了的树不算；长方体按外接圆）
+func count_near(a: Vector3, b: Vector3, width: float, except_i: int) -> int:
+	var a2 := Vector2(a.x, a.z)
+	var b2 := Vector2(b.x, b.z)
+	var pad := width + 8.0
+	var seen := {}
+	var n := 0
+	for gx in range(floori((minf(a2.x, b2.x) - pad) / CELL), floori((maxf(a2.x, b2.x) + pad) / CELL) + 1):
+		for gy in range(floori((minf(a2.y, b2.y) - pad) / CELL), floori((maxf(a2.y, b2.y) + pad) / CELL) + 1):
+			var cell: Variant = _grid.get(Vector2i(gx, gy))
+			if cell == null:
+				continue
+			for x in cell:
+				var idx: int = x
+				if seen.has(idx) or idx == except_i or (idx >= 0 and broken.has(idx)):
+					continue
+				seen[idx] = true
+				var c: Vector2
+				var rr: float
+				if idx >= 0:
+					c = Vector2(cyl[idx * 6], cyl[idx * 6 + 1])
+					rr = cyl[idx * 6 + 3]
+				else:
+					var o := (-1 - idx) * 8
+					c = Vector2(box[o], box[o + 1])
+					rr = Vector2(box[o + 3], box[o + 4]).length()
+				if c.distance_to(Geometry2D.get_closest_point_to_segment(c, a2, b2)) - rr < width:
+					n += 1
+	return n
+
 func _release_all() -> void:
 	for cs in _cs_c:
 		(cs as CollisionShape3D).disabled = true
@@ -156,7 +223,7 @@ func refresh(p: Vector3) -> void:
 			for x in cell:
 				var idx: int = x
 				if idx >= 0:
-					if want_c.has(idx):
+					if want_c.has(idx) or broken.has(idx):
 						continue
 					var o := idx * 6
 					var dd := q.distance_to(Vector2(cyl[o], cyl[o + 1])) - cyl[o + 3]

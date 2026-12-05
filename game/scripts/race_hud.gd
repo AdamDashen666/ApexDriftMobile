@@ -2,12 +2,12 @@ class_name RaceHud
 extends RefCounted
 # 检查点 HUD（规格14 §1.13）：Ui._draw_hud 调 draw()，小地图 Ui._minimap 调 minimap_gates()。只读 main.score.race（RaceGates）和 main.area（RaceArea）。
 # - 屏幕边上指向下一个门的箭头和距离（门在画面里时画在门上方）；hidden 的点区（折返点）没有三维门标，箭头和距离照常；
-# - 错过门：“错过检查点，请返回”；没碰折返点就过终点线：“还没到折返点，这圈不算”；
+# - 错过门：“错过检查点 · 复位回到检查点前”；有路线引导的图上偏离路线 3 秒：“偏离赛道 · 复位回到赛道”（route_guide.gd）；没碰折返点就过终点线：“还没到折返点，这圈不算”；
 # - 出界：“离开比赛区域”+ 5 秒倒计时（所有模式）；落水 / 掉落 / 出界复位的提示走 Ui.show_callout（main._auto_reset）；
 # - 小地图：各门画成点，下一个门高亮。
 # 操作说明里的“检查点”一段：HELP_LINE（Ui._draw_help 用）。
 
-const HELP_LINE := "检查点：竞速要先碰到折返点（小地图上的点）再冲过终点线才算一圈，抄近路也算；R 回最后过的门"
+const HELP_LINE := "检查点：竞速要先碰到折返点（小地图上的点）再冲过终点线才算一圈，抄近路也算；R 回最近的赛道"
 const NOTE_MS := 2500
 const EDGE := 70.0
 const BANNER_Y := 252.0       # 横幅文字基线（框 y −30 … +12）
@@ -32,7 +32,12 @@ static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
 		var hidden_next := rg.next > 0 and rg.cp.ghide[rg.next] == 1
 		_banner(ui, "还没到折返点，这圈不算" if hidden_next else "还有检查点没过，这圈不算", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	elif rg.miss:
-		_banner(ui, "错过检查点，请返回", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
+		_banner(ui, "错过检查点 · 复位回到检查点前", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
+	else:
+		# 规格15 §4：有路线引导的图上离中线 60 m 以上超过 3 秒
+		var rgd: RouteGuide = main.get("route_guide")
+		if rgd != null and rgd.off_t > 3.0:
+			_banner(ui, "偏离赛道 · 复位回到赛道", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	var cam: Camera3D = main.get("cam")
 	if cam != null and rg.pos.is_finite():
 		_arrow(ui, cam, rg.next_pos(), rg.next_gap(), w, h)

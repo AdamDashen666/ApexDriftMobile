@@ -3,7 +3,7 @@ extends Node3D
 # 规格15 写实化（v2.15）在手机 / Mac 上的部分，World 的子节点（换图时跟着释放）：
 #   R1b 云影：全局着色器参数（Mats.CLOUD；地形、路、路肩、草、树、道具、远山都读），这里按天气设强度 / 云量 / 尺度，每帧推风吹的偏移；
 #   R2  雨丝：星汐湾雨夜。一个网格、一次绘制，位置全在顶点着色器里算（绕镜头的盒子里循环，按“雨速 − 镜头速度”拉长），进隧道（干区）淡出；
-#   R1d 暗角：HUD 下面一层乘法叠加（瓦片 GPU 上混合在片上做，几乎不费带宽）；
+#   R1d 暗角（Mac 再加胶片颗粒）：HUD 下面一层乘法叠加（瓦片 GPU 上混合在片上做，几乎不费带宽）；
 #   R7  楼窗室内：Mats.FACADE 的 interior 开关。
 # 只影响画面。World.set_weather / set_quality 调 apply()。Gfx.real = false（v2.14 的画面，A/B 截图）时 Gfx.real_look 全是 0，这里全关。
 # 云影和室内只在均衡档以上开（流畅档的手机本来就弱；UE 的极速档也不开）
@@ -44,7 +44,7 @@ func apply(w: World) -> void:
 	RenderingServer.global_shader_parameter_set(&"cloud_o", _cloud_o)
 	w._mat_param(&"interior", 1.0 if Gfx.real and q >= 1 else 0.0)
 	_rain_setup(float(rl["rain"]), rl["rain_wind"], q)
-	_vig_setup(float(rl["vig"]))
+	_vig_setup(float(rl["vig"]), float(rl["grain"]) if Desk.active else 0.0)
 
 func _exit_tree() -> void:
 	# 下一张图的天气设好之前不留上一张图的云影
@@ -157,7 +157,7 @@ static func _rain_mesh(n: int) -> ArrayMesh:
 	return m
 
 # ------------------------------------------------------------------ R1d 暗角
-func _vig_setup(k: float) -> void:
+func _vig_setup(k: float, grain: float) -> void:
 	if k <= 0.0:
 		if _vig != null:
 			_vig.visible = false
@@ -176,3 +176,4 @@ func _vig_setup(k: float) -> void:
 		_aspect = 0.0
 	_vig.visible = true
 	_vig_mat.set_shader_parameter(&"k", k)
+	_vig_mat.set_shader_parameter(&"grain", grain)

@@ -159,12 +159,14 @@ static func fog_base(wx: Dictionary, ap: float) -> Color:
 static var real := true
 
 # 按天气：cloud 云影强度（0 = 不开）、cover 云量、scale 一块云图多少米、wind 云影漂移（m/s，Godot x / z）；
-# rain 雨丝量（0–1）、rain_wind 雨的水平风（m/s）；vig 暗角。数值同 UE 的 ApexWeatherV215.cpp（训练场：夜间借黑潮午夜，其余借富士同序号）
+# rain 雨丝量（0–1）、rain_wind 雨的水平风（m/s）；vig 暗角、grain 胶片颗粒（只给 Mac）。数值同 UE 的 ApexWeatherV215.cpp（训练场：夜间借黑潮午夜，其余借富士同序号）
 static func real_look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictionary:
-	var l := {"cloud": 0.0, "cover": 0.35, "scale": 1100.0, "wind": Vector2.ZERO, "rain": 0.0, "rain_wind": Vector2.ZERO, "vig": 0.0}
+	var l := {"cloud": 0.0, "cover": 0.35, "scale": 1100.0, "wind": Vector2.ZERO, "rain": 0.0, "rain_wind": Vector2.ZERO, "vig": 0.0, "grain": 0.0}
 	if not real:
 		return l
-	l["vig"] = 0.32 if wx.get("night", false) else 0.25
+	var night: bool = wx.get("night", false)
+	l["vig"] = 0.32 if night else 0.25
+	l["grain"] = 0.06 if night else 0.035    # 只有 Mac 用（RealFx）
 	var m := map_id
 	var i := idx
 	if m == "TrainingPark":

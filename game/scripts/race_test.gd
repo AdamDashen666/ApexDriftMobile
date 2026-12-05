@@ -1,6 +1,6 @@
 class_name RaceTest
 extends RefCounted
-# --racetest（规格14 §1.15，无窗口；CI 用 --fixed-fps 120 跑）：检查点 / 计圈 / 进度 / 挪车 / 复位 / 出界 / 落水 / 掉落 / 越野 / 逆行 / 反作弊 / 碰撞池。
+# --racetest（规格14 §1.15，无窗口；CI 用 --fixed-fps 120 跑）：检查点 / 计圈 / 进度 / 挪车 / 复位 / 出界 / 落水 / 掉落 / 越野 / 逆行 / 反作弊 / 碰撞池 / 撞断树。
 # 门的个数、位置一律从 res://assets/data/checkpoints.json 来（K 个门，线门 / 点区）；过门的逻辑另用一套假的门（4 个线门 + 1 个点区）测。
 # 每项一行 “  ok   …” / “  FAIL …”，最后一行 “RACETEST PASS|FAIL fails=N”。
 
@@ -32,6 +32,8 @@ static func run(main: Node) -> void:
 	_air_accel()
 	await _offroad()
 	await _resets()
+	await _route_guide()
+	await _trees()
 	await _warps()
 	await _obstacles()
 	await _phys_wall()
@@ -750,15 +752,272 @@ static func _stop() -> void:
 		await m.get_tree().physics_frame
 	car.in_brake = 0.0
 
-# 车停在门 g 的位置上（复位后）：离门中心水平 < 2.5 m、车头朝门的方向、车速 ~0
-static func _at_gate(g: int) -> bool:
+# 竞速复位后（规格15 §3）：车在 main.reset_s 的赛道点上（横向不超过 4 m）、车头沿赛道、车速 ~0
+static func _on_track() -> bool:
 	var car: Car = m.car
-	var sc: Score = m.score
-	var cp := sc.race.cp
-	var p := car.global_position
-	var dh := Vector2(p.x - cp.gp[g].x, p.z - cp.gp[g].z).length()
-	var dy := absf(wrapf(car.heading() - cp.gate_yaw(g), -PI, PI))
-	return dh < 2.5 and dy < 0.1 and car.speed < 1.5
+	var tr: Track = (m.world as World).track
+	if float(m.reset_s) < 0.0:
+		return false
+	tr.query(car.global_position, -1)
+	var dy := absf(wrapf(car.heading() - tr.yaw_s(m.reset_s), -PI, PI))
+	return absf(tr.ds(tr.q_s, m.reset_s)) < 1.5 and absf(tr.q_lat) < 4.3 and dy < 0.12 and car.speed < 1.5
+
+# 路线引导（规格15 §4，route_guide.gd）：星汐湾（GameData 标了 guide）竞速里车前路面上画箭头（≥ 8 个）；
+# 摆到离中线 80 m 的地方停 3.5 秒 → 偏离计时 > 3 秒（HUD“偏离赛道”横幅用）、箭头淡出；回到路上清零。富士（没标）一个都不画
+static func _route_guide() -> void:
+	await _start_race(GameData.map_index("HoshishioBay"))
+	var car: Car = m.car
+	var rgd: RouteGuide = m.route_guide
+	var tr: Track = (m.world as World).track
+	await _frames(90)
+	var n_on := rgd.shown if rgd != null else -1
+	tr.query(car.global_position, -1)
+	var s0 := tr.q_s
+	# 找一处离所有路段都远（最近的样条点横向 > 70 m）的地方
+	var far := Vector3.INF
+	for k in 24:
+		for side in [1.0, -1.0]:
+			var ss := fposmod(s0 + float(k) * 40.0, tr.length)
+			var pt := tr.point(ss, float(side) * 80.0)
+			tr.query(pt, -1)
+			if absf(tr.q_lat) > 70.0:
+				far = pt
+				break
+		if far != Vector3.INF:
+			break
+	var off_t := -1.0
+	var n_off := -1
+	if far != Vector3.INF and rgd != null:
+		for i in 420:
+			car.teleport(far + Vector3(0, 2.0, 0), 0.0, Vector3.ZERO)
+			await m.get_tree().physics_frame
+		off_t = rgd.off_t
+		n_off = rgd.shown
+	var p_back := tr.point(s0, 0.0)
+	p_back.y = m._ground_y(p_back, 8.0, 30.0)
+	car.teleport(p_back + Vector3(0, 0.1, 0), tr.yaw_s(s0))
+	await _frames(5)
+	var off_back := rgd.off_t if rgd != null else -1.0
+	_ck(rgd != null and rgd.on and n_on >= 8 and far != Vector3.INF and off_t > 3.0 and n_off == 0 and off_back == 0.0,
+		"星汐湾路线引导：车前路面上 %d 个箭头（要 ≥ 8）；离路 80 m 停 3.5 秒后偏离计时 %.2f 秒（要 > 3）、箭头 %d 个（要 0）；回到路上计时 %.2f" % [n_on, off_t, n_off, off_back])
+	await _start_race(GameData.map_index("FujiSakura"))
+	await _frames(90)
+	_ck(rgd != null and not rgd.on and rgd.shown == 0, "富士（没标 guide）：不画路线箭头（%d 个）" % [rgd.shown if rgd != null else -1])
+
+# ------------------------------------------------------------------ 撞断树（规格15 §5，tree_break.gd；同 UE RaceTest 的 trees 组）
+# 富士竞速：先查障碍表和树的数据对得上（写了树种的圆柱抽样 ≥ 90 % 对上 trees.bin 里同种的树）；
+# 赛道边找一棵能断的树，从赛道中心那边正对着开过去（起点在树前 7 m，路上平、没有墙和别的障碍）：
+# 80 km/h、半油门撞上：要断（碰撞体撤掉、树藏起来、开始倒、有碎屑），车速只掉 0.5–14 km/h、0.3 秒后还有 > 50 km/h、车开到树后 > 2 m；
+# 放回发车位：全部长回来；10 km/h 慢慢撞同一棵：不断、车停在树前；60 km/h 撞樱花：不断（同 FH6）、车被挡在树前
+static func _trees() -> void:
+	await _start_race(GameData.map_index("FujiSakura"))
+	var car: Car = m.car
+	var tb: TreeBreak = m.trees
+	var pool: ObstaclePool = m.obstacles
+	var w: World = m.world
+	if tb == null or pool == null or not pool.ok:
+		_ck(false, "撞断树：没有 TreeBreak 或富士的障碍表")
+		return
+	var nc := pool.cyl.size() / 6
+	var named := 0
+	var matched := 0
+	for i in range(0, nc, maxi(1, nc / 3000)):
+		var kn := pool.cyl_kind(i)
+		if kn == "" or TreeBreak.kind_class(kn) == 1 or GameData.TREE_ORDER.find(kn) < 0:
+			continue
+		named += 1
+		tb.classify(i)
+		if tb.tree_of[i] >= 0:
+			matched += 1
+	_ck(named > 100 and matched >= named * 0.9, "富士障碍表写了树种的圆柱（抽样）%d 个，对上 trees.bin 里同种的树 %d 个（要 ≥ 90 %%）" % [named, matched])
+	var hz := float(Engine.physics_ticks_per_second)
+	var run := _tree_run(3, 7.0)
+	_ck(not run.is_empty(), "富士赛道边找到能开过去撞的（能断的）树：圆柱 %d" % [int(run[0]) if not run.is_empty() else -1])
+	if run.is_empty():
+		return
+	var ci: int = run[0]
+	var dir: Vector3 = run[2]
+	var base := Vector3(pool.cyl[ci * 6], pool.cyl[ci * 6 + 2], pool.cyl[ci * 6 + 1])
+	var rc := pool.cyl[ci * 6 + 3]
+	var b0 := tb.broken_n
+	car.locked = false
+	car.teleport((run[1] as Vector3) + Vector3(0, 0.1, 0), atan2(dir.z, dir.x), dir * (80.0 / 3.6))
+	var loss := -1.0
+	var v_before := 80.0
+	var v_after := -1.0
+	var k_hit := -1
+	var past := -1e9
+	var prev_v := 80.0
+	for k in int(1.6 * hz):
+		car.in_throttle = 0.5
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+		car.in_hand = false
+		await m.get_tree().physics_frame
+		var v := Vector2(car.linear_velocity.x, car.linear_velocity.z).length() * 3.6
+		if loss < 0.0 and tb.broken_n > b0:
+			loss = tb.last_loss_kmh
+			v_before = prev_v
+			k_hit = k
+		prev_v = v
+		if k_hit >= 0 and v_after < 0.0 and k - k_hit >= int(0.3 * hz):
+			v_after = v
+		past = maxf(past, (car.global_position - base).dot(dir))
+	var t := tb.tree_of[ci]
+	var hid := t >= 0 and w.tree_hidden.has(t)
+	_ck(pool.broken.has(ci) and hid and tb.falling_now() >= 1 and tb.debris_now() > 0 and past > 2.0,
+		"80 km/h 撞赛道边的树（圆柱 %d，粗 %.2f m，%s）：断了 %s、树藏起来 %s、倒着的树 %d 棵、碎屑 %d 片；车开到树后 %.1f m"
+		% [ci, rc * 2.0, pool.cyl_kind(ci) if pool.cyl_kind(ci) != "" else "?", pool.broken.has(ci), hid, tb.falling_now(), tb.debris_now(), past])
+	_ck(loss >= 0.5 and loss <= TreeBreak.LOSS_MAX_KMH + 0.01 and v_after > 50.0,
+		"撞之前 %.1f km/h，撞树掉了 %.1f km/h（要 0.5–%.0f），0.3 秒后 %.1f km/h" % [v_before, loss, TreeBreak.LOSS_MAX_KMH, v_after])
+	car.in_throttle = 0.0
+	await _stop()
+	m.place_at_start()
+	await _frames(2)
+	_ck(not pool.broken.has(ci) and not (t >= 0 and w.tree_hidden.has(t)) and tb.falling_now() == 0 and tb.broken_at.is_empty(),
+		"放回发车位：撞断的树全部长回来、倒着的树收掉")
+	# 10 km/h 慢慢撞同一棵：撞不断，车停在树前
+	var at := base - dir * (3.4 + rc)
+	var zy := _gy(at, base.y)
+	at.y = zy if not is_nan(zy) else base.y
+	car.teleport(at + Vector3(0, 0.1, 0), atan2(dir.z, dir.x), dir * (10.0 / 3.6))
+	b0 = tb.broken_n
+	var maxv := 0.0
+	for k in int(2.0 * hz):
+		var v := Vector2(car.linear_velocity.x, car.linear_velocity.z).length() * 3.6
+		car.in_throttle = 0.25 if v < 9.0 else 0.0
+		car.in_steer = 0.0
+		await m.get_tree().physics_frame
+		maxv = maxf(maxv, v)
+	var past2 := (car.global_position - base).dot(dir)
+	_ck(not pool.broken.has(ci) and tb.broken_n == b0 and past2 < -1.0,
+		"10 km/h 撞同一棵（最高 %.1f km/h，门槛 %.0f）：没断、车停在树前 %.1f m" % [maxv, TreeBreak.BREAK_KMH, -past2])
+	car.in_throttle = 0.0
+	# 60 km/h 撞樱花：撞不断
+	var run2 := _tree_run(2, 7.0)
+	if run2.is_empty():
+		print("  skip 富士赛道边没有能开过去撞的樱花")
+	else:
+		var cj: int = run2[0]
+		var d2: Vector3 = run2[2]
+		var base2 := Vector3(pool.cyl[cj * 6], pool.cyl[cj * 6 + 2], pool.cyl[cj * 6 + 1])
+		b0 = tb.broken_n
+		car.teleport((run2[1] as Vector3) + Vector3(0, 0.1, 0), atan2(d2.z, d2.x), d2 * (60.0 / 3.6))
+		for k in int(1.6 * hz):
+			car.in_throttle = 0.3
+			car.in_steer = 0.0
+			await m.get_tree().physics_frame
+		var p3 := (car.global_position - base2).dot(d2)
+		var t2 := tb.tree_of[cj]
+		_ck(not pool.broken.has(cj) and not (t2 >= 0 and w.tree_hidden.has(t2)) and tb.broken_n == b0 and p3 < -1.0,
+			"60 km/h 撞樱花（圆柱 %d，%s）：没断（同 FH6，樱花撞不断）、车被挡在树前 %.1f m" % [cj, GameData.TREE_ORDER[int(w.tree_data[t2 * 8 + 5])] if t2 >= 0 else "?", -p3])
+	car.in_throttle = 0.0
+	await _stop()
+	tb.restore_all()
+
+# 赛道边找一棵分类为 want（3 能断 / 2 不能断、要对得上树）的树，能从赛道中心那边正对着开过去（同 UE FindTreeRun）：
+# 赛道每 20 m、两侧 14 m 处 9 m 内最近的；起点在树前 back 米、在比赛区域里；车后 3 m 到树后 9 m 每米量一次地面（跟两头连线差 < 0.5 m、坡 < 20 %，树干那段不量）；
+# 车身高度三条横着的射线碰不到墙、护栏碰撞带这类东西；两侧 2.6 m 内没有别的障碍。返回 [圆柱, 起点, 方向]，找不到返回 []
+static func _tree_run(want: int, back: float) -> Array:
+	var pool: ObstaclePool = m.obstacles
+	var w: World = m.world
+	var tr: Track = w.track
+	var cp: Checkpoints = (m.score as Score).race.cp
+	var ss := 0.0
+	while ss < tr.length:
+		var p := tr.point(ss, 0.0)
+		var yw := tr.yaw_s(ss)
+		var rt := Vector3(-sin(yw), 0.0, cos(yw))
+		ss += 20.0
+		for side in [1.0, -1.0]:
+			var ci := _cyl_near(p + rt * (14.0 * float(side)), 9.0, want)
+			if ci < 0:
+				continue
+			var base := Vector3(pool.cyl[ci * 6], pool.cyl[ci * 6 + 2], pool.cyl[ci * 6 + 1])
+			var rc := pool.cyl[ci * 6 + 3]
+			var a := Vector3(base.x - p.x, 0.0, base.z - p.z)
+			if a.length() < 0.5:
+				continue
+			a = a.normalized()
+			var start := base - a * back
+			if cp != null and cp.out_m(start) > 0.0:
+				continue
+			var from := start - a * 3.0
+			var to := base + a * 9.0
+			var ln := Vector2(to.x - from.x, to.z - from.z).length()
+			var z0 := _gy(from, base.y)
+			var z1 := _gy(to, base.y)
+			if is_nan(z0) or is_nan(z1) or absf(z1 - z0) > ln * 0.2:
+				continue
+			var flat := true
+			for di in range(1, int(ln)):
+				var q := from + a * float(di)
+				if Vector2(q.x - base.x, q.z - base.z).length() < rc + 0.4:
+					continue
+				var zq := _gy(q, base.y)
+				if is_nan(zq) or absf(zq - lerpf(z0, z1, float(di) / ln)) > 0.5:
+					flat = false
+					break
+			if not flat or absf(lerpf(z0, z1, (back + 3.0) / ln) - base.y) > 1.5:
+				continue
+			if pool.count_near(from, to, 2.6, ci) > 0:
+				continue
+			if not _clear_path(from, base, a, rc, z0, z1, ln):
+				continue
+			var zs := _gy(start, base.y)
+			return [ci, Vector3(start.x, zs if not is_nan(zs) else base.y, start.z), a]
+	return []
+
+# 离 p 最近（水平，maxd 内）、分类 = want 的圆柱（want = 2 时还要对得上树：樱花，不是对不上实例的“硬的树”）
+static func _cyl_near(p: Vector3, maxd: float, want: int) -> int:
+	var tb: TreeBreak = m.trees
+	var pool: ObstaclePool = m.obstacles
+	var best := maxd
+	var hit := -1
+	for gx in range(floori((p.x - maxd) / ObstaclePool.CELL), floori((p.x + maxd) / ObstaclePool.CELL) + 1):
+		for gz in range(floori((p.z - maxd) / ObstaclePool.CELL), floori((p.z + maxd) / ObstaclePool.CELL) + 1):
+			var cell: Variant = pool._grid.get(Vector2i(gx, gz))
+			if cell == null:
+				continue
+			for x in cell:
+				var i: int = x
+				if i < 0 or pool.broken.has(i):
+					continue
+				var d := Vector2(pool.cyl[i * 6] - p.x, pool.cyl[i * 6 + 1] - p.z).length()
+				if d >= best or tb.classify(i) != want or (want == 2 and tb.tree_of[i] < 0):
+					continue
+				best = d
+				hit = i
+	return hit
+
+# 往下打射线找地面（yref 上 20 m 到下 40 m；不算车；打不到返回 NAN）
+static func _gy(p: Vector3, yref: float) -> float:
+	var q := PhysicsRayQueryParameters3D.create(Vector3(p.x, yref + 20.0, p.z), Vector3(p.x, yref - 40.0, p.z), 1)
+	q.exclude = [(m.car as Car).get_rid()]
+	var h := (m.world as World).get_world_3d().direct_space_state.intersect_ray(q)
+	return (h["position"] as Vector3).y if not h.is_empty() else NAN
+
+# 车身高度（地面上 0.6 m）、车身中线和两侧 ±1 m 三条横着的射线：起点后 3 m → 树干前、树干后 → 树后 9 m 都碰不到东西（碰撞池的障碍另查，这里不算）
+static func _clear_path(from: Vector3, base: Vector3, a: Vector3, rc: float, z0: float, z1: float, ln: float) -> bool:
+	var space := (m.world as World).get_world_3d().direct_space_state
+	var rt := Vector3(-a.z, 0.0, a.x)
+	var ex: Array[RID] = [(m.car as Car).get_rid(), (m.obstacles as ObstaclePool)._body.get_rid()]
+	var dt := Vector2(base.x - from.x, base.z - from.z).length()
+	for off in [-1.0, 0.0, 1.0]:
+		for sg in [[0.0, dt - rc - 0.05], [dt + rc + 0.3, ln]]:
+			var d0: float = sg[0]
+			var d1: float = sg[1]
+			if d1 <= d0:
+				continue
+			var p0 := from + a * d0 + rt * float(off)
+			var p1 := from + a * d1 + rt * float(off)
+			p0.y = lerpf(z0, z1, d0 / ln) + 0.6
+			p1.y = lerpf(z0, z1, d1 / ln) + 0.6
+			var q := PhysicsRayQueryParameters3D.create(p0, p1, 1)
+			q.exclude = ex
+			if not space.intersect_ray(q).is_empty():
+				return false
+	return true
 
 static func _resets() -> void:
 	var mi := GameData.map_index("FujiSakura")
@@ -776,27 +1035,71 @@ static func _resets() -> void:
 	await _frames(3)
 	var s: Array = (m.world as World).meta["start"]
 	_ck(not rg.started and car.global_position.distance_to(Vector3(float(s[0]), float(s[1]), float(s[2]))) < 1.0, "还没出发时按复位：回发车位")
-	# 过门 0 出发；开到别处按 R：回门 0（门中心、朝 d、车速 0）
+	# 过门 0 出发；开到别处（路边 3 m）按 R：回离车最近的赛道点（规格15 §3：横向保留、朝赛道、车速 0），进度不变，最后过的门还是 0
 	var ok: bool = await _cross(0)
 	await _stop()
+	var tr: Track = (m.world as World).track
 	var mid := cp.prog_to_s(cp.R[0] + cp.seg[0] * 0.4)
-	var q := (m.world as World).track.point(mid, 3.0)
+	var q := tr.point(mid, 3.0)
 	q.y = m._ground_y(q, 8.0, 30.0)
 	car.teleport(q + Vector3(0, 0.1, 0), 0.0, Vector3(20, 0, 0))
 	await _frames(5)
+	var lp0 := rg.progress(1)
 	m._on_action("reset")
 	await _frames(4)
-	_ck(ok and rg.started and rg.last == 0 and _at_gate(0), "出发后在别处按复位：回最后过的门 0（门中心、朝 d、车速 %.1f）" % car.speed)
-	# 碰到折返点（门 1 …）后按 R：回那个门
+	_ck(ok and rg.started and rg.last == 0 and _on_track() and absf(tr.ds(m.reset_s, mid)) < 6.0 and absf(rg.progress(1) - lp0) < 1.0,
+		"出发后在路边按复位：回最近的赛道点（离摆的地方 %.1f m，车速 %.1f），进度不变（%.1f → %.1f），最后过的门还是 0" % [tr.ds(m.reset_s, mid), car.speed, lp0, rg.progress(1)])
+	# 错过检查点（规格15 §3）：车摆到门 1 后面 90 m 的赛道上，判出错过后按 R → 放回门 1 前 30 m（main.MISS_BACK_M），门状态和进度不变
+	var s_miss := fposmod(cp.gs[1] + RaceGates.MISS_M + 30.0, cp.L)
+	car.teleport(tr.point(s_miss, 0.0) + Vector3(0, 0.1, 0), tr.yaw_s(s_miss))
+	await _frames(10)
+	var missed := rg.miss
+	lp0 = rg.progress(1)
+	m._on_action("reset")
+	await _frames(4)
+	var back := tr.ds(cp.gs[1], m.reset_s)
+	var zone_d := 99.0
+	if cp.gzone[1] == 1:
+		zone_d = Vector2(car.global_position.x - cp.gp[1].x, car.global_position.z - cp.gp[1].z).length() - cp.gr[1]
+	_ck(missed and not rg.miss and rg.last == 0 and rg.next == 1 and _on_track() and back > 29.0 and back < 250.0 and zone_d > 5.0 and absf(rg.progress(1) - lp0) < 1.0,
+		"错过门 1（摆到门后 %.0f m，判出错过 %s）按复位：放回门前 %.0f m（点区时在圈外 %.0f m），下一个门还是 1，进度不变（%.1f → %.1f）" % [RaceGates.MISS_M + 30.0, missed, back, zone_d, lp0, rg.progress(1)])
+	# 碰到折返点（门 1 …）后按 R：回最近的赛道点
 	var all_ok := true
 	for g in range(1, cp.k):
 		var okg: bool = await _cross(g)
 		all_ok = all_ok and okg
 	await _stop()
+	lp0 = rg.progress(1)
 	m._on_action("reset")
 	await _frames(4)
 	var lastg := cp.k - 1
-	_ck(all_ok and rg.last == lastg and rg.next == 0 and _at_gate(lastg), "过了门 1…%d 后按复位：回门 %d（下一个门是门 0）" % [lastg, lastg])
+	_ck(all_ok and rg.last == lastg and rg.next == 0 and _on_track() and absf(rg.progress(1) - lp0) < 1.0,
+		"过了门 1…%d 后按复位：回最近的赛道点，最后过的门还是 %d（下一个门是门 0），进度不变（%.1f → %.1f）" % [lastg, lastg, lp0, rg.progress(1)])
+	# 离开路面开到别的路段（路边 35 m、沿赛道往前 400 m）再按 R：最近点比锚往前超过 60 m → 放回锚（最后一次在路附近的地方，规格15 §3）
+	var s_anchor: float = sc.road_s
+	var s_far := fposmod(s_anchor + 400.0, tr.length)
+	var placed := false
+	for side in [1.0, -1.0]:
+		var fp := tr.point(s_far, 35.0 * side)
+		fp.y = m._ground_y(fp, 80.0, 160.0)
+		if cp.out_m(fp) > 0.0 or (cp.has_water and fp.y < cp.water_y + 1.0):
+			continue
+		tr.query(fp, -1)
+		if absf(tr.ds(tr.q_s, s_far)) > 15.0 or absf(tr.q_lat) < 25.0:
+			continue
+		car.teleport(fp + Vector3(0, 0.3, 0), tr.yaw_s(s_far))
+		placed = true
+		break
+	if placed:
+		await _frames(40)
+		var s_a: float = sc.road_s
+		lp0 = rg.progress(1)
+		m._on_action("reset")
+		await _frames(4)
+		_ck(absf(s_a - s_anchor) < 0.5 and _on_track() and absf(tr.ds(m.reset_s, s_anchor)) < 1.0 and rg.last == lastg and absf(rg.progress(1) - lp0) < 1.0,
+			"路边 35 m、往前 400 m 按复位：放回锚（样条 %.0f m，要 %.0f m），进度不变（%.1f → %.1f）" % [m.reset_s, s_anchor, lp0, rg.progress(1)])
+	else:
+		print("  skip 锚：往前 400 m 的路边摆不出来（出界 / 水里 / 离别的路段更近）")
 	# 下面的自动复位：测试脚本直接控车（external）时平时不自动复位，这里打开
 	m.area_force = true
 	var area: RaceArea = m.area
@@ -826,7 +1129,7 @@ static func _resets() -> void:
 			t_out = float(k + 1) / 120.0
 			break
 	await _frames(3)
-	_ck(left2 > 2.8 and left2 < 3.2 and cancel_ok and t_out > 4.9 and t_out < 5.2 and _at_gate(lastg), "出界：区域外 2 秒时倒计时还剩 %.1f 秒，回到区域里取消 %s，再出去 %.2f 秒后复位回门 %d" % [left2, cancel_ok, t_out, lastg])
+	_ck(left2 > 2.8 and left2 < 3.2 and cancel_ok and t_out > 4.9 and t_out < 5.2 and _on_track() and rg.last == lastg, "出界：区域外 2 秒时倒计时还剩 %.1f 秒，回到区域里取消 %s，再出去 %.2f 秒后复位回最近的赛道点（门状态不变）" % [left2, cancel_ok, t_out])
 	# 越出区域超过 hard_m：立即复位
 	var hy := _pad_top(60.0, [Vector2(ax + cp.hard_m + 20.0, ctr.y)])
 	_plate("HardPad", Vector3(ax + cp.hard_m + 40.0, hy - 1.0, ctr.y), Vector3(60.0, 2.0, 40.0), false)
@@ -840,7 +1143,7 @@ static func _resets() -> void:
 			t_h = k + 1
 			break
 	await _frames(3)
-	_ck(t_h > 0 and t_h <= 3 and _at_gate(lastg), "越出区域 %.0f m（hard_m %.0f）：%d 个物理帧内复位回门" % [cp.hard_m + 20.0, cp.hard_m, t_h])
+	_ck(t_h > 0 and t_h <= 3 and _on_track() and rg.last == lastg, "越出区域 %.0f m（hard_m %.0f）：%d 个物理帧内复位回最近的赛道点" % [cp.hard_m + 20.0, cp.hard_m, t_h])
 	# 落水：水面下 3 m 的测试平台上，车中心比水面低 0.5 m 以上连续 1 秒复位；在水里有水的阻力
 	if cp.has_water:
 		# 有地形（素材那一路的 World.terrain_height）时直接放在区域里最深的水底（地形就是湖底）；没有地形时用水面下 3 m 的测试平台
@@ -863,12 +1166,12 @@ static func _resets() -> void:
 				t_w = float(k + 34) / 120.0
 				break
 		await _frames(3)
-		_ck(dv > 3.0 + 0.02 * 20.0 * 20.0 and t_w > 0.95 and t_w < 1.25 and _at_gate(lastg), "落水：水面下 3 m，水的阻力减速 %.1f m/s²（30 m/s 起），%.2f 秒后复位回门" % [dv, t_w])
+		_ck(dv > 3.0 + 0.02 * 20.0 * 20.0 and t_w > 0.95 and t_w < 1.25 and _on_track() and rg.last == lastg, "落水：水面下 3 m，水的阻力减速 %.1f m/s²（30 m/s 起），%.2f 秒后复位回最近的赛道点" % [dv, t_w])
 	# 掉落：低于 floor_z 立即复位
 	var n_f := int(area.resets.get("fall", 0))
 	car.teleport(Vector3(ctr.x, cp.floor_y - 5.0, ctr.y), 0.0)
 	await _frames(3)
-	_ck(int(area.resets.get("fall", 0)) > n_f and _at_gate(lastg), "掉落：低于 floor_z（%.1f）立即复位回门" % cp.floor_y)
+	_ck(int(area.resets.get("fall", 0)) > n_f and _on_track() and rg.last == lastg, "掉落：低于 floor_z（%.1f）立即复位回最近的赛道点" % cp.floor_y)
 	m.area_force = false
 	# 翻车 2.2 秒：自动复位回门（main 只在玩家开车时判，这一段让 main 照常处理：external 关掉）
 	var fy := _pad_top(301.0, [ctr])
@@ -877,15 +1180,17 @@ static func _resets() -> void:
 	car.teleport(Vector3(ctr.x, fy + 0.5, ctr.y), 0.0)
 	await _frames(3)
 	car.global_transform = Transform3D(Basis(Vector3(1, 0, 0), PI), Vector3(ctr.x, fy + 2.0, ctr.y))
+	var tp0 := car.teleports
 	m.external = false
 	var t_f := -1.0
 	for k in int(5.0 * 120.0):
 		await m.get_tree().physics_frame
-		if _at_gate(lastg):
+		if car.teleports > tp0:
 			t_f = float(k + 1) / 120.0
 			break
+	await _frames(3)
 	m.external = true
-	_ck(t_f > 2.0 and t_f < 3.5, "翻车：车顶着地 %.2f 秒后自动复位回门 %d" % [t_f, lastg])
+	_ck(t_f > 2.0 and t_f < 3.5 and _on_track() and rg.last == lastg, "翻车：车顶着地 %.2f 秒后自动复位回最近的赛道点" % t_f)
 	# 跑完一圈：过门 0 = 完成一圈（这一圈超过 15 秒才算）
 	var lap0 := sc.lap
 	while sc.lap_t < 15.5:

@@ -70,6 +70,7 @@ var lap := 1:                 # 当前第几圈（1 起）
 		Guard.shadow_set("lap", lap)
 var laps_total := 0           # 联机竞速 3；0 = 不按圈数结束
 var finished := false
+var road_s := -1.0            # 规格15 §3 竞速复位的锚：最后一次“在路附近”时的样条位置（米，−1 = 还没有）
 const GRACE := 2.4
 const ZONE_K := 1.25          # 漂移区
 const CLIP_K := 1.65          # 漂移区里的贴弯点
@@ -96,6 +97,7 @@ func verify() -> bool:
 
 func reset() -> void:
 	total = 0
+	road_s = -1.0
 	best = 0
 	current = 0.0
 	mult = 1.0
@@ -178,6 +180,8 @@ func update(dt: float, car: Car, track: Track, free: bool) -> void:
 		var off := free and absf(track.q_lat) > 11.5
 		# 在路附近（规格14 §1.9 / §1.10）：离中线 12 m 以内；车轮压在路面上时放宽到 20 m（黑潮的样条在发夹里偏离路面中线最多 8 m）
 		var near := absf(track.q_lat) <= RaceGates.NEAR_M or (car.road_wheels >= 2 and absf(track.q_lat) <= RaceGates.NEAR_ROAD_M)
+		if near:
+			road_s = track.q_s
 		# 逆行：沿切线的速度分量 < −0.35 × 车速（车速阈值两端统一成 UE 的 18 km/h）
 		var tan_wrong := not free and car.kmh > RaceGates.WRONG_KMH and (vel.x * track.q_dir.x + vel.z * track.q_dir.y) < -0.35 * car.speed
 		race_check(track, car, free)

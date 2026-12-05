@@ -24,7 +24,8 @@ const MAPS := [
 	{"id": "GinreiPass", "name": "银岭峠", "en": "GINREI PASS", "region": "日本 · 北阿尔卑斯雪山", "seal": "嶺", "tag": "五连发夹爬上雪墙回廊，绕冰湖、穿隧道、走螺旋桥下山", "km": "6.5", "diff": 4, "accent": Color(0.62, 0.83, 1.0),
 		"weathers": ["晴空雪原", "雪山黄昏", "飘雪阴天"], "wdesc": ["阿尔卑斯式晴空，雪峰通透", "粉紫晚霞把雪坡染红", "细雪纷飞，抓地不受影响"], "wicon": ["sun", "sunset", "cloud"]},
 	{"id": "HoshishioBay", "name": "星汐湾", "en": "HOSHISHIO BAY", "region": "日本 · 太平洋港湾城市", "seal": "港", "tag": "霓虹街区、环形匝道上高架、跨海斜拉桥与海底隧道", "km": "6.2", "diff": 3, "accent": Color(1.0, 0.25, 0.64),
-		"weathers": ["星夜霓虹", "雨夜", "蓝调黄昏"], "wdesc": ["晴夜银河与满城灯火", "湿路倒映霓虹，抓地不受影响", "天色深蓝，楼灯初上"], "wicon": ["moon", "rain", "sunset"]},
+		"weathers": ["星夜霓虹", "雨夜", "蓝调黄昏"], "wdesc": ["晴夜银河与满城灯火", "湿路倒映霓虹，抓地不受影响", "天色深蓝，楼灯初上"], "wicon": ["moon", "rain", "sunset"],
+		"guide": true},   # 规格15 §4：车前路面上画路线引导箭头（route_guide.gd；城市图路口多、不好认路）
 ]
 
 # 名称, 线性颜色, 金属感, 粗糙度, 色块

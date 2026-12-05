@@ -348,6 +348,8 @@ var water_wheels := 0        # 这一步压在水面上的车轮数（水面支�
 var lava_wheels := 0         # 这一步压在越野地面（不在水下）上的车轮数（地板是岩浆看它）
 var _water_k := 1.0          # 水上的极速倍率（按压在水面上的车轮平均），乘进 it_top
 var _pending_w := Vector3.ZERO
+var _tree_k := 1.0           # 规格15 §5 撞断树（tree_break.gd → tree_hit）：下一个物理步开头水平车速乘它、横摆角速度加 _tree_w
+var _tree_w := 0.0
 
 # ---- 自动漂移
 var auto: AutoRun = null
@@ -579,6 +581,8 @@ func reset_state() -> void:
 	_spring_vy = 0.0
 	_bar_hit = 0.0
 	_ice_ramp = 0.0
+	_tree_k = 1.0
+	_tree_w = 0.0
 
 # 联机道具：去掉身上所有效果（换局、回房间）
 func clear_items() -> void:
@@ -644,6 +648,18 @@ func cleanse_bad() -> void:
 	if stun_mul < 0.01:
 		stun_t = 0.0
 		stun_mul = 1.0
+
+# 规格15 §5 撞断树（tree_break.gd；同 UE ApplyTreeHit）：树的碰撞体已经撤掉，物理不会撞上；这里只扣一点水平车速
+# （frac × 车速，最多 max_kmh），偏心撞（side：树在车头右侧 > 0、左侧 < 0，−1…1）车头往树那边偏 yaw_kick × (0.4 + 0.6 × 粗细) rad/s。
+# 下一个物理步开头施加；返回扣掉的 km/h
+func tree_hit(frac: float, max_kmh: float, size_n: float, side: float, yaw_kick_r: float) -> float:
+	var sp := Vector2(linear_velocity.x, linear_velocity.z).length() * _tree_k
+	if sp < 1.0:
+		return 0.0
+	var dv := minf(sp * clampf(frac, 0.0, 0.5), max_kmh / 3.6)
+	_tree_k *= (sp - dv) / sp
+	_tree_w -= side * yaw_kick_r * (0.4 + 0.6 * size_n)
+	return dv * 3.6
 
 # 一次性横摆角速度 rad/s（Godot 绕 +Y，正 = 左转），下一个物理步末尾加上（碰碰车、静电这类不算中招的甩一下）
 func yaw_kick(rate: float) -> void:
@@ -1031,6 +1047,12 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 		st.transform = _pending_xf
 		st.linear_velocity = _pending_vel
 		st.angular_velocity = _pending_w
+	if _tree_k < 1.0 or _tree_w != 0.0:
+		var tv := st.linear_velocity
+		st.linear_velocity = Vector3(tv.x * _tree_k, tv.y, tv.z * _tree_k)
+		st.angular_velocity += Vector3(0.0, _tree_w, 0.0)
+		_tree_k = 1.0
+		_tree_w = 0.0
 	if it_zip and _st_on:
 		it_zip = false                   # 滑索期间中招：脱钩掉下来，再中招（规格14 §8.1；中招在下面 _tick_effects 里照常施加）
 	var dt := minf(st.step, 0.02)

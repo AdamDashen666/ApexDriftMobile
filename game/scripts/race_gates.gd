@@ -2,7 +2,7 @@ class_name RaceGates
 extends RefCounted
 # 自己这辆车的检查点状态（规格14 §1.3–§1.6、§1.9、§1.11、§1.13；各端只判自己的车）。Score 持有一份（score.race）：
 # 竞速模式（score.laps_total > 0）、不是游乐场、这张图有门（Track.cp，K ≥ 2）时 on。每个物理帧 Score.update 调 step()；
-# 复位（main.reset_car / 自动复位）调 put()：进度回到 R_k（§1.6）。挪车（瞬移、时光弹、tp_fwd / tp_back、黑洞……）先 warp_s() 算位置、
+# 复位（main.reset_car / 自动复位）：还没出发调 put()，出发后放到最近的赛道点再调 keep()（规格15 §3：进度不变）。挪车（瞬移、时光弹、tp_fwd / tp_back、黑洞……）先 warp_s() 算位置、
 # 放好车后 warp_done()，swap 放好车后 take_over()：进度接着算（§1.5，按目标进度 p* 反推 b_ref，挪完那一刻进度正好是 p*）。
 # 车中心 = 车辆记录里的位置（Godot car.global_position，车底中心）。门的个数、位置全看数据（K 个门，线门 / 点区都支持）。
 
@@ -146,6 +146,13 @@ func _put_prog(lp: float, p: Vector3, teleports: int) -> void:
 	put(g, true, p, teleports)
 	var den := maxf(1.0 - (l - cp.R[g]) / cp.seg[g], KEEP_MIN_DEN)
 	b_ref = maxf(cp.gap(next, p) / den, 1.0)
+
+# 竞速复位之后（规格15 §3，v2.15）：车已经放到最近的赛道点；进度不变——lp = 复位前这一圈里的进度（progress(1)），
+# 按它定最后过的门、反推 b_ref（同挪车 §1.5），复位不会跨门、进度也不跳
+func keep(lp: float, p: Vector3, teleports: int) -> void:
+	if not on or not started:
+		return
+	_put_prog(lp, p, teleports)
 
 # swap（§1.11）：车已经放到对方的位置；接过对方的比赛状态（他车辆记录里的圈数和进度，按 R_k 算出他最后过的门），
 # 进度接着对方的进度算（§1.5：p* = 对方的进度）

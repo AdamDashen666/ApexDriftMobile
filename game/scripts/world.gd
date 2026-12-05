@@ -48,6 +48,9 @@ const LEAF_A2C_R := 0.0
 var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
 var _tree_lod_used := 0.0
+var tree_hidden := {}                   # 规格15 §5 撞断了藏起来的树（tree_data 序号 -> true；tree_break.gd 管）：近处低模不画、中格 impostor 里缩成 0
+var _mid_cells := {}                    # 中格 Vector2i -> [MultiMeshInstance3D, 树的序号表]（藏树时找实例）
+var _imp_rect: Array = []
 var imp_mid: ShaderMaterial
 var imp_far: ShaderMaterial
 # 地形块和树的节点各放在一个容器下面（不是 World 的直接子节点）：按子节点遍历、改可见距离的代码（掉帧兜底等）不会把分级的互补关系改乱
@@ -655,6 +658,9 @@ func _trees(dir: String) -> void:
 	var rect: Array = []
 	for a in GameData.atlas:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
+	_imp_rect = rect
+	tree_hidden.clear()
+	_mid_cells.clear()
 	var mids := {}
 	var fars := {}
 	var sps := {}
@@ -680,6 +686,7 @@ func _trees(dir: String) -> void:
 		var mi := _imp_cell(mids[k], k, TREE_MID, false, cross, rect)
 		mi.custom_aabb = AABB(Vector3(-TREE_MID * 0.5, mid_y - mid_h, -TREE_MID * 0.5), Vector3(TREE_MID, 2.0 * mid_h, TREE_MID))
 		mi.visibility_range_end = mid_r
+		_mid_cells[k] = [mi, mids[k]]
 	for k in fars:
 		var mi := _imp_cell(fars[k], k, TREE_FAR, true, cross, rect)
 		mi.visibility_range_end = far_r + TREE_FAR * 0.75
@@ -700,10 +707,7 @@ func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, re
 		var b: int = ids[q] * 8
 		var sp := int(tree_data[b + 5])
 		var r: Array = rect[sp]
-		var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
-		var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
-		var bs := Basis(Vector3.UP, -tree_data[b + 3]) * Basis.from_scale(Vector3(r[0] * sc, r[1] * sc, r[0] * sc))
-		mm.set_instance_transform(q, Transform3D(bs, pos))
+		mm.set_instance_transform(q, _imp_xf(ids[q], far, ctr, rect))
 		mm.set_instance_color(q, _tint(sp, int(tree_data[b + 6]), fposmod(tree_data[b] * 0.37 + tree_data[b + 1] * 0.71, 1.0)))
 		mm.set_instance_custom_data(q, r[2])
 	var mi := MultiMeshInstance3D.new()
@@ -714,6 +718,35 @@ func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, re
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 	tree_root.add_child(mi)
 	return mi
+
+# 第 t 棵树在 impostor 格子里的变换（格子中心 ctr）
+func _imp_xf(t: int, far: bool, ctr: Vector3, rect: Array) -> Transform3D:
+	var b := t * 8
+	var r: Array = rect[int(tree_data[b + 5])]
+	var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
+	var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
+	var bs := Basis(Vector3.UP, -tree_data[b + 3]) * Basis.from_scale(Vector3(float(r[0]) * sc, float(r[1]) * sc, float(r[0]) * sc))
+	return Transform3D(bs, pos)
+
+# 规格15 §5 撞断树：藏起 / 放回第 t 棵树。近处低模马上重选（不画藏起来的）；中格 impostor 里那个实例缩成 0 / 放回原样
+# （远格 512 m 外才画，断了的树 150 m 外就长回来了，不用管）
+func hide_tree(t: int, on: bool, refresh := true) -> void:
+	if t < 0 or t * 8 >= tree_data.size():
+		return
+	if on:
+		tree_hidden[t] = true
+	else:
+		tree_hidden.erase(t)
+	var b := t * 8
+	var e: Variant = _mid_cells.get(Vector2i(floori(tree_data[b] / TREE_MID), floori(tree_data[b + 1] / TREE_MID)))
+	if e is Array:
+		var ids: Array = (e as Array)[1]
+		var q := ids.find(t)
+		if q >= 0:
+			var mi: MultiMeshInstance3D = (e as Array)[0]
+			mi.multimesh.set_instance_transform(q, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)) if on else _imp_xf(t, false, mi.position, _imp_rect))
+	if refresh and tree_c.is_finite():
+		_tree_update(tree_c, true)
 
 # impostor 着色器加上“把交给别的一级画的实例收掉”（顶点全收到原点 = 退化三角形，不画）。在 Mats.IMPOSTOR 的 vertex() 开头插入，
 # 不改 mats.gd 里的原文（树叶 / impostor 的画面归 gfx 那一路）。镜头位置用 MAIN_CAM_INV_VIEW_MATRIX：和渲染器判断可见距离用的是同一个主镜头
@@ -760,6 +793,8 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			if not tree_idx.has(key):
 				continue
 			for t in tree_idx[key]:
+				if tree_hidden.has(t):
+					continue
 				var b: int = t * 8
 				var p := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
 				var d := p.distance_to(cam)
