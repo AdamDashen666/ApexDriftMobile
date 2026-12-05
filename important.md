@@ -16,6 +16,7 @@
 - 每次发版都升内容版本（游戏里显示的版本号就是它；联机包没变也升）：`net.gd` 的 `CONTENT`、`build.yml` 写 `build.json` 的三处（ios / android / mac）、仓库里开发用的 `game/build.json`（autotest 要它的 content 等于 `Net.CONTENT`，v2.15 漏改过一次，逻辑测试挂了）、`tools/net/apex_lan_peer.py`，和 UE 同一天改（UE 那边要改的见 UE 工程 important.md）。`item_table.gd` / `chaos_table.gd` 的 content 只在表变了时改。
 - 三端共用的数据从 UE 拷、逐字节一致，不在这边单独改：`tools/net/` 的协议文档、`items.json`、`chaos_effects.json`、Python 参考端（拷完用 `scripts/gen_*_table.py` 重新生成表）；`tools/net/checkpoints.json` 和 `game/assets/data/checkpoints.json` = UE 主工程 `Content/Data/checkpoints.json`。
 - `GameData.MAPS` 的顺序 = UE `ApexMapRegistry`（每图天气的名字和顺序也照 UE），新图只能加在最后；`cars.json` 的新车也只加在最后：存档按下标存（车、漆色、天气），联机 ROOM 的 weather 是序号。
+- 竞速里任何挪车（复位、自动复位、测试放回、以后的传送类道具）都不能把车放在下一个门跟前或门后：进度按到下一个门的距离算，门没过、反推的 b_ref 只剩几米，下一圈开到门前进度一下涨几百米，房主 / 查房主 / 本机裁判都判“进度异常”（v2.15 UE RC4 联机冒烟真出过）。离门不到 `main.gd` 的 `GATE_GUARD_M`（5 m，`RaceGates.near_or_past_next`）或已过门就改放门前 `MISS_BACK_M`（30 m），和 UE 的 `ResetGateGuardM` / `MissResetBackM` 一起改。
 - Godot 的 `PacketPeerUDP.put_packet` 在发送缓冲满时原地空转等待（不会丢包返回）。给不存在的局域网地址发包，Linux / 安卓上包要等约 3 秒 ARP 超时才释放、一直占着缓冲；所以 /24 扫描必须限速（每秒约 32 个）、只扫主网段，客户端进房后停扫，房主只在 lobby / free 阶段反向扫描（比赛中不扫），否则整个游戏每 3 秒卡 2.7 秒。
 
 ## 引擎和平台的坑
