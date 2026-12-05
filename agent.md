@@ -5,7 +5,8 @@
 - Godot 4.7.2，公开 GitHub 仓库；出包和发布前的整套测试在 CI，2026-12-05 起本机也能跑 Godot（导入、逻辑测试、截图，见 important.md）。用户的长期规矩和踩过的坑在 `important.md`。
 
 ## 当前状态（2026-12-05）
-- **v2.15 已发布（2026-12-05，和 Windows 21501 同时）**：build 95（CI 47518973343，代码 2113200），native 仍是 4.7.2-1，老版本在 App 里用更新包升级（iOS 也不用重装）。包体 APK 180.4 MiB、IPA 129.6 MiB、dmg 160.2 MiB，更新包 pck 每个平台 150.2 MiB。
+- **v2.16 做好待发布（和 Windows 21601 一起发）**：专业 / 拟真漂移和过弯重调（UE `Tools/SPEC_v2.16.md`；`car.gd` 漂移态按侧滑角横搓速度、手刹 7，`_sim_slide` 向心力饱和 + 横搓 6.5·sin²ψ，拟真抓地只改画出来的前轮角），训练场转弯测试 `main.gd` 的 `_turn_tests`，内容版本 2.16。代码 ec5b867（v216 快进进 main 并推送），本机整套 16 项全过（`out/local/tests_20261205_122013`）。**发布用的包 = main 手动触发的 CI 47548993535（build 96）**，5 个 job 全过（安卓 / iOS / Mac dmg + dmg 测试、Linux AUTOTEST fails=0），下载到 `out/47548993535/`；包体同 v2.15（APK 180.4 MiB、IPA 129.6 MiB、dmg 160.2 MiB、pck 150.2 MiB），dmg 本地副本 `…\ApexDrift_Packaged\Mac\ApexDrift-mac-v2.16-lite.dmg`。
+- v2.15 已发布（2026-12-05，和 Windows 21501 同时）：build 95（CI 47518973343，代码 2113200），native 仍是 4.7.2-1，老版本在 App 里用更新包升级（iOS 也不用重装）。包体 APK 180.4 MiB、IPA 129.6 MiB、dmg 160.2 MiB，更新包 pck 每个平台 150.2 MiB。
 - v2.14（2026-12-04，和 Windows 21401 同时）：内容和 Windows v2.14 一致（`Net.CONTENT` / `game/build.json` content "2.14"）：新图银岭峠 GinreiPass、星汐湾 HoshishioBay，新车 TSUBAME / TYPHON / SPERBER / OGRE（共 11 辆），道具 45、随机效果 100，去掉空气墙（改按检查点），画质 G 系列（调色 AgX）和性能。规格 `tools/SPEC_v2.14.md`（代码注释“规格14 §n”）。project.godot / 导出预设没改，native 仍是 4.7.2-1。
 - v2.14 的 main aaaf4ca（代码同 9e43eee）：CI 47345819547 全部 job 通过（autotest、racetest、chaostest 111/111、itemtest 51/51、guardtest 6、cartest、desktest、联机 17 项、启动、截图、iOS / 安卓 / Mac / mac_test）。包体 APK 178.8 MiB、IPA 128.0 MiB、dmg 158.4 MiB。
 - 线上：build 95（main 手动触发的 run 47518973343，代码 2113200，产物在 `out/47518973343/`），安卓 / iOS / Mac 三个平台；Mac dmg 本地副本 `C:\Users\Admin\.gemini\antigravity\scratch\ApexDrift_Packaged\Mac\ApexDrift-mac-v2.15-lite.dmg`。v2.14 是 build 85，v2.13 是 build 54。
@@ -15,6 +16,7 @@
 - v214-* 分支都已并进 main 并删掉。那段时间的 CI 产物下载在 v2.15 发布后已删（C 盘紧）。各路交接笔记已删，细节（数据格式、逐项跑分和内存、各端约定）用 `git show aaaf4ca:notes_v214_<int|perf|assets|mobmaps|race|items|ui|gfx|cars>.md` 查。
 
 ## 接下来
+0. v2.16：CI 47548993535 已全过、产物核对过、UE 工程 `release.py check 2.16 --offline` 通过，和 Windows 一起等用户说发布（UE 工程 `release.py publish 2.16 --yes`，已在 `releases.json` 登记）。发布后 `out/` 删掉 v2.15 的 `47518973343/`，只留 build 96 的下载和 `local/`。
 1. v2.15（和 UE 工程同一个更新，规格 UE `Tools/SPEC_v2.15.md` §1–§7）已并进 main 并发布：写实化 9cd8366、复位 / 引导 / 撞断树 b319fc5、FH6 漂移辅助 b2a31bd、极致档 + Forward+ d36f80f、远处林区 619b906 / ed048cd、复位不放到门跟前或门后 2113200（UE RC4 联机冒烟发现，见 important.md）。**线上的包 = main 手动触发的 CI 47518973343（build 95，代码 2113200），产物在 `out/47518973343/`**：安卓 / iOS / Mac 出包和 dmg 测试通过，Metal GFXTEST 两种渲染器 0 项失败，和 v2.14 包的 A/B 每图 ≥ 92.9 %（几何平均 101.3 %），Linux 全部通过（逻辑 / 竞速 / 联机，三遍截图 GFXTEST 都 PASS，新加的“锚在门 0 后 6 m”那项是通过），Linux 日志和截图在 `out/47518973343/linux/`。2113200 之后的提交只动测试（本机测试脚本、随机效果测试的时序和 `--chaosonly`），发布包不变。上一轮 build 94（CI 47506169959）只差复位这条修复，下载已删。
 2. 2026-12-05 已发布（UE 工程 `Tools/update/release.py`，两端同时，公网核对过）。`out/` 只留线上的 `47518973343/` 和本机测试的 `local/`；下一版出了新的发布包、发布后再删这份。
 3. 等用户真机反馈；G7 MetalFX 默认关，等用户在 iPhone 上试；Forward+ 只在 CI 的软件 Vulkan / 虚拟 Metal 上跑过。
