@@ -1,6 +1,7 @@
 # 长期事项
 
 ## 用户要求和长期决定
+- “移动端” = 除 Windows 以外的所有版本（iPhone / iPad / Mac / 安卓）（用户 2026-12-05）；要在帧率稳定的前提下可选很惊艳的画质（v2.15 的“极致”档，手机锁 60）。
 - 用户要求：移动端 120fps 以上、不限帧率；iOS 交付未签名 IPA（用户自签，不要催证书），安卓交付已签名可直接安装的 APK；沟通、注释、界面用中文。
 - 不复刻任何具体游戏；素材只用原创或 CC0 / CC-BY 等许可明确的来源，包内必须带 `CREDITS.txt`。2026-12-04 用户说不是商业游戏、不要求完全原创、效果优先：可以直接用许可明确的第三方素材，但不从别的游戏里扒。
 - 拟真档跟 Windows 版 v2.10 走（`ApexDriftVehiclePawn.cpp` 里 `UpdateHandling` 的 `bSimRaw` 分支 + `UpdateSimSlide`）：平时是带车身稳定的抓地态（`car.gd` 的 `_drive`），只有手刹+方向 >30km/h 才进自由滑动 `_sim_slide`，甩起来以后不许加任何拉回 / 摆正。用户试过 v2.6–v2.9 的四轮轮胎物理，觉得“超级打滑、基本玩不了”，不要再改回轮胎物理。两边要一起改，改完对照两边的拟真测试数值。
@@ -50,3 +51,6 @@
 - 竞速图的起点不一定在直道上：黑潮起点在半径约 80 m 的弯上，沿车头直线约 44 m 就到护墙（半宽 8.95 m），Fuji 起点也在弯口。测试要沿赛道打方向（`main.gd` `_drive_track`），或者把直线开的距离 / 摆东西的位置放在护墙内（CI 第一轮“3 秒加速”、第一二轮“190 km/h 追尾”都是车先撞了护墙）。
 - 测试里停车别一直按刹车：停住后再按会挂倒挡往后开（最快 13 m/s，v2.14 又栽过一次），要停住就拉手刹，或者往前动才刹、快停住就松开。随机效果每帧设整个速度会把这一步的重力抵掉（车一直往上飞），只设水平速度（`Car.chaos_set_hvel`）。
 - 随机效果 / 任何玩法改动都不能改 `GameData.cars` / `car.info`（同一个字典，Guard 内存影子会判“内存被改”）、`Engine.time_scale`（联机时 Guard 盯着）、ProjectSettings 的重力：只用单独的倍率变量（`car.gd` 的 `cx_*`、这辆车的 `gravity_scale`）。
+- 极致档的 Forward+ 靠 `project.godot` 的 `config/project_settings_override="user://apex_render.cfg"`（覆盖文件只写渲染器）：选极致后下次启动才换。`boot.gd` 防闪退：用 Forward+ 启动先把 `user://apex_render_try.txt` 的次数加一、main 跑稳后删掉；次数 ≥ 2 就删覆盖文件、写 `apex_render_fail.txt`（以后不再提供）。boot.gd 不能引用 gfx.gd，三个路径两边各写一份。
+- 覆盖项是安装包里的工程设置：联网更新的老安装包（native 没变）读不到，`gfx.gd` 这时不提供 Forward+。为了让 v2.15 能走联网更新，没有升 native。
+- 远处林区（规格15 §7）：`trees.bin` 后面接着远处补种的树（原来的树序号不变，撞断树按序号藏），`obstacles.json` 和 UE 同一份；`ground.jpg` 烘了远处树冠。都由 UE 工程 `Tools/mobile/build_maps.py` 生成，前面的步骤顺序见 UE 的 `Tools/SPEC_v2.15.md` §7。
