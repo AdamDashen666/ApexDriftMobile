@@ -206,6 +206,25 @@ func _ready() -> void:
 	# 第一次画主菜单要编译着色器，设备上可能要十几秒；CI 的安卓模拟器等这一行再截图
 	await RenderingServer.frame_post_draw
 	print("[APEX] 主菜单首帧已画出")
+	_render_check()
+
+# v2.15 极致档的 Forward+（gfx.gd）：下次启动用的渲染器跟存档的画质对齐；Forward+ 上进主菜单跑稳 15 秒（或正常切到后台、关窗口）
+# 清掉 boot.gd 的防闪退次数；boot.gd 刚因为连续没跑稳把覆盖文件删掉时提示一次
+var _menu_seen := false
+
+func _render_check() -> void:
+	_menu_seen = true
+	if not Save.persist:
+		return
+	if Save.quality < 3 and FileAccess.file_exists(Gfx.RENDER_CFG):
+		Gfx.want_fplus(false)
+	if Gfx.fplus():
+		get_tree().create_timer(15.0).timeout.connect(func(): Gfx.fplus_confirm())
+	if FileAccess.file_exists(Gfx.RENDER_FAIL) and FileAccess.get_file_as_string(Gfx.RENDER_FAIL).strip_edges() == "new":
+		var f := FileAccess.open(Gfx.RENDER_FAIL, FileAccess.WRITE)
+		if f != null:
+			f.store_string("shown")
+		ui.show_toast("这台设备上 Forward+ 渲染没能跑稳，下次启动回到默认渲染")
 
 func _on_spin() -> void:
 	score.spin()
@@ -234,6 +253,8 @@ func _perf_step() -> void:
 			world.call("cheap_shadows", perf.cheap)
 		# 规格14 §4.2 G8：掉帧先减负（树的低模距离、散布半径、手机夜里的泛光；MSAA 在 perf.apply 里），分辨率不动
 		world.lod_trim(perf.trim)
+		# v2.15 极致档 Forward+：减负先关 SSIL / 体积雾，兜底档再关反射 / 遮蔽
+		world.fplus_load(2 if perf.step >= 1 else (1 if perf.trim > 0 else 0))
 
 func free_map() -> bool:
 	return world != null and world.meta.get("free", false)
@@ -293,6 +314,13 @@ func load_map(i: int) -> void:
 func _light_fx() -> void:
 	var n: bool = world.wx["night"]
 	fx.set_light(Color(0.40, 0.42, 0.48) if n else Color(0.90, 0.91, 0.94).lerp(world.wx["color"], 0.4))
+	# v2.15 R5b 水花 / 雪粉 / 扬尘（fx.gd）：天气湿度、这张图的地面、画质档（Gfx.real = false 不喷）
+	fx.wet = float(world.wx.get("wet", 0.0))
+	var mid := world.map_id
+	fx.map_kind = 1 if mid == "GinreiPass" else (2 if mid == "KuroshioCircuit" else (3 if mid == "HoshishioBay" else 0))
+	var sk: float = 1.0 if Desk.active else float([0.5, 0.75, 1.0][clampi(world.quality, 0, 2)])
+	fx.spray_k = sk if Gfx.real else 0.0
+	fx.set_real(Gfx.real)
 	_apply_lights()
 
 # 车灯开关（夜里强、白天弱，同 UE SetHeadlightsEnabled）
@@ -310,6 +338,9 @@ func place_at_start() -> void:
 	var s: Array = world.meta["start"]
 	car.teleport(Vector3(s[0], float(s[1]) + 0.06, s[2]), float(world.meta["start_yaw"]))
 	cam.snap()
+	# 放回发车位（开局、重开、回菜单）：断了的树全部长回来（规格15 §5，同 UE PlaceVehicleAtStartGrid）
+	if trees != null:
+		trees.restore_all()
 
 func goto_menu() -> void:
 	st = St.MENU
@@ -400,6 +431,9 @@ func _physics_process(dt: float) -> void:
 	# 可撞障碍：自己的车 60 m 内的变成静态碰撞体（规格14 §2.2；这张图没有 obstacles.json 时什么都不做）
 	if obstacles != null:
 		obstacles.tick(car.global_position)
+	# 撞断树（规格15 §5）：预测车身下一步碰到能断的树就当场撤掉它的碰撞体（所以在碰撞池挑完之后、这一步物理之前）
+	if trees != null:
+		trees.check(dt)
 	# 随机效果：每个物理帧调一次（不管什么状态；轮盘到点生效、到时结束、周期效果）
 	if chaos != null:
 		chaos.tick(dt)
@@ -600,7 +634,9 @@ func _track_point_place() -> void:
 var area := RaceArea.new()       # 出界倒计时、落水计时、复位提示（race_area.gd）
 var area_force := false          # 测试：脚本直接控车（external）时也按 §1.7 自动复位
 var gate_marks: GateMarks        # 下一个门的三维标记（gate_marks.gd，没有碰撞）
+var route_guide: RouteGuide      # 路线引导箭头（route_guide.gd，规格15 §4；只在标了 guide 的图上画）
 var obstacles: ObstaclePool      # 可撞障碍的碰撞池（obstacle_pool.gd，规格14 §2.2）
+var trees: TreeBreak             # 撞断树（tree_break.gd，规格15 §5）
 
 # 换图后：门标、碰撞池按新地图建
 func _race_world_setup() -> void:
@@ -609,6 +645,11 @@ func _race_world_setup() -> void:
 		gate_marks.name = "GateMarks"
 		add_child(gate_marks)
 	gate_marks.setup(world.track.cp)
+	if route_guide == null:
+		route_guide = RouteGuide.new()
+		route_guide.name = "RouteGuide"
+		add_child(route_guide)
+	route_guide.setup(world.track, bool(GameData.MAPS[GameData.map_index(world.map_id)].get("guide", false)))
 	# §1.8 路面判断：素材那一路的 world.gd 把路面 / 游乐场平台 / Solid_ 放在 world.road_body（地形是 terrain_body，meta offroad），
 	# 整个 body 标成路面（Car.is_road_hit 先看碰撞体的 road 元数据，再看形状的）；没有这个属性（老 world.gd）时形状上已经标了
 	var rb: Variant = world.get("road_body")
@@ -619,9 +660,22 @@ func _race_world_setup() -> void:
 		obstacles.name = "ObstaclePool"
 		add_child(obstacles)
 	obstacles.setup(world.map_id)
+	if trees == null:
+		trees = TreeBreak.new()
+		trees.name = "TreeBreak"
+		add_child(trees)
+	trees.setup(car, sfx, cam, world, obstacles)
 
-# 竞速中复位（规格14 §1.6，R、暂停菜单、翻车 / 出界 / 落水 / 掉落都走这里）：放回最后过的门——门中心、朝 d、贴地、车速 0，b_ref 重新取；
-# 还没出发时放回发车位
+# 竞速中复位（R、暂停菜单、翻车 / 出界 / 落水 / 掉落都走这里）。还没出发：放回发车位（规格14 §1.6）。
+# 出发后（规格15 §3，v2.15）：放回离车最近的赛道点（原来回最后过的门：只有两个门的图前半圈一按就回起点）。
+# 锚 = 最后一次“在路附近”时的样条位置（score.road_s）：最近点比锚往前超过 60 m、往后超过 250 m（跨弯 / 穿楼 / 越野开到了别的路段）时
+# 改放回锚——复位不能拿来抄近路，在城里走错路也是放回走错的那个路口。横向收到中线 ±4 m，朝样条切线，车速 0；
+# 进度不变（race.keep，同挪车 §1.5 反推 b_ref），冲线后门状态不动。错过了检查点：放回那道门前 30 m（最近点在门后面，放那儿补不了门）
+const RESET_AHEAD_M := 60.0
+const RESET_BACK_M := 250.0
+const MISS_BACK_M := 30.0
+var reset_s := -1.0               # 最近一次竞速复位放到的样条位置（测试看）
+
 func _race_reset() -> void:
 	var rg := score.race
 	if not rg.started:
@@ -631,11 +685,34 @@ func _race_reset() -> void:
 			place_at_start()
 		rg.put(0, false, car.global_position, car.teleports)
 		return
-	var cp := rg.cp
-	var p := cp.gp[rg.last]
-	p.y = _ground_y(p, 6.0, 30.0)
-	car.teleport(p + Vector3(0, 0.1, 0), cp.gate_yaw(rg.last))
-	rg.put(rg.last, true, car.global_position, car.teleports)
+	var lp := rg.progress(1)
+	var tr := world.track
+	tr.query(car.global_position, car.hint)
+	var ss := tr.q_s
+	var lat := clampf(tr.q_lat, -4.0, 4.0)
+	if rg.miss and rg.next < rg.cp.gs.size():
+		ss = fposmod(rg.cp.gs[rg.next] - MISS_BACK_M, rg.cp.L)
+		if rg.cp.gzone[rg.next] == 1:
+			# 点区（折返点）：门前 30 m 可能还在圈里（一放下就算碰到），沿赛道再往回退到圈外 10 m
+			var zc: Vector3 = rg.cp.gp[rg.next]
+			for i in 40:
+				var zp := tr.point(ss, 0.0)
+				if Vector2(zp.x - zc.x, zp.z - zc.z).length() >= rg.cp.gr[rg.next] + 10.0:
+					break
+				ss = fposmod(ss - 5.0, rg.cp.L)
+		lat = 0.0
+	elif score.road_s >= 0.0:
+		var d := tr.ds(ss, score.road_s)
+		if d > RESET_AHEAD_M or d < -RESET_BACK_M:
+			ss = score.road_s
+			lat = 0.0
+	var pt := tr.point(ss, lat)
+	car.teleport(pt + Vector3(0, 0.1, 0), tr.yaw_s(ss))
+	tr.query(pt, -1)
+	car.hint = tr.q_i
+	reset_s = ss
+	if not score.finished:
+		rg.keep(lp, car.global_position, car.teleports)
 
 # 测试：临时关掉 / 打开可撞障碍的碰撞池（规格14 §2.2）。自动一圈、贴墙过弯测的是走线和撞墙结算，障碍数据压在路上的问题另查（race_test._obst_on_road）
 func _obstacles_on(on: bool) -> void:
@@ -716,6 +793,9 @@ func _process(_dt: float) -> void:
 		# 下一个门的三维标记（竞速中才有，规格14 §1.13）
 		if gate_marks != null:
 			gate_marks.show_for(score.race if (st == St.PLAY or st == St.COUNT or st == St.PAUSE) else null)
+		if route_guide != null:
+			var live := (st == St.PLAY or st == St.COUNT or st == St.PAUSE) and not free_map() and not score.finished and car.auto == null
+			route_guide.tick(_dt, car, live, st == St.PLAY)
 
 func _set_paused(p: bool) -> void:
 	if net_on():
@@ -752,6 +832,8 @@ func _set_paused(p: bool) -> void:
 		sfx.set_engine(Save.sound)
 
 func _notification(what: int) -> void:
+	if (what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST) and _menu_seen and Save.persist and Gfx.fplus():
+		Gfx.fplus_confirm()
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if ui != null and not testing and (st == St.PLAY or st == St.COUNT):
 			_set_paused(true)
@@ -1028,9 +1110,14 @@ func _on_action(id: String) -> void:
 		"set_q":
 			Save.quality = v
 			world.set_quality(v)
+			_light_fx()
 			world._petals()
 			perf.setup(v)
 			Save.store()
+			# v2.15 极致档：能换 Forward+ 的设备写 / 删下次启动读的覆盖文件，重启生效（gfx.gd）
+			if Save.persist and (Gfx.fplus_ok() or Gfx.fplus() or FileAccess.file_exists(Gfx.RENDER_CFG)):
+				if Gfx.want_fplus(v >= 3 and Gfx.fplus_ok()):
+					ui.show_toast("重启游戏后换成 Forward+ 渲染：反射、环境光遮蔽、软阴影" if v >= 3 else "重启游戏后回到默认渲染")
 		"set_fps":
 			Save.show_fps = v == 1
 			Save.store()
@@ -1614,6 +1701,8 @@ func _net_begin(race: bool) -> void:
 	if world.dyn_bodies.size() > 0:
 		_reset_props()
 	fx.clear()
+	if trees != null:
+		trees.restore_all()
 	score.reset()
 	score.laps_total = 3 if race else 0
 	# HUD 按模式显示（联机竞速 = 三圈竞速，自由驾驶 = 自由漂移，同 UE）
@@ -2087,6 +2176,43 @@ func _sim_tests() -> void:
 	_ck(car.reverse and rv < -2.0, "拟真 停车按住刹车：倒车 %.1f m/s" % rv)
 	await _run(2.0, 1, 0, 0, false)
 	_ck(car.linear_velocity.x > 1.0 and not car.reverse, "拟真 倒车后给油前进 %.1f m/s" % car.linear_velocity.x)
+	# 规格15 §6（FH6 的换向，Windows 版 -ApexBenchKeys 的 I 段）：手刹甩起来以后收油 0.2 秒 + 一直反打 + 再给油 → 甩到另一边接着滑；
+	# 全松以后自己转回朝前收住（不拉回）
+	await _sim_at(100.0)
+	await _run(0.35, 1, 0, 1, true)
+	await _run(0.8, 1, 0, 1, false)
+	var fa := -car.beta
+	await _run(0.2, 0, 0, -1, false)
+	await _run(1.0, 1, 0, -1, false)
+	var fb := -car.beta
+	var f_free := car.sim_free
+	await _run(3.0, 0, 0, 0, false)
+	_ck(fa > 25.0 and f_free and fb < -15.0 and not car.sim_free and absf(car.beta) < 5.0 and _flat(), "拟真 收油换向：右滑 %.0f° → 收油 0.2 秒 + 左打 + 给油 → 甩到左边 %.0f°（仍在自由滑=%s）；全松 3 秒后 ψ %.1f° 自由滑=%s" % [fa, fb, f_free, -car.beta, car.sim_free])
+	# 对照：一直按着油门反打 = 在正前方收住，不甩到另一边
+	await _sim_at(100.0)
+	await _run(0.35, 1, 0, 1, true)
+	await _run(0.8, 1, 0, 1, false)
+	var ca := -car.beta
+	var c_min := 0.0
+	for i in 144:
+		await _run(1.0 / 120.0, 1, 0, -1, false)
+		c_min = minf(c_min, -car.beta)
+	await _run(2.0, 1, 0, 0, false)
+	_ck(ca > 25.0 and c_min > -15.0 and not car.sim_free and absf(car.beta) < 5.0 and _flat(), "拟真 按住油门反打：右滑 %.0f° → 反打 1.2 秒最多到另一边 %.0f°（收住、不换向），松方向后 ψ %.1f°" % [ca, c_min, -car.beta])
+	# 离合踢（FH6，手动挡，Windows 版 -ApexBenchKeys 的 J 段）：120km/h 4 挡打着方向给油不滑，高转速降一挡 → 甩起来；全松收住
+	car.manual = true
+	await _sim_at(120.0)
+	car.gear = 4
+	await _run(0.3, 1, 0, 1, false)
+	var k_pre := car.sim_free
+	var k_rp := car.rpm
+	car.shift_down()
+	await _run(1.0, 1, 0, 1, false)
+	var k_b := -car.beta
+	var k_free := car.sim_free
+	await _run(3.0, 0, 0, 0, false)
+	car.manual = false
+	_ck(not k_pre and k_rp > 0.55 * Car.RPM_MAX and k_free and k_b > 25.0 and not car.sim_free and absf(car.beta) < 5.0 and _flat(), "拟真 离合踢（手动挡）：120km/h 4 挡打方向给油不滑（自由滑=%s，转速 %.0f），降一挡 → 自由滑=%s ψ %.0f°；全松 3 秒后 自由滑=%s ψ %.1f°" % [k_pre, k_rp, k_free, k_b, car.sim_free, -car.beta])
 	# 复位不能把设置换回默认（Windows 版 v2.6 修的问题）：甩起来后按复位，手感保持、滑动状态清零，重新起步正常
 	await _sim_at(90.0)
 	await _run(0.45, 1, 0, 1, true)
@@ -2099,6 +2225,53 @@ func _sim_tests() -> void:
 	_trk_reset()
 	await _run(2.0, 1, 0, 0, false)
 	_ck(was_free and keep_ok and _mxb < 3.0 and car.kmh > 40.0 and _flat(), "拟真 甩起来时复位：手感=%d 滑动状态清零=%s，重新起步 2 秒 %.0fkm/h 最大侧滑 %.1f°" % [car.assist, keep_ok, car.kmh, _mxb])
+
+# 规格15 §6（参考 FH6，Windows 版 -ApexBenchKeys 的 H / I 段）：专业档打着方向点刹再给油 = 甩尾；收油 + 往另一边打 + 再给油 = 不拉手刹换向；
+# 一直按着油门反打照旧是收车（不换向），松方向能拉直（均衡 / 专业必须收得住）
+func _pro_tests() -> void:
+	car.set_car(0, 0)
+	car.assist = 1
+	# 对照：120km/h 只打方向给油（高于“低速满油满舵”的 105km/h），不甩尾
+	await _sim_at(120.0)
+	await _run(1.4, 1, 0, 1, false)
+	var plain := car.drift_on
+	# 点刹入弯：打着方向点 0.2 秒刹车（油门一直按着，像键盘），再给油
+	await _sim_at(120.0)
+	await _run(0.2, 1, 1, 1, false)
+	await _run(1.2, 1, 0, 1, false)
+	var tap_on := car.drift_on and car.drift_dir > 0.0
+	var tap_b := -car.beta
+	_ck(not plain and tap_on and tap_b > 8.0, "专业 点刹入弯：120km/h 打着方向点刹 0.2 秒再给油 → 漂移=%s 侧滑 %.0f°（只打方向给油不甩尾：漂移=%s）" % [tap_on, tap_b, plain])
+	# 收油换向：收油 0.2 秒同时往左打，再给油 → 甩到左边接着漂；松方向拉直
+	await _run(0.2, 0, 0, -1, false)
+	await _run(1.0, 1, 0, -1, false)
+	var sw_on := car.drift_on and car.drift_dir < 0.0
+	var sw_b := car.beta
+	await _run(2.5, 1, 0, 0, false)
+	_ck(sw_on and sw_b > 8.0 and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 收油换向：收油 0.2 秒 + 左打 + 给油 → 左漂=%s 侧滑 %.0f°；松方向 2.5 秒后 漂移=%s 侧滑 %.1f°" % [sw_on, sw_b, car.drift_on, car.beta])
+	# 对照：一直按着油门反打 = 收车，不换向（键盘玩家的习惯）
+	await _sim_at(110.0)
+	await _run(0.35, 1, 0, 1, true)
+	await _run(1.0, 1, 0, 1, false)
+	var was := car.drift_on
+	await _run(1.0, 1, 0, -1, false)
+	var kept := car.drift_on and car.drift_dir < 0.0
+	await _run(2.5, 1, 0, 0, false)
+	_ck(was and not kept and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 按住油门反打：没有换向（左漂=%s），松方向后 漂移=%s 侧滑 %.1f°" % [kept, car.drift_on, car.beta])
+	# 离合踢（FH6，手动挡）：120km/h 4 挡打着方向给油不甩，高转速降一挡 → 甩尾；松方向拉直
+	car.manual = true
+	await _sim_at(120.0)
+	car.gear = 4
+	await _run(0.3, 1, 0, 1, false)
+	var pre := car.drift_on
+	var rp := car.rpm
+	car.shift_down()
+	await _run(1.0, 1, 0, 1, false)
+	var ck_on := car.drift_on
+	await _run(2.5, 1, 0, 0, false)
+	car.manual = false
+	_ck(not pre and rp > 0.55 * Car.RPM_MAX and ck_on and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 离合踢（手动挡）：120km/h 4 挡打方向给油不甩（漂移=%s，转速 %.0f），降一挡 → 漂移=%s；松方向后 漂移=%s 侧滑 %.1f°" % [pre, rp, ck_on, car.drift_on, car.beta])
+	car.assist = 0
 
 # 按界面上的按钮（真实触摸事件，和手指点一样走 Ui._input）
 func _tap(id: String) -> void:
@@ -2251,6 +2424,7 @@ func _autotest() -> void:
 				_ck(rot > 100.0 and ap > 165.0 and yr < 15.0 and car.sim_free and _flat(), "%s 手刹+满舵 0.9s 车头甩过 %.0f°，松手 3 秒后 ψ %.0f° 横摆 %.0f°/s %.0fkm/h（倒着滑）" % [tag, rot, ap, yr, car.kmh])
 	await _manual_test()
 	await _sim_tests()
+	await _pro_tests()
 	await _boost_test()
 	await _item_tests()
 	# 物理回归（physics_tests.gd）：贴墙过弯更慢、游乐场翻滚环 / 半管 / 碗池不当成墙
@@ -2447,6 +2621,27 @@ func _autotest() -> void:
 	perf.fps = 118.0
 	perf._decide()
 	_ck(perf.target == 120.0 and sc60 > 0.6, "恢复高刷：目标 %.0f 比例 %.2f" % [perf.target, sc60])
+	# v2.15 极致档（规格15 §7）：手机锁 60 帧、两级阴影 + 4096、全天泛光、4 倍 MSAA、散布 64 米；换回精致全部还原。
+	# 测试跑的是无头 / Mobile 渲染器：不提供 Forward+、不开它的效果；覆盖文件的写 / 删用测试路径（不碰真正的 user://apex_render.cfg）
+	var q_keep := Save.quality
+	_on_action("set_q:3")
+	var q3 := [Save.quality == 3, world.quality == 3, perf.quality == 3, Engine.max_fps == 60, perf.target <= 60.0,
+		world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, world.env.glow_enabled, perf.msaa() == Viewport.MSAA_4X,
+		Gfx.scatter_radius(3) == 64.0, not world.env.ssao_enabled, not world.env.ssr_enabled, not Gfx.fplus_ok(), Ui._q_desc().begins_with("极致锁 60 帧")]
+	_on_action("set_q:2")
+	var q2 := [Engine.max_fps == 0, world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_ORTHOGONAL, is_equal_approx(world.sun.directional_shadow_max_distance, 70.0),
+		perf.msaa() == Viewport.MSAA_4X]
+	_ck(not q3.has(false) and not q2.has(false), "极致画质（手机）：%s；换回精致 %s" % [str(q3), str(q2)])
+	var tp := "user://t_render.cfg"
+	Gfx.want_fplus(true, tp)
+	var rc := ConfigFile.new()
+	var fp_w := rc.load(tp) == OK and String(rc.get_value("rendering", "renderer/rendering_method", "")) == "forward_plus" \
+		and String(rc.get_value("rendering", "renderer/rendering_method.mobile", "")) == "forward_plus"
+	Gfx.want_fplus(false, tp)
+	var ov := String(ProjectSettings.get_setting("application/config/project_settings_override", ""))
+	_ck(fp_w and not FileAccess.file_exists(tp) and ov == Gfx.RENDER_CFG and not FileAccess.file_exists(Gfx.RENDER_CFG),
+		"Forward+ 覆盖文件：写出来能读回 forward_plus %s、删掉 %s；工程指向 %s" % [fp_w, not FileAccess.file_exists(tp), ov])
+	_on_action("set_q:%d" % q_keep)
 	perf.setup(Save.quality)
 	# 存档写读一遍（平时测试不落盘）
 	var keep := [Save.map, Save.car, Save.paints.duplicate(), Save.weather.duplicate(), Save.best.duplicate(), Save.steer_sens]
@@ -2810,6 +3005,11 @@ func _desktest() -> void:
 	_ck(Save.fullscreen, "设置页点全屏")
 	await _tap("set_q:2")
 	_ck(Save.quality == 2, "设置页点精致画质")
+	await _tap("set_q:3")
+	await get_tree().process_frame
+	var mfar := 240.0 * (0.6 if world.cheap else 1.0)
+	_ck(Save.quality == 3 and Engine.max_fps == 0 and is_equal_approx(world.sun.directional_shadow_max_distance, mfar) and Ui._q_desc().begins_with("极致 · "),
+		"设置页点极致画质（Mac 不锁帧、阴影 %.0f 米）：%s" % [world.sun.directional_shadow_max_distance, Ui._q_desc()])
 	await _tap("set_q:1")
 	await _tap("back")
 	await get_tree().process_frame

@@ -2,8 +2,8 @@ name: Build
 
 on:
   push:
-    # v214-*：v2.14 的工作分支（并进 main 前在自己的分支上跑 CI）
-    branches: [main, 'v214-*']
+    # v214-*：v2.14 的工作分支；v215 / v215-*：v2.15（并进 main 前在自己的分支上跑 CI）
+    branches: [main, 'v214-*', 'v215', 'v215-*']
   workflow_dispatch:
 
 concurrency:
@@ -20,8 +20,10 @@ jobs:
     name: Test and preview (Linux)
     runs-on: ubuntu-latest
     # 联机测试 15 项（局域网 3、联网房间 3、随机效果 3、道具 2、房主开挂 4，时钟作弊一轮约 45 秒）加起来二十分钟左右；另有 --chaostest 和它的截图一遍、
-    # --itemtest、--guardtest 6 个用例、--cartest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
-    timeout-minutes: 110
+    # --itemtest、--guardtest 6 个用例、--cartest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底。
+    # v2.15：截图前约 30 分钟 + 截图 35–40 分钟 + 画质 A/B 最多 15 分钟 + 极致档截图最多 25 分钟，110 分钟不够（47491012932 起超时）；
+    # 分到慢的构建机时（47491012932：每张截图的绘制量一样、耗时 ×1.5–1.6，导入 ×1.3）截图要 62 分钟，给 180
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
 
@@ -228,19 +230,20 @@ jobs:
           mkdir -p "$OUT/shots"
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           # --shots 在软件 Vulkan 上很慢（约 0.6 秒一帧）：v2.14 加了离路截图和两张新图，四张老图就跑满了 600 秒（run 47110743046 停在 train_390），六张图约 20 分钟
-          timeout 1800 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+          # 慢构建机上 --shots 要约 1700 秒（47491012932），给 2400
+          timeout 2400 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/shots" > "$OUT/shots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/shots.log" | head -60 || true
           # v2.14 界面（ui_parity A–I）：手机 1334x616 一遍、Mac（--desktop 桌面模式，16:10）一遍，ui_*.jpg（加了逆行横幅、OGRE 追车两张后 Mac 那遍超过 600 秒）
           mkdir -p "$OUT/shots_ui" "$OUT/shots_mac"
           timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 --fixed-fps 60 -- --uishots="$OUT/shots_ui" > "$OUT/uishots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\] shot" "$OUT/uishots.log" | head -60 || true
-          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1280x800 --fixed-fps 60 -- --desktop --uishots="$OUT/shots_mac" > "$OUT/uishots_mac.log" 2>&1 || true
+          timeout 1200 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1280x800 --fixed-fps 60 -- --desktop --uishots="$OUT/shots_mac" > "$OUT/uishots_mac.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\] shot" "$OUT/uishots_mac.log" | head -60 || true
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 -- --lantest=host --peer="$PWD/tools/net/apex_lan_peer.py" --lanshots="$OUT/shots" > "$OUT/lanshots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|  FAIL|LANTEST|\[APEX\] shot" "$OUT/lanshots.log" | head -40 || true
           # 随机效果的画面 / 外观类各一张（chaos_<id>.jpg），只出图、不算结果；最后加镜头防穿的验证截图（cam_*.jpg，另载银岭峠）
-          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+          timeout 1200 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 -- --chaostest --chaosshots="$OUT/shots" > "$OUT/chaosshots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|CHAOSTEST|\[CHAOS\].* FAIL" "$OUT/chaosshots.log" | head -40 || true
           ls "$OUT/shots"
@@ -260,6 +263,24 @@ jobs:
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/gfxshots.log"; then echo "::error::画质 A/B 脚本报错"; exit 1; fi
           grep -q "GFXTEST PASS" "$OUT/gfxshots.log" || { echo "::error::画质 A/B 的检查没通过（gfxshots.log）"; exit 1; }
 
+      # v2.15 极致档（规格15 §7）：Forward+ 渲染器（M 系列 Mac / iPad、A15 起的 iPhone 选极致时换上）拍富士 / 星汐湾，Mobile 渲染器的极致档（安卓等）拍富士。
+      # 软件 Vulkan 看着色器在 Forward+ 下编得过、屏幕空间反射 / 遮蔽 / 体积雾的样子；没过只标红这一步
+      - name: Ultra tier shots (software Vulkan)
+        if: ${{ !cancelled() && steps.import.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          mkdir -p "$OUT/gfxshots_fp" "$OUT/gfxshots_q3"
+          export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method forward_plus --rendering-driver vulkan \
+            --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/gfxshots_fp" --gfxlite --gfxq=3 --gfxmaps=0,5 > "$OUT/gfxshots_fp.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[GFX|GFXTEST|method=" "$OUT/gfxshots_fp.log" | grep -v "\[APEX\] shot" | head -60 || true
+          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+            --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/gfxshots_q3" --gfxlite --gfxq=3 --gfxmaps=0 > "$OUT/gfxshots_q3.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[GFX|GFXTEST" "$OUT/gfxshots_q3.log" | grep -v "\[APEX\] shot" | head -40 || true
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/gfxshots_fp.log" "$OUT/gfxshots_q3.log"; then echo "::error::极致档截图脚本报错"; exit 1; fi
+          grep -q "GFXTEST PASS" "$OUT/gfxshots_fp.log" || { echo "::error::Forward+ 极致档的检查没通过（gfxshots_fp.log）"; exit 1; }
+          grep -q "GFXTEST PASS" "$OUT/gfxshots_q3.log" || { echo "::error::Mobile 极致档的检查没通过（gfxshots_q3.log）"; exit 1; }
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -274,7 +295,7 @@ jobs:
     # 不等 preview：出包和测试并行跑（各自导入工程；测试没过整轮照样算失败），一轮的时间省一个多小时
     if: contains(github.event.head_commit.message, '[ipa]') || contains(github.event.head_commit.message, '[perf]') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    # [perf]（跑分排查）：--perfbench 约 7–22 分钟 + A/B 约 40 分钟；[ipa] 出包约 25 分钟 + Metal 截图 / 画质 A/B 约 14 分钟 + A/B 约 40 分钟（v214-* / main 上跑）。都给 100 分钟
+    # [perf]（跑分排查）：--perfbench 约 7–22 分钟 + A/B 约 40 分钟；[ipa] 出包约 25 分钟 + Metal 截图 / 画质 A/B 约 14 分钟 + A/B 约 40 分钟（v215 / v215-* / main 上跑）。都给 100 分钟
     timeout-minutes: 100
     env:
       PERF_RUN: ${{ contains(github.event.head_commit.message, '[perf]') && github.event_name != 'workflow_dispatch' }}
@@ -339,7 +360,7 @@ jobs:
           G=~/godot/Godot.app/Contents/MacOS/Godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包；见 UE 工程 Tools/update/README.md）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.14", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.15", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           mkdir -p build/ios "$OUT/update"
@@ -422,6 +443,11 @@ jobs:
           grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT" "$OUT/logs/metal-gfxshots.log" | grep -v "\[APEX\] shot" | head -80 || true
           grep -q "GFXTEST PASS" "$OUT/logs/metal-gfxshots.log" || echo "::warning::Metal 画质 A/B 截图没跑完或检查没过（metal-gfxshots.log）"
           if grep -q -E "Failed to compile Metal library|out of bounds" "$OUT/logs/metal-gfxshots.log"; then echo "::error::地表散布 / 画质 A/B 的着色器在 Metal 上编译不过"; exit 1; fi
+          # v2.15 极致档：Forward+ + Metal（M 系列 Mac / iPad、A15 起的 iPhone 选极致时用）拍富士 / 星汐湾；CI 的虚拟显卡跑不起来只给警告
+          mkdir -p "$OUT/screenshots/gfx_fp"
+          run 600 "$OUT/logs/metal-fp-gfxshots.log" "$G" --path game --rendering-method forward_plus --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/screenshots/gfx_fp" --gfxlite --gfxq=3 --gfxmaps=0,5
+          grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT|method=" "$OUT/logs/metal-fp-gfxshots.log" | grep -v "\[APEX\] shot" | head -60 || true
+          grep -q "GFXTEST PASS" "$OUT/logs/metal-fp-gfxshots.log" || echo "::warning::Forward+ + Metal 的极致档截图没跑完或检查没过（metal-fp-gfxshots.log）"
           run 540 "$OUT/logs/metal-gfxbench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --gfxbench
           grep -E "\[GFXBENCH\]|ERROR|SCRIPT" "$OUT/logs/metal-gfxbench.log" | head -60 || true
           mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -name "Godot*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
@@ -451,36 +477,32 @@ jobs:
           mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -name "Godot*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
           grep -q "\[PERF\] 结束" "$OUT/logs/perfbench.log" || echo "::warning::--perfbench 没跑完（perfbench.log）"
 
-      # v2.14：同一台机器上和 v2.13 交替跑分两轮（规格14 §0：每张老图平均帧数不低于 v2.13 的 90%；CI 机器之间能差 2–3 倍，只有同一次比才作数）。
-      # 基线固定为 v2.13 的提交 4a224d6（已在 origin/main 上；game/ 和 e8b0abc 一样，之后只改过文档和 Python 参考端），合进 main 以后照样能比；v2.14 发布后改基线或删掉这一步。
+      # v2.15：同一台机器上和 v2.14 交替跑分（规格15：每张图平均帧数不低于 v2.14 的 90%；CI 机器之间能差 2–3 倍，只有同一次比才作数）。
+      # 基线固定为 v2.14 发布的提交 aaaf4ca（game/ 和线上 build 85 一样）。v2.14 自带 bench_probe.gd 和 _bench 里的探针，不用再插。
       # 只出数（ab-*.log 和下面的汇总），不拦后面的步骤
-      - name: Bench A/B vs v2.13 (Metal)
-        if: (startsWith(github.ref_name, 'v214-') || github.ref_name == 'main') && env.GFX_ONLY != 'true'
+      - name: Bench A/B vs v2.14 (Metal)
+        if: (github.ref_name == 'v215' || startsWith(github.ref_name, 'v215-') || github.ref_name == 'main') && env.GFX_ONLY != 'true'
         continue-on-error: true
         run: |
           G=~/godot/Godot.app/Contents/MacOS/Godot
-          git fetch --depth=1 origin 4a224d6027f417b6be419bd1dddb82ed2fcdf3fe
+          git fetch --depth=1 origin aaaf4ca699b65decb381b4cb5a131b810c6d21b0
           git worktree add "$RUNNER_TEMP/base" FETCH_HEAD
-          # 两边同一套分段计时和内存（[BENCHX] / [BENCHMEM]）：把 bench_probe.gd 和 _bench 里用它的几行插进基线（只改这个临时 worktree）
-          python3 scripts/bench_base_patch.py "$RUNNER_TEMP/base/game" game/scripts/bench_probe.gd
           "$G" --headless --path "$RUNNER_TEMP/base/game" --import > "$OUT/logs/base-import.log" 2>&1 || true
           run() { local lim=$1 log=$2; shift 2; "$@" > "$log" 2>&1 & local p=$!; for i in $(seq 1 $lim); do sleep 1; kill -0 $p 2>/dev/null || break; done; kill -9 $p 2>/dev/null || true; }
           NEW=(--path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
           BASE=(--path "$RUNNER_TEMP/base/game" --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --bench)
           # 先各跑一遍全部地图：[BENCHX] 每帧分脚本 / 渲染 / 物理等、[BENCHHUD] 界面开 / 关、[BENCHMEM] 随机效果车模池的内存
-          run 420 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
-          run 300 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
-          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧 / 旧 / 新，载入后先开 6 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
-          #（虚拟机偶尔有一遍整体慢三四成的离群值，每边四遍、按中位数比）
-          for mi in 0 1 2 3; do
+          run 480 "$OUT/logs/ab-new-full.log" "$G" "${NEW[@]}"
+          run 480 "$OUT/logs/ab-base-full.log" "$G" "${BASE[@]}"
+          # 再一张图一张图交替（新 / 旧 / 旧 / 新 / 新 / 旧，载入后先开 6 秒再量 15 秒）：CI 机器几分钟里的快慢变化对两边一样，帧数比按这些算
+          #（虚拟机偶尔有一遍整体慢三四成的离群值，每边三遍、按中位数比）。六张图都在基线里
+          for mi in 0 1 2 3 4 5; do
             k=0
-            for side in new base base new new base base new; do
+            for side in new base base new new base; do
               k=$((k + 1))
               if [ "$side" = new ]; then run 150 "$OUT/logs/ab-m$mi-$k-new.log" "$G" "${NEW[@]}" --benchmap=$mi
               else run 150 "$OUT/logs/ab-m$mi-$k-base.log" "$G" "${BASE[@]}" --benchmap=$mi; fi
             done
-            # 两张新图只有新版（规格14 §0：不慢于老图平均）：每张老图之后各跑一遍，和老图的新版分布在同一段时间里（机器忽快忽慢对两边一样）
-            for nm in 4 5; do run 150 "$OUT/logs/ab-m$nm-$((mi + 1))-new.log" "$G" "${NEW[@]}" --benchmap=$nm; done
           done
           for f in "$OUT"/logs/ab-*.log; do echo "== $(basename "$f")"; grep -E "\[BENCH(X|MEM|HUD)?\]" "$f" || tail -5 "$f"; done
 
@@ -601,7 +623,7 @@ jobs:
           mkdir -p build/android "$OUT/update"
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.14", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.15", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/logs/import.log"; then grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/logs/import.log" | head -40; exit 1; fi
@@ -799,7 +821,7 @@ jobs:
           G=~/godot/godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.14", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.15", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           # CFBundleVersion = 构建序号、显示版本 = 内容版本：导出前写进预设（导出后再改 Info.plist 会让签名失效，Linux 上没法重签）
           python3 scripts/mac_linux.py preset game/export_presets.cfg "$GITHUB_RUN_NUMBER" "$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")"

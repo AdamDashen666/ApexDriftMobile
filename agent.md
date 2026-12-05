@@ -4,7 +4,7 @@
 - 把 Windows 版 APEX DRIFT（UE 工程 `C:/Users/Admin/.gemini/antigravity/scratch/ApexDrift`）做成移动版：120fps、不锁帧。iOS 出未签名 IPA（用户自签），安卓出已签名、可直接装的 APK，Mac 出 dmg（Mac 版 = 本工程的桌面模式，iOS 同款画质）。
 - Godot 4.7.2，公开 GitHub 仓库；本机不跑 Godot，编译、测试、出包全在 CI。用户的长期规矩和踩过的坑在 `important.md`。
 
-## 当前状态（2026-12-04）
+## 当前状态（2026-12-05）
 - **v2.14 已发布（2026-12-04，和 Windows 21401 同时）**。内容和 Windows v2.14 一致（`Net.CONTENT` / `game/build.json` content "2.14"）：新图银岭峠 GinreiPass、星汐湾 HoshishioBay，新车 TSUBAME / TYPHON / SPERBER / OGRE（共 11 辆），道具 45、随机效果 100，去掉空气墙（改按检查点），画质 G 系列（调色 AgX）和性能。规格 `tools/SPEC_v2.14.md`（代码注释“规格14 §n”）。project.godot / 导出预设没改，native 仍是 4.7.2-1。
 - main aaaf4ca（代码同 9e43eee）：CI 47345819547 全部 job 通过（autotest、racetest、chaostest 111/111、itemtest 51/51、guardtest 6、cartest、desktest、联机 17 项、启动、截图、iOS / 安卓 / Mac / mac_test）。包体 APK 178.8 MiB、IPA 128.0 MiB、dmg 158.4 MiB。
 - 线上：build 85（手动触发的 run 47361624796，代码 = main aaaf4ca / 9e43eee，产物在 `out/47361624796/`），安卓 / iOS / Mac 三个平台；Mac dmg 本地副本 `C:\Users\Admin\.gemini\antigravity\scratch\ApexDrift_Packaged\Mac\ApexDrift-mac-v2.14-lite.dmg`。v2.13 是 build 54。
@@ -14,9 +14,9 @@
 - v214-* 分支都已并进 main 并删掉。那段时间的 CI 产物 / 截图在 `out/v214_wt_int/`、`out/v214_wt_perf/`、`out/v214_wt_gfx/`（`out/` 不进仓库）。各路交接笔记已删，细节（数据格式、逐项跑分和内存、各端约定）用 `git show aaaf4ca:notes_v214_<int|perf|assets|mobmaps|race|items|ui|gfx|cars>.md` 查。
 
 ## 接下来
-1. v2.15 写实化（和 UE 工程同一个更新，分支 `v215`）：用户要求效果优先、可以用许可明确的第三方素材，同时手机 120fps、Mac 要带得动。范围和预算看 UE 工程的 `Tools/SPEC_v2.15.md` 里“移动版 / Mac”那节。
-2. build.yml iOS 任务的“Bench A/B vs v2.13”基线写死 4a224d6，只在 main / `v214-*` 上跑：v2.15 改成和 v2.14（aaaf4ca）比、分支条件改成 `v215`，`on.push.branches` 同样加上 `v215`。
-3. 等用户真机反馈；G7 MetalFX 默认关，等用户在 iPhone 上试。
+1. v2.15（和 UE 工程同一个更新，分支 `v215`，规格 UE `Tools/SPEC_v2.15.md` §1–§7）：写实化 9cd8366、复位 / 引导 / 撞断树 b319fc5、FH6 漂移辅助 b2a31bd、极致档 + Forward+ d36f80f、远处林区 619b906，都已推送。CI：47485705347、47488473220 通过；47491012932（极致档 `[ipa]`）、47495347731（远处林区）在等。
+2. 发布前：最后一个提交带 `[ipa]`，看全部 job、极致档 / Forward+ 截图和和 v2.14 的 A/B 跑分（每图 ≥ 90 %；远处补种的树让富士 / 红枫的树多了约七成，远格只画 20 %，要看跑分）；然后合进 main、等用户说发布。
+3. 等用户真机反馈；G7 MetalFX 默认关，等用户在 iPhone 上试；Forward+ 只在 CI 的软件 Vulkan / 虚拟 Metal 上跑过。
 
 ## 结构（非显而易见的部分）
 - Godot 工程在 `game/`，逻辑全是 GDScript（`game/scripts/`）。`boot.gd` 是 main_scene（验签、挂更新包后进 `main.tscn`）；`main.gd` 管流程和全部测试入口；界面全自绘在 `ui.gd`（HUD 形状经 `canvas_batch.gd` 合批）；材质 / 着色器全在 `mats.gd`。

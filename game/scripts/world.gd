@@ -13,7 +13,7 @@ var dyn_bodies: Array[RigidBody3D] = []
 var dyn_home: Array[Transform3D] = []
 var lamps: Array[OmniLight3D] = []
 var mats: Dictionary = {}
-var quality := 1            # 0 流畅 1 均衡 2 精致
+var quality := 1            # 0 流畅 1 均衡 2 精致 3 极致（v2.15）
 var cheap := false           # Mac 掉帧兜底的便宜阴影（cheap_shadows，perf.cheap 经 main._perf_step 传进来）
 var petals: GPUParticles3D
 var tree_lod0: Array[MultiMeshInstance3D] = []
@@ -48,6 +48,9 @@ const LEAF_A2C_R := 0.0
 var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
 var _tree_lod_used := 0.0
+var tree_hidden := {}                   # 规格15 §5 撞断了藏起来的树（tree_data 序号 -> true；tree_break.gd 管）：近处低模不画、中格 impostor 里缩成 0
+var _mid_cells := {}                    # 中格 Vector2i -> [MultiMeshInstance3D, 树的序号表]（藏树时找实例）
+var _imp_rect: Array = []
 var imp_mid: ShaderMaterial
 var imp_far: ShaderMaterial
 # 地形块和树的节点各放在一个容器下面（不是 World 的直接子节点）：按子节点遍历、改可见距离的代码（掉帧兜底等）不会把分级的互补关系改乱
@@ -655,6 +658,9 @@ func _trees(dir: String) -> void:
 	var rect: Array = []
 	for a in GameData.atlas:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
+	_imp_rect = rect
+	tree_hidden.clear()
+	_mid_cells.clear()
 	var mids := {}
 	var fars := {}
 	var sps := {}
@@ -680,6 +686,7 @@ func _trees(dir: String) -> void:
 		var mi := _imp_cell(mids[k], k, TREE_MID, false, cross, rect)
 		mi.custom_aabb = AABB(Vector3(-TREE_MID * 0.5, mid_y - mid_h, -TREE_MID * 0.5), Vector3(TREE_MID, 2.0 * mid_h, TREE_MID))
 		mi.visibility_range_end = mid_r
+		_mid_cells[k] = [mi, mids[k]]
 	for k in fars:
 		var mi := _imp_cell(fars[k], k, TREE_FAR, true, cross, rect)
 		mi.visibility_range_end = far_r + TREE_FAR * 0.75
@@ -700,10 +707,7 @@ func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, re
 		var b: int = ids[q] * 8
 		var sp := int(tree_data[b + 5])
 		var r: Array = rect[sp]
-		var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
-		var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
-		var bs := Basis(Vector3.UP, -tree_data[b + 3]) * Basis.from_scale(Vector3(r[0] * sc, r[1] * sc, r[0] * sc))
-		mm.set_instance_transform(q, Transform3D(bs, pos))
+		mm.set_instance_transform(q, _imp_xf(ids[q], far, ctr, rect))
 		mm.set_instance_color(q, _tint(sp, int(tree_data[b + 6]), fposmod(tree_data[b] * 0.37 + tree_data[b + 1] * 0.71, 1.0)))
 		mm.set_instance_custom_data(q, r[2])
 	var mi := MultiMeshInstance3D.new()
@@ -714,6 +718,35 @@ func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, re
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 	tree_root.add_child(mi)
 	return mi
+
+# 第 t 棵树在 impostor 格子里的变换（格子中心 ctr）
+func _imp_xf(t: int, far: bool, ctr: Vector3, rect: Array) -> Transform3D:
+	var b := t * 8
+	var r: Array = rect[int(tree_data[b + 5])]
+	var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
+	var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
+	var bs := Basis(Vector3.UP, -tree_data[b + 3]) * Basis.from_scale(Vector3(float(r[0]) * sc, float(r[1]) * sc, float(r[0]) * sc))
+	return Transform3D(bs, pos)
+
+# 规格15 §5 撞断树：藏起 / 放回第 t 棵树。近处低模马上重选（不画藏起来的）；中格 impostor 里那个实例缩成 0 / 放回原样
+# （远格 512 m 外才画，断了的树 150 m 外就长回来了，不用管）
+func hide_tree(t: int, on: bool, refresh := true) -> void:
+	if t < 0 or t * 8 >= tree_data.size():
+		return
+	if on:
+		tree_hidden[t] = true
+	else:
+		tree_hidden.erase(t)
+	var b := t * 8
+	var e: Variant = _mid_cells.get(Vector2i(floori(tree_data[b] / TREE_MID), floori(tree_data[b + 1] / TREE_MID)))
+	if e is Array:
+		var ids: Array = (e as Array)[1]
+		var q := ids.find(t)
+		if q >= 0:
+			var mi: MultiMeshInstance3D = (e as Array)[0]
+			mi.multimesh.set_instance_transform(q, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)) if on else _imp_xf(t, false, mi.position, _imp_rect))
+	if refresh and tree_c.is_finite():
+		_tree_update(tree_c, true)
 
 # impostor 着色器加上“把交给别的一级画的实例收掉”（顶点全收到原点 = 退化三角形，不画）。在 Mats.IMPOSTOR 的 vertex() 开头插入，
 # 不改 mats.gd 里的原文（树叶 / impostor 的画面归 gfx 那一路）。镜头位置用 MAIN_CAM_INV_VIEW_MATRIX：和渲染器判断可见距离用的是同一个主镜头
@@ -760,6 +793,8 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			if not tree_idx.has(key):
 				continue
 			for t in tree_idx[key]:
+				if tree_hidden.has(t):
+					continue
 				var b: int = t * 8
 				var p := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
 				var d := p.distance_to(cam)
@@ -1300,6 +1335,7 @@ func set_weather(idx: int) -> void:
 	_petals()
 	_snow()
 	_post()
+	_real()
 	# 随机效果开着的时候换了天气：照样叠加
 	if cx_fog_k > 0.0 or cx_light != 1.0:
 		_chaos_env()
@@ -1317,13 +1353,23 @@ func _mat_param(param: StringName, v: float) -> void:
 				sm.set_shader_parameter(param, v)
 				break
 
+# 规格15 写实化（real_fx.gd）：云影、雨丝、暗角、楼窗室内。换天气、换画质、掉帧兜底、换调色时重设（不在 _post 里调：随机效果过渡时每帧调 _post）
+var real_fx: RealFx = null
+
+func _real() -> void:
+	if real_fx == null:
+		real_fx = RealFx.new()
+		real_fx.name = "RealFx"
+		add_child(real_fx)
+	real_fx.apply(self)
+
 # 后期。Mac 好画质档：柔和泛光（夜里的灯、霓虹、车灯）+ 色彩调整。
 # 手机（规格14 §4.2 G10）：只在夜图开泛光（流畅档、掉帧兜底 lod_k < 1 时不开；夜里天气写了 glow = false 的——星汐湾蓝调黄昏——也不开）；
 # G4：手机也按天气调饱和度 / 对比度（Gfx.tone）。随机效果“黑白电影”开着时（cx_gray > 0）照样打开色彩调整去色。
 # 换天气、换画质、掉帧兜底（lod_trim）都会调到这里：顺便按画质和 lod_k 定降雪画多少片（_snow_count）
 func _post() -> void:
 	_snow_count()
-	var on := Desk.hq(quality)
+	var on := Gfx.hq(quality)
 	# 按夜景算泛光：night 且没写 glow = false（蓝调黄昏灯亮了但天还亮，Mac 好画质档也按白天的泛光参数）
 	var night: bool = wx.get("night", false) and wx.get("glow", true)
 	var phone_glow := Gfx.on and night and not Desk.active and quality >= 1 and lod_k >= 1.0
@@ -1337,6 +1383,10 @@ func _post() -> void:
 		env.glow_bloom = 0.06 if night else 0.02
 		env.glow_hdr_threshold = 0.9 if night else 1.15
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+		if not Desk.active:
+			# 手机极致档：开 2、3 级（5 个 pass；Mac 用引擎默认的 3、5 级）。夜里泛光那套改过级数，这里每次重设
+			for i in 7:
+				env.set_glow_level(i, [0.0, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0][i])
 	elif phone_glow:
 		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点。
 		# 只开 1、2 级（v214-perf）：Mobile 渲染器的泛光按开着的最高一级往下采样再往上合（最高第 n 级 = 2n−1 个渲染 pass）。原来开 2–4 级，
@@ -1364,6 +1414,65 @@ func _post() -> void:
 	if cx_gray > 0.0:
 		env.adjustment_saturation *= 1.0 - cx_gray
 		env.adjustment_contrast = lerpf(env.adjustment_contrast, 1.15, cx_gray)
+	_fplus_env()
+
+# ------------------------------------------------------------------ v2.15 极致档的 Forward+ 效果（规格15 §7；换渲染器见 gfx.gd）
+# 只在 Forward+ 渲染器、极致档时开（Mobile 渲染器都没有）：屏幕空间环境光遮蔽（车底、树根、墙角压暗）、屏幕空间反射（湿路积水、车漆）、
+# 太阳软阴影（PCSS：影子离物体越远越虚）；间接光 SSIL 和体积雾（雾天的光柱）只在 M 系列 Mac / iPad 和电脑上（Gfx.fplus_heavy）。
+# 掉帧兜底 fp_load（main._perf_step 给）：1 = perf.trim，先关 SSIL 和体积雾；2 = perf.step ≥ 1，反射和遮蔽也关
+var fp_load := 0
+
+func fplus_load(level: int) -> void:
+	if level == fp_load:
+		return
+	fp_load = level
+	_fplus_env()
+
+func fplus_fx() -> bool:
+	return Gfx.on and Gfx.fplus() and quality >= 3
+
+func _fplus_env() -> void:
+	var on := fplus_fx()
+	var heavy := on and Gfx.fplus_heavy() and fp_load < 1
+	var night: bool = wx.get("night", false)
+	env.ssao_enabled = on and fp_load < 2
+	if env.ssao_enabled:
+		env.ssao_radius = 1.4
+		env.ssao_intensity = 1.8
+		env.ssao_power = 1.6
+		env.ssao_detail = 0.5
+		env.ssao_horizon = 0.06
+		env.ssao_sharpness = 0.98
+		env.ssao_light_affect = 0.05
+		env.ssao_ao_channel_affect = 0.0
+	env.ssr_enabled = on and fp_load < 2
+	if env.ssr_enabled:
+		env.ssr_max_steps = 56
+		env.ssr_fade_in = 0.12
+		env.ssr_fade_out = 2.5
+		env.ssr_depth_tolerance = 0.35
+	env.ssil_enabled = heavy and not night
+	if env.ssil_enabled:
+		env.ssil_radius = 4.0
+		env.ssil_intensity = 0.9
+		env.ssil_sharpness = 0.98
+		env.ssil_normal_rejection = 1.0
+	# 体积雾：只在有雾 / 朝阳散射的天气开（look 的 sun、hf 或天气雾够浓：富士湖雾、红枫晨雾、夕照、雨雾），雾里有光柱；晴天不开（近处会发灰）。
+	# 随机效果“大雾”开着时不开（那边按天气原值还原雾）
+	var mist: bool = float(look.get("sun", 0.0)) > 0.0 or float(look.get("hf", 0.0)) > 0.0 or float(wx.get("fog_d", 0.0)) >= 0.0009
+	env.volumetric_fog_enabled = heavy and mist and cx_fog_k <= 0.0
+	if env.volumetric_fog_enabled:
+		env.volumetric_fog_density = clampf(float(wx.get("fog_d", 0.0)) * 5.0, 0.002, 0.012)
+		env.volumetric_fog_albedo = env.fog_light_color
+		env.volumetric_fog_emission = Color(0, 0, 0)
+		env.volumetric_fog_anisotropy = 0.65
+		env.volumetric_fog_length = 96.0
+		env.volumetric_fog_detail_spread = 2.0
+		env.volumetric_fog_ambient_inject = 0.3
+		env.volumetric_fog_sky_affect = 0.0
+		env.volumetric_fog_temporal_reprojection_enabled = true
+	# 太阳软阴影（PCSS）：太阳视直径约 0.5°
+	sun.light_angular_distance = 0.5 if on else 0.0
 
 # ------------------------------------------------------------------ 随机效果（chaos.gd）
 # 在当前天气上叠加：大雾 / 黑夜 / 去色（k = 0 关、1 全开，chaos.gd 开关时给 0.4 秒过渡）、冰面路面。
@@ -1600,20 +1709,26 @@ func follow(pos: Vector3) -> void:
 
 func set_quality(q: int) -> void:
 	quality = q
-	var lite := cheap and Desk.hq(q)
-	if Desk.active:
-		# Mac：两级阴影（近处细、远处也有）、4096 阴影图、柔和阴影；近处树也投影。
+	var lite := cheap and Gfx.hq(q)
+	if Desk.active or q >= 3:
+		# Mac：两级阴影（近处细、远处也有）、4096 阴影图、柔和阴影；近处树也投影。手机的极致档也这样，阴影画到 110 米（v2.15）
 		# 掉帧兜底（lite）：单级正交阴影、2048 阴影图、阴影最远距离 ×0.6、树不投影、不泛光（_post）
-		var hq := Desk.hq(q)
+		var hq := Gfx.hq(q)
 		var two := hq and not lite
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if two else DirectionalLight3D.SHADOW_ORTHOGONAL
 		sun.directional_shadow_split_1 = 0.22
 		sun.directional_shadow_blend_splits = two
-		sun.directional_shadow_max_distance = float([50.0, 120.0, 180.0][q]) * (0.6 if lite else 1.0)
+		var far: float = float([50.0, 120.0, 180.0, 240.0][clampi(q, 0, 3)]) if Desk.active else 110.0
+		sun.directional_shadow_max_distance = far * (0.6 if lite else 1.0)
 		RenderingServer.directional_shadow_atlas_set_size(4096 if two else 2048, true)
 		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if hq else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	else:
-		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][q]
+		# 手机流畅 / 均衡 / 精致：单级正交阴影、2048 阴影图、最柔和的那档最便宜（project.godot 的手机默认；从极致换回来时还原）
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_blend_splits = false
+		RenderingServer.directional_shadow_atlas_set_size(2048, true)
+		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
+		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][clampi(q, 0, 2)]
 	for g in grass_nodes:
 		g.visible = q >= 1
 	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
@@ -1624,6 +1739,7 @@ func set_quality(q: int) -> void:
 		scatter.set_quality(q)
 	if not wx.is_empty():
 		_post()
+		_real()
 
 # Mac 掉帧兜底（perf.gd 的 cheap：关完抗锯齿还掉帧、降分辨率之前；main._perf_step 调）：
 # 两级阴影、4096 阴影图、树投影、泛光都和分辨率无关，先换便宜的——正交阴影、阴影图 2048、树不投影、关泛光、阴影最远距离 ×0.6。
@@ -1644,8 +1760,8 @@ var _car_y := NAN            # 车的高度（_fog_follow 每帧从 main 的 car
 
 func _radiance_size() -> Sky.RadianceSize:
 	if not Gfx.on:
-		return Sky.RADIANCE_SIZE_256 if Desk.hq(quality) else Sky.RADIANCE_SIZE_128
-	return Sky.RADIANCE_SIZE_512 if Desk.hq(quality) else Sky.RADIANCE_SIZE_256
+		return Sky.RADIANCE_SIZE_256 if Gfx.hq(quality) else Sky.RADIANCE_SIZE_128
+	return Sky.RADIANCE_SIZE_512 if Gfx.hq(quality) else Sky.RADIANCE_SIZE_256
 
 # 色调映射和雾（G1 / G4）。雾密度、fog_sky_affect 仍是天气原值（随机效果的还原检查按它们查）
 func _env_look() -> void:
@@ -1680,6 +1796,7 @@ func refresh_look() -> void:
 		return
 	_env_look()
 	_post()
+	_real()
 	if cx_fog_k > 0.0 or cx_light != 1.0:
 		_chaos_env()
 
@@ -1708,7 +1825,7 @@ func _process(_dt: float) -> void:
 
 # 色彩调整平时开不开（不算随机效果的去色）：Mac 好画质档一直开；G4 的调色方案手机也开
 func adjust_base() -> bool:
-	return Desk.hq(quality) or (Gfx.on and Gfx.tone != Gfx.TONE_V213)
+	return Gfx.hq(quality) or (Gfx.on and Gfx.tone != Gfx.TONE_V213)
 
 # 掉帧兜底（规格14 §4.2 G8，perf.trim > 0；main._perf_step 调）：先缩树的低模距离（×0.76，默认 60 m → 约 46 m；_tree_update 按 _lod_k() 重选，中格 impostor 的 near_r 跟着）、
 # 地表散布半径，手机夜里关泛光，分辨率不动；trim 回 0 全部还原。每个节点第一次缩时把原值记在 meta 里
@@ -1732,6 +1849,7 @@ func lod_trim(level: int) -> void:
 		scatter.set_trim(k)
 	if not wx.is_empty():
 		_post()
+		_real()
 
 func _scatter_setup() -> void:
 	if not Gfx.on or map_id == "":

@@ -2118,6 +2118,13 @@ func _draw_update_banner(r: Rect2) -> void:
 const SET_TABS := [["画面", "GRAPHICS", "display"], ["操控", "DRIVING", "wheel"], ["声音", "AUDIO", "speaker"], ["按键", "CONTROLS", "keyboard"]]
 
 # 画质说明里的放大方式：Desk.upscaler_name() 是 "MetalFX"（Apple 芯片的空间超分）或 "双线性"
+# 画质那一行的说明。v2.15 极致档：手机锁 60 帧；能换 Forward+ 的设备说明重启后换 / 已经在用（gfx.gd）
+static func _q_desc() -> String:
+	if Save.quality >= 3:
+		var fp := "Forward+：反射、遮蔽、软阴影" if Gfx.fplus() else ("重启后换 Forward+ 渲染" if Gfx.fplus_ok() else "两级阴影、全天泛光、看得更远")
+		return ("极致 · " + fp) if Desk.active else ("极致锁 60 帧 · " + fp)
+	return ("均衡起 %s、4 倍抗锯齿；掉帧自动降分辨率" % _upscale_text()) if Desk.active else "流畅最省电；动态分辨率会自动保住帧率"
+
 static func _upscale_text() -> String:
 	return "MetalFX 超分" if Desk.upscaler_name() == "MetalFX" else "双线性放大"
 
@@ -2211,8 +2218,8 @@ static func set_metalfx(on: bool) -> void:
 		g.set("metalfx", on)
 
 func _set_page_gfx(x: float, y: float, ww: float, cx: float, cw: float) -> void:
-	_set_row(x, y, ww, "画质", ("均衡起 %s、4 倍抗锯齿；掉帧自动降分辨率" % _upscale_text()) if Desk.active else "流畅最省电；动态分辨率会自动保住帧率")
-	_seg("set_q", ["流畅", "均衡", "精致"], Save.quality, Rect2(cx, y + 7, cw, 36))
+	_set_row(x, y, ww, "画质", _q_desc())
+	_seg("set_q", ["流畅", "均衡", "精致", "极致"], Save.quality, Rect2(cx, y + 7, cw, 36))
 	y += 54.0
 	_set_row(x, y, ww, "显示帧率", "驾驶时在右上角显示实时帧率和渲染分辨率")
 	_seg("set_fps", ["关", "开"], int(Save.show_fps), Rect2(cx, y + 7, cw * 0.6, 36))
@@ -2680,7 +2687,7 @@ func _help_drift(a: Rect2) -> void:
 		_txt_fit(f_zh, titles[i], Vector2(r.position.x + 44, pic.end.y + 36), 22, r.size.x - 56.0, PAPER)
 		_wrap(bodies[i], Vector2(r.position.x + 14, pic.end.y + 66), r.size.x - 28.0, 13, Color(PAPER, 0.76), 5)
 	var ny := a.position.y + minf(a.size.y - 46.0, 300.0) + 22.0
-	_wrap("漂移加速：漂得越久，出弯加速越猛（Lv1–3）；撞墙会大幅掉速并失速一会儿，贴墙直冲反而慢。拟真手感：平时打方向、给油不会滑出去；拉手刹甩起来以后要自己反打收车，甩过 90 度会一直倒着滑，也能做 360。",
+	_wrap("漂移加速：漂得越久，出弯加速越猛（Lv1–3）；撞墙会大幅掉速并失速一会儿，贴墙直冲反而慢。拟真手感：平时打方向、给油不会滑出去；拉手刹甩起来以后要自己反打收车，收油反打再给油能甩到另一边，甩过 90 度会一直倒着滑，也能做 360。",
 		Vector2(a.position.x, ny), a.size.x, 12, Color(PAPER, 0.6), 3)
 
 # 小插画：弯道从左下进右上出，车的姿态和提示按步骤画（动画按真实时间）
@@ -2724,7 +2731,7 @@ func _drift_pic(p: Rect2, stp: int) -> void:
 # 比赛规则：检查点（规格14 §1.2–§1.4、§1.6、§1.13）、越野（§1.7、§1.8）、漂移计分（§3：衔接 2.4 秒、贴弯 ×1.65…）、模式、道具和随机效果
 func _help_rules(a: Rect2) -> void:
 	var blocks := [
-		["检查点（竞速）", "竞速只有一道终点门（起点拱门处），路线完全自由，抄近路也算。每一圈要先开到“折返点”——赛道上离终点最远的那一段（不画门，小地图上有标记，屏幕边上有箭头和距离），再冲过终点门才算一圈（每圈至少 15 秒）；还没到折返点就过终点线，这圈不算。复位（复位键、暂停菜单“复位到赛道”、翻车、出界、落水）会回到最后经过的那个点。"],
+		["检查点（竞速）", "竞速只有一道终点门（起点拱门处），路线完全自由，抄近路也算。每一圈要先开到“折返点”——赛道上离终点最远的那一段（不画门，小地图上有标记，屏幕边上有箭头和距离），再冲过终点门才算一圈（每圈至少 15 秒）；还没到折返点就过终点线，这圈不算。复位（复位键、暂停菜单“复位到赛道”、翻车、出界、落水）放回离车最近的赛道上，进度不变；开到别的路段时放回离开路面的地方。"],
 		["越野", "离开路面就是越野（草地、雪地、沙地、冰面都算）：越野的车轮抓地降到约七成，阻力加大，平地极速只有路面的七成左右。至少两个车轮在路上才累计漂移分；四个车轮都越野超过 1 秒，正在攒的这串漂移照常入账。漂移区、贴弯加成只在路上（离中线 12 米内）。悬崖、水边留着的护栏照样能撞。出了比赛区域有 5 秒倒计时，掉进深水或掉出地图立即复位。"],
 		["漂移计分", "角度越大、车速越快得分越高，连着漂倍率最高到 ×5；两段漂移间隔 2.4 秒以内连击不断。漂移区得分 ×1.25，贴着弯心的贴弯点 ×1.65；漂移中擦墙 +500 × 倍率，重撞会断掉这串连击；逆行不计分。"],
 		["模式", "自由漂移不限时；三分钟挑战 180 秒冲最高分；三圈竞速跑满三圈，比圈速和得分（最快圈存纪录）。自动漂移每个弯都漂、带 360°，按任意驾驶键接管（这一局不计成绩），跑完一圈回到起点。"],

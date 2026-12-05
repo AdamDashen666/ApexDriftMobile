@@ -1,6 +1,7 @@
 # 长期事项
 
 ## 用户要求和长期决定
+- “移动端” = 除 Windows 以外的所有版本（iPhone / iPad / Mac / 安卓）（用户 2026-12-05）；要在帧率稳定的前提下可选很惊艳的画质（v2.15 的“极致”档，手机锁 60）。
 - 用户要求：移动端 120fps 以上、不限帧率；iOS 交付未签名 IPA（用户自签，不要催证书），安卓交付已签名可直接安装的 APK；沟通、注释、界面用中文。
 - 不复刻任何具体游戏；素材只用原创或 CC0 / CC-BY 等许可明确的来源，包内必须带 `CREDITS.txt`。2026-12-04 用户说不是商业游戏、不要求完全原创、效果优先：可以直接用许可明确的第三方素材，但不从别的游戏里扒。
 - 拟真档跟 Windows 版 v2.10 走（`ApexDriftVehiclePawn.cpp` 里 `UpdateHandling` 的 `bSimRaw` 分支 + `UpdateSimSlide`）：平时是带车身稳定的抓地态（`car.gd` 的 `_drive`），只有手刹+方向 >30km/h 才进自由滑动 `_sim_slide`，甩起来以后不许加任何拉回 / 摆正。用户试过 v2.6–v2.9 的四轮轮胎物理，觉得“超级打滑、基本玩不了”，不要再改回轮胎物理。两边要一起改，改完对照两边的拟真测试数值。
@@ -12,6 +13,7 @@
 
 ## 三端共用（UE / 移动版 / Python 参考端）
 - 局域网联机协议三端共用（UE、移动版、Python 参考实现），版本号 `Net.CONTENT` 必须和 Windows / Mac 版的 `ApexNet::ContentVersion` 一样，否则列表里显示“版本不同”不能加入；改了车辆 id 或地图 id 也要三端一致。
+- 每次发版都升内容版本（游戏里显示的版本号就是它；联机包没变也升）：`net.gd` 的 `CONTENT`、`build.yml` 写 `build.json` 的三处（ios / android / mac）、仓库里开发用的 `game/build.json`（autotest 要它的 content 等于 `Net.CONTENT`，v2.15 漏改过一次，逻辑测试挂了）、`tools/net/apex_lan_peer.py`，和 UE 同一天改（UE 那边要改的见 UE 工程 important.md）。`item_table.gd` / `chaos_table.gd` 的 content 只在表变了时改。
 - 三端共用的数据从 UE 拷、逐字节一致，不在这边单独改：`tools/net/` 的协议文档、`items.json`、`chaos_effects.json`、Python 参考端（拷完用 `scripts/gen_*_table.py` 重新生成表）；`tools/net/checkpoints.json` 和 `game/assets/data/checkpoints.json` = UE 主工程 `Content/Data/checkpoints.json`。
 - `GameData.MAPS` 的顺序 = UE `ApexMapRegistry`（每图天气的名字和顺序也照 UE），新图只能加在最后；`cars.json` 的新车也只加在最后：存档按下标存（车、漆色、天气），联机 ROOM 的 weather 是序号。
 - Godot 的 `PacketPeerUDP.put_packet` 在发送缓冲满时原地空转等待（不会丢包返回）。给不存在的局域网地址发包，Linux / 安卓上包要等约 3 秒 ARP 超时才释放、一直占着缓冲；所以 /24 扫描必须限速（每秒约 32 个）、只扫主网段，客户端进房后停扫，房主只在 lobby / free 阶段反向扫描（比赛中不扫），否则整个游戏每 3 秒卡 2.7 秒。
@@ -37,9 +39,10 @@
 - Godot 发布版的 print 有缓冲，强杀进程日志就没了：CI 里验证启动要让游戏自己退出（`--quit-after`）。
 - UE 的 FOV 是水平的，Godot `Camera3D.fov` 默认是竖直的（`keep_aspect = KEEP_HEIGHT`）：照搬 UE / 规格里的视野角要按画面宽高比换算（竖直 = 2·atan(tan(水平/2)/宽高比)），手机 19.5:9 上平时镜头的水平视野已有 105–124°。
 - GDScript 里没有着色器函数（`step()` 等），`match` 的模式也不能换行写；`--import` 不编译脚本，脚本错误要靠导入后的 `--check-only` 那一步才能马上报出（v2.13 有一轮 CI 因此白等 32 分钟）。
-- GDScript 编不过的常见原因（v2.14 各路都栽过）：`:=` 推不出类型（从 Dictionary / Array 取值、`not f()` 之类）要写明类型；自定义函数别和 Object 的虚函数重名（如 `_set`）；Packed 数组传参是写时复制，要原地改就直接写成员变量。
+- GDScript 编不过的常见原因（v2.14 各路都栽过）：`:=` 推不出类型（从 Dictionary / Array 取值、`not f()` 之类）要写明类型；自定义函数别和 Object 的虚函数重名（如 `_set`）；Packed 数组传参是写时复制，要原地改就直接写成员变量；三元式里的数组字面量是无类型 `Array`，`var a: Array[int] = [..] if c else [..]` 编得过、运行时报错（要分开写）。
 
 ## CI、测试和玩法改动
+- 画质 A/B 和极致档截图没过只算警告（Linux 那两步 continue-on-error，iOS 那几行是 `::warning::`），任务照样绿：每轮都要看 `gfxshots.log` / `metal-gfxshots.log` / `metal-fp-gfxshots.log` 末尾有没有 `GFXTEST PASS`（v2.15 有个运行时类型错误让它们从 9cd8366 起一直没跑完，好几轮后才发现）。
 - Windows 上 `gh` 的输出行尾带 `\r`，脚本里判断状态前先 `tr -d '\r'`。
 - CI 的 Python 是 3.14：argparse 在 `add_argument` 时就按 % 格式检查帮助文字，帮助里的百分号要写 `%%`（本机 3.10 查不出；v2.12 头两轮 CI 所有联机场景的 Python 对端都因此一启动就退出，日志里只有“等待超时：Python …”）。
 - CI 的 iOS 任务时限 100 分钟：`[ipa]` 出包约 25 分钟 + Metal 截图和画质 A/B 约 14 分钟 + 和 v2.13 的 A/B 跑分约 40 分钟（只在 main / `v214-*`），原来的 70 分钟会超时；加步骤前先算总时长。
@@ -50,3 +53,6 @@
 - 竞速图的起点不一定在直道上：黑潮起点在半径约 80 m 的弯上，沿车头直线约 44 m 就到护墙（半宽 8.95 m），Fuji 起点也在弯口。测试要沿赛道打方向（`main.gd` `_drive_track`），或者把直线开的距离 / 摆东西的位置放在护墙内（CI 第一轮“3 秒加速”、第一二轮“190 km/h 追尾”都是车先撞了护墙）。
 - 测试里停车别一直按刹车：停住后再按会挂倒挡往后开（最快 13 m/s，v2.14 又栽过一次），要停住就拉手刹，或者往前动才刹、快停住就松开。随机效果每帧设整个速度会把这一步的重力抵掉（车一直往上飞），只设水平速度（`Car.chaos_set_hvel`）。
 - 随机效果 / 任何玩法改动都不能改 `GameData.cars` / `car.info`（同一个字典，Guard 内存影子会判“内存被改”）、`Engine.time_scale`（联机时 Guard 盯着）、ProjectSettings 的重力：只用单独的倍率变量（`car.gd` 的 `cx_*`、这辆车的 `gravity_scale`）。
+- 极致档的 Forward+ 靠 `project.godot` 的 `config/project_settings_override="user://apex_render.cfg"`（覆盖文件只写渲染器）：选极致后下次启动才换。`boot.gd` 防闪退：用 Forward+ 启动先把 `user://apex_render_try.txt` 的次数加一、main 跑稳后删掉；次数 ≥ 2 就删覆盖文件、写 `apex_render_fail.txt`（以后不再提供）。boot.gd 不能引用 gfx.gd，三个路径两边各写一份。
+- 覆盖项是安装包里的工程设置：联网更新的老安装包（native 没变）读不到，`gfx.gd` 这时不提供 Forward+。为了让 v2.15 能走联网更新，没有升 native。
+- 远处林区（规格15 §7）：`trees.bin` 后面接着远处补种的树（原来的树序号不变，撞断树按序号藏），`obstacles.json` 和 UE 同一份；`ground.jpg` 烘了远处树冠。都由 UE 工程 `Tools/mobile/build_maps.py` 生成，前面的步骤顺序见 UE 的 `Tools/SPEC_v2.15.md` §7。

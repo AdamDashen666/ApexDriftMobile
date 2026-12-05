@@ -1,6 +1,7 @@
 class_name GfxTest
 extends RefCounted
-# 规格14 §4.2 画质 A/B（CI；main.gd 按命令行参数调）：
+# 画质 A/B（CI；main.gd 按命令行参数调）。v2.15 起默认比 v2.14 / v2.15（规格15：A = Gfx.real = false，B = 写实化，都用 AgX）；
+# 加 --gfxab=v213 还是规格14 §4.2 的 v2.13 / 新画面（AgX、调过的 ACES）三张：
 #   --gfxshots=<目录>  同一机位出三张：v2.13（Gfx.on = false）、新画面 + AgX、新画面 + 调过的 ACES（G4 给用户选）。
 #                      每张图 4 个机位（追车、远景、路外草地、菜单看车）× 3 种天气 × 4 张图；顺带查地表散布（GFXTEST 行）。
 #   --gfxbench         同一进程里 v2.13 / 新画面交替跑分（ABBAAB），抵消 CI 机器的波动；每段重新载图、自动漂移同一段路。
@@ -52,15 +53,23 @@ void fragment() {
 """
 
 const CHASE := [9.0, 8.0, 12.0, 3.0, 10.0, 10.0]     # 各图追车机位：自动漂移第几秒（和 --shots 的第一张一样）
+# v2.15 --gfxlite（CI 软件 Vulkan）每张图只拍一种天气：挑有写实化内容的（星汐湾拍雨夜：雨丝、湿路水花、楼窗室内）
+const LITE_W := [0, 0, 0, 0, 0, 1]
 static var fails := 0
+static var ab_v214 := not OS.get_cmdline_user_args().has("--gfxab=v213")
 
 static func _ck(ok: bool, msg: String) -> void:
 	print(("[GFXTEST]   ok   " if ok else "[GFXTEST]   FAIL ") + msg)
 	if not ok:
 		fails += 1
 
-# 切 v2.13 / 新画面：开关 + 树叶着色器（Mats 缓存里按名字换；之后重新载图才生效）
+# 切 A / B：v2.15 默认 v2.14（Gfx.real = false）/ 写实化；--gfxab=v213 时切 v2.13 / 新画面：开关 + 树叶着色器（Mats 缓存里按名字换；之后重新载图才生效）
 static func set_mode(on: bool) -> void:
+	Mats.ensure_globals()     # 现在的树叶 / impostor 着色器里有全局 uniform（规格15 云影）：直接塞进缓存编之前要先注册
+	Gfx.real = on
+	if ab_v214:
+		Gfx.on = true
+		return
 	Gfx.on = on
 	for p in [["leaf", Mats.LEAF, LEAF_V213], ["imp", Mats.IMPOSTOR, IMPOSTOR_V213]]:
 		var s := Shader.new()
@@ -225,6 +234,12 @@ static func shots(m, dir: String) -> void:
 	m.external = true
 	m.sfx.enabled = false
 	Save.sound = false
+	# v2.15 --gfxq=3：按这个画质档拍（极致档；配 --rendering-method forward_plus 就是 Forward+ 的样子，规格15 §7）
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--gfxq="):
+			Save.quality = clampi(int(a.substr(7)), 0, 3)
+			m.perf.setup(Save.quality)
+			print("[GFX] 画质档 %d（%s）" % [Save.quality, RenderingServer.get_current_rendering_method()])
 	m.perf.fixed_scale = 1.0
 	m.perf.apply()
 	m.ui.visible = false
@@ -239,8 +254,11 @@ static func shots(m, dir: String) -> void:
 	# --gfxlite（CI 的软件 Vulkan，慢）：只出第一种天气的追车和路外草地两个机位
 	var lite := OS.get_cmdline_user_args().has("--gfxlite")
 	var names := ["fuji", "momiji", "kuro", "park", "ginrei", "hoshi"]
-	# --gfxmaps=0,4,5：只拍这几张图（默认四张老图；两张新图没有 v2.13 的图可比，“v2.13”那张是新图用 v2.13 的画法，看调色 / 雾 / 泛光的差别）
-	var sel: Array[int] = [0, 1, 2, 3]
+	# --gfxmaps=0,4,5：只拍这几张图（v2.15 默认六张；--gfxab=v213 默认四张老图：两张新图没有 v2.13 的图可比）
+	# 三元式里的数组字面量是无类型 Array，赋给 Array[int] 会在运行时报错，所以分开写
+	var sel: Array[int] = [0, 1, 2, 3, 4, 5]
+	if not ab_v214:
+		sel = [0, 1, 2, 3]
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--gfxmaps="):
 			sel = []
@@ -253,12 +271,13 @@ static func shots(m, dir: String) -> void:
 		for on in [false, true]:
 			var t0 := Time.get_ticks_msec()
 			var w: World = await _load(m, mi, on)
-			print("[GFX] load %s %s %dms" % [GameData.MAPS[mi]["id"], "new" if on else "v213", Time.get_ticks_msec() - t0])
+			print("[GFX] load %s %s %dms" % [GameData.MAPS[mi]["id"], ("v215" if on else "v214") if ab_v214 else ("new" if on else "v213"), Time.get_ticks_msec() - t0])
 			if not on:
 				views["vista"] = _vista(w)
 				views["field"] = _field(w)
 				_ck(not (views["vista"] as Array).is_empty() and not (views["field"] as Array).is_empty(), "%s 找到远景和路外草地机位 %s / %s" % [w.map_id, str(views["vista"]), str(views["field"])])
-			for wi in (1 if lite else 3):
+			for wk in (1 if lite else 3):
+				var wi: int = (LITE_W[mi] if ab_v214 else 0) if lite else wk
 				Save.weather[mi] = wi
 				w.set_weather(wi)
 				m._light_fx()
@@ -280,7 +299,11 @@ static func shots(m, dir: String) -> void:
 					await m.get_tree().process_frame
 					m.get_tree().paused = true
 					var base := "%s_w%d_%s" % [names[mi], wi, vn]
-					if not on:
+					if ab_v214:
+						Gfx.tone = Gfx.TONE_AGX
+						w.refresh_look()
+						await m._cap(dir, base + ("_b_v215" if on else "_a_v214"), 8)
+					elif not on:
 						Gfx.tone = Gfx.TONE_V213
 						await m._cap(dir, base + "_a_v213", 8)
 					else:
@@ -295,6 +318,8 @@ static func shots(m, dir: String) -> void:
 						_check_scatter(w)
 					if on and vn == "chase":
 						_check_env(m, w, mi, wi)
+					if ab_v214 and vn == "chase":
+						_check_real(m, w, mi, wi, on)
 			if m.car.auto != null:
 				m.car.stop_auto(false)
 	Gfx.tone = tone0
@@ -304,8 +329,47 @@ static func shots(m, dir: String) -> void:
 	print("GFXTEST %s fails=%d" % ["PASS" if fails == 0 else "FAIL", fails])
 	m.get_tree().quit(0)
 
+# v2.15 写实化开没开对（RealFx、Fx、BodyLean 的状态；不看画面）
+static func _check_real(m, w: World, mi: int, wi: int, on: bool) -> void:
+	var rf := w.real_fx
+	var rl := Gfx.real_look(w.map_id, wi, w.wx)
+	var cloud_want := on and float(rl["cloud"]) > 0.0 and w.quality >= 1
+	var rain_want := on and float(rl["rain"]) > 0.0
+	var ok := rf != null and rf._cloud_on == cloud_want
+	ok = ok and ((rf.rain != null and rf.rain.visible) == rain_want)
+	ok = ok and ((rf._vig != null and rf._vig.visible) == on)
+	ok = ok and ((m.fx.spray_k > 0.0) == on)
+	_ck(ok, "%s 天气 %d %s：云影 %s 雨丝 %s 暗角 %s 水花倍数 %.2f 车身侧倾 %.2f° / %.2f°" % [GameData.MAPS[mi]["id"], wi, "v2.15" if on else "v2.14",
+		rf._cloud_on if rf != null else "-", (rf.rain != null and rf.rain.visible) if rf != null else "-", (rf._vig != null and rf._vig.visible) if rf != null else "-",
+		m.fx.spray_k, rad_to_deg(m.car.lean.rx), rad_to_deg(m.car.lean.rz)])
+
 # 不依赖画面的小检查
 static func _unit() -> void:
+	# v2.15：按天气的写实化参数（同 UE 的 ApexWeatherV215.cpp）和车身侧倾的弹簧阻尼
+	var r0 := Gfx.real
+	Gfx.real = true
+	var hr := Gfx.real_look("HoshishioBay", 1, {"night": true})
+	var tp := Gfx.real_look("TrainingPark", 2, {"night": true})
+	var fj := Gfx.real_look("FujiSakura", 0)
+	var gs := Gfx.real_look("GinreiPass", 2)
+	_ck(float(hr["rain"]) == 1.0 and float(hr["cloud"]) == 0.0 and is_equal_approx(float(hr["vig"]), 0.32) and float(tp["cloud"]) == 0.0
+		and is_equal_approx(float(fj["cloud"]), 0.45) and is_equal_approx(float(fj["scale"]), 1100.0) and float(gs["cloud"]) == 0.0 and is_equal_approx(float(fj["vig"]), 0.25),
+		"R1/R2 按天气：星汐湾雨夜下雨、训练场夜间无云影、富士晴天云影 0.45 / 1100 m、银岭飘雪无云影、暗角白天 0.25 夜里 0.32")
+	Gfx.real = false
+	var off := Gfx.real_look("HoshishioBay", 1, {"night": true})
+	_ck(float(off["rain"]) == 0.0 and float(off["vig"]) == 0.0 and float(Gfx.real_look("FujiSakura", 0)["cloud"]) == 0.0, "Gfx.real = false：写实化全关（v2.14 的画面）")
+	Gfx.real = r0
+	var bl := BodyLean.new()
+	for i in 240:
+		bl.step(0.0, 9.81, 1.0 / 120.0)
+	var xf := bl.xform(1.45, -1.45, 0.8, 0.0)
+	_ck(absf(rad_to_deg(bl.rx) + 3.0) < 0.15 and absf(bl.rz) < 0.001 and xf.origin.length() < 0.06, "R9 车身侧倾：1 g 右转 2 秒后车身往左倒 %.2f°（目标 3°），绕外侧车轮转（车身原点只挪 %.3f m）" % [rad_to_deg(-bl.rx), xf.origin.length()])
+	var pk := 0.0
+	bl.reset()
+	for i in 240:
+		bl.step(0.0, 9.81, 1.0 / 120.0)
+		pk = maxf(pk, -rad_to_deg(bl.rx))
+	_ck(pk > 3.05 and pk < 3.6, "R9 车身侧倾：阻尼比 0.55 有一点过冲（峰值 %.2f°）" % pk)
 	_ck(Gfx.apple_gen("Apple A14 GPU") == 14 and Gfx.apple_gen("Apple A17 Pro GPU") == 17 and Gfx.apple_gen("Apple A12 GPU") == 12
 		and Gfx.apple_gen("Apple M2 GPU") == 99 and Gfx.apple_gen("Apple Paravirtual device") == 0, "G7 认芯片代数：A14 / A17 Pro / A12 / M2 / 虚拟显卡")
 	_ck(not Gfx.metalfx_ok() or OS.get_name() == "iOS", "G7 不是 iOS 时不提供 MetalFX 设置（%s）" % OS.get_name())
@@ -338,7 +402,10 @@ static func _check_env(m, w: World, mi: int, wi: int) -> void:
 	var e := w.env
 	var night: bool = w.wx["night"] and w.wx.get("glow", true)     # 同 World._post：夜里天气写了 glow = false 的不开泛光
 	var ok := e.fog_aerial_perspective > 0.0 and absf(e.fog_density - float(w.wx["fog_d"])) < 0.000001 and e.fog_sky_affect == 0.0
-	ok = ok and e.adjustment_enabled == w.adjust_base() and (e.glow_enabled == (night or Desk.hq(w.quality)))
+	ok = ok and e.adjustment_enabled == w.adjust_base() and (e.glow_enabled == (night or Gfx.hq(w.quality)))
+	# v2.15 极致档 + Forward+：屏幕空间遮蔽 / 反射、太阳软阴影开着；别的档、Mobile 渲染器、v2.14 画面（Gfx.on = false）都关
+	var fpx := w.fplus_fx() and w.fp_load < 2
+	ok = ok and e.ssao_enabled == fpx and e.ssr_enabled == fpx and (w.sun.light_angular_distance > 0.0) == w.fplus_fx()
 	var hf := e.fog_height_density > 0.0
 	if GameData.MAPS[mi]["id"] == "MomijiTouge" and wi == 1:
 		var c: Camera3D = m.get_viewport().get_camera_3d()
@@ -346,8 +413,9 @@ static func _check_env(m, w: World, mi: int, wi: int) -> void:
 		if not is_nan(w._car_y):
 			y0 = minf(y0, w._car_y + 3.0)
 		ok = ok and hf and absf(e.fog_height - (y0 - 14.0)) < 1.0
-	_ck(ok, "%s 天气 %d：空气透视 %.2f 太阳散射 %.2f 高度雾 %.3f@%.1f 雾密度 %.5f（天气原值）调色 %s 泛光 %s" % [GameData.MAPS[mi]["id"], wi,
-		e.fog_aerial_perspective, e.fog_sun_scatter, e.fog_height_density, e.fog_height, e.fog_density, e.adjustment_enabled, e.glow_enabled])
+	_ck(ok, "%s 天气 %d：空气透视 %.2f 太阳散射 %.2f 高度雾 %.3f@%.1f 雾密度 %.5f（天气原值）调色 %s 泛光 %s 遮蔽 %s 反射 %s 间接光 %s 体积雾 %s" % [GameData.MAPS[mi]["id"], wi,
+		e.fog_aerial_perspective, e.fog_sun_scatter, e.fog_height_density, e.fog_height, e.fog_density, e.adjustment_enabled, e.glow_enabled,
+		e.ssao_enabled, e.ssr_enabled, e.ssil_enabled, e.volumetric_fog_enabled])
 
 # 地表散布：有东西、离路够远、不在水下 / 平台上、重新生成结果一样
 static func _check_scatter(w: World) -> void:
@@ -460,7 +528,8 @@ static func bench(m) -> void:
 	m.perf.apply()
 	var vrid: RID = m.get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vrid, true)
-	var plan := [[0, 0], [1, 0], [2, 0], [3, 0], [1, 1], [2, 1]]   # 每张图白天；红枫晨雾（高度雾）、黑潮夜里（泛光）
+	# v2.13 对比：每张图白天；红枫晨雾（高度雾）、黑潮夜里（泛光）。v2.15 对比：富士雨后（云影最重）、红枫晴天、银岭晴天、星汐湾雨夜（雨丝、水花、楼窗室内）和星夜、黑潮晴天
+	var plan := [[0, 2], [1, 0], [4, 0], [5, 1], [5, 0], [2, 2]] if ab_v214 else [[0, 0], [1, 0], [2, 0], [3, 0], [1, 1], [2, 1]]
 	var order := [false, true, true, false, false, true]           # ABBAAB：抵消机器随时间的漂移
 	var summary: Array = []
 	for pl in plan:
@@ -510,13 +579,13 @@ static func bench(m) -> void:
 			if w.scatter != null:
 				sc_ms = w.scatter.st_us / 1000.0 / maxf(1.0, float(n))
 			print("[GFXBENCH] %s 天气 %d %s 第 %d 段 帧数 %d 平均 %.2fms(%.0ffps) 中位 %.2f 99%% %.2f | 渲染CPU %.2f 散布CPU %.2f | draws %.0f 三角 %.0fk | 3D 比例 %.2f" % [
-				GameData.MAPS[mi]["id"], wi, "新" if on else "v2.13", rep + 1, n, sum / n, fps, dts[n / 2], dts[int(n * 0.99)], rc / n, sc_ms, dr / n, pr / n / 1000.0, m.perf.fixed_scale])
+				GameData.MAPS[mi]["id"], wi, ("v2.15" if on else "v2.14") if ab_v214 else ("新" if on else "v2.13"), rep + 1, n, sum / n, fps, dts[n / 2], dts[int(n * 0.99)], rc / n, sc_ms, dr / n, pr / n / 1000.0, m.perf.fixed_scale])
 			m.car.stop_auto(false)
 		var a: Array = acc[false]
 		var b: Array = acc[true]
 		var fa: float = (float(a[0]) + float(a[1]) + float(a[2])) / 3.0
 		var fb: float = (float(b[0]) + float(b[1]) + float(b[2])) / 3.0
-		summary.append("%s 天气 %d：v2.13 %.0f fps，新 %.0f fps（%.0f%%）" % [GameData.MAPS[mi]["id"], wi, fa, fb, 100.0 * fb / fa])
+		summary.append("%s 天气 %d：%s %.0f fps，%s %.0f fps（%.0f%%）" % [GameData.MAPS[mi]["id"], wi, "v2.14" if ab_v214 else "v2.13", fa, "v2.15" if ab_v214 else "新", fb, 100.0 * fb / fa])
 	for s in summary:
 		print("[GFXBENCH] 汇总 ", s)
 	set_mode(true)

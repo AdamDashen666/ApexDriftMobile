@@ -25,17 +25,19 @@ static func set_fullscreen(on: bool) -> void:
 	DisplayServer.window_set_size(s)
 	DisplayServer.window_set_position(area.position + (area.size - s) / 2)
 
-# ---- 画质（q：0 流畅 1 均衡 2 精致）
-# 起步渲染行数 / 最低行数（手机版是 640/800/1080 和 430/520/640）
+# ---- 画质（q：0 流畅 1 均衡 2 精致 3 极致）
+# 起步渲染行数 / 最低行数（手机版是 640/800/1080/1280 和 430/520/640/760）
 static func rows(q: int) -> float:
-	return [800.0, 1200.0, 1600.0][clampi(q, 0, 2)]
+	return [800.0, 1200.0, 1600.0, 2000.0][clampi(q, 0, 3)]
 
 static func min_rows(q: int) -> float:
-	return [520.0, 720.0, 900.0][clampi(q, 0, 2)]
+	return [520.0, 720.0, 900.0, 1080.0][clampi(q, 0, 3)]
 
-# 植被、树、道具、护栏的可见距离倍数（载入地图时生效）
+# 植被、树、道具、护栏的可见距离倍数（载入地图时生效）。手机只有极致档加远（v2.15）
 static func dist_mul(q: int) -> float:
-	return [1.0, 1.45, 1.8][clampi(q, 0, 2)] if active else 1.0
+	if active:
+		return [1.0, 1.45, 1.8, 2.2][clampi(q, 0, 3)]
+	return 1.35 if q >= 3 else 1.0
 
 # 好画质档（均衡、精致）：两级阴影、泛光、色彩调整、清楚的天空反射
 static func hq(q: int) -> bool:

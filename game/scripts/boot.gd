@@ -26,10 +26,35 @@ var _keep := ""      # user://update/ 里这次留着的包（文件名）；其
 var _use := false    # 这次挂不挂 _keep
 
 func _ready() -> void:
+	_render_guard()
 	var why := _mount()
 	if why != "":
 		print("[APEX] 更新包未加载：", why)
 	get_tree().change_scene_to_file.call_deferred("res://main.tscn")
+
+# v2.15 极致档换 Forward+ 的防闪退（说明在 gfx.gd；这里不能引用它，三个路径另写一份）：每次用 Forward+ 启动先把次数加一，
+# main 跑稳后删掉次数文件；已经连续两次没跑稳（次数 ≥ 2）就删掉覆盖文件（下次启动回到 Mobile 渲染器），写失败标记（以后不再提供，main 提示一次）
+const RENDER_CFG := "user://apex_render.cfg"
+const RENDER_TRY := "user://apex_render_try.txt"
+const RENDER_FAIL := "user://apex_render_fail.txt"
+
+func _render_guard() -> void:
+	if RenderingServer.get_current_rendering_method() != "forward_plus" or not FileAccess.file_exists(RENDER_CFG):
+		return
+	var n := 0
+	if FileAccess.file_exists(RENDER_TRY):
+		n = FileAccess.get_file_as_string(RENDER_TRY).strip_edges().to_int()
+	if n >= 2:
+		DirAccess.remove_absolute(RENDER_CFG)
+		DirAccess.remove_absolute(RENDER_TRY)
+		var f := FileAccess.open(RENDER_FAIL, FileAccess.WRITE)
+		if f != null:
+			f.store_string("new")
+		print("[APEX] Forward+ 连续 %d 次启动没跑稳：下次启动回到 Mobile 渲染器" % n)
+		return
+	var w := FileAccess.open(RENDER_TRY, FileAccess.WRITE)
+	if w != null:
+		w.store_string(str(n + 1))
 
 # 返回空串 = 没有更新包或已挂上；否则是没挂上的原因
 func _mount() -> String:

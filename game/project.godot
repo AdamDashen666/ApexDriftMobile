@@ -14,6 +14,7 @@ run/max_fps=0
 run/low_processor_mode=false
 run/delta_smoothing=true
 config/quit_on_go_back=false
+config/project_settings_override="user://apex_render.cfg"
 
 [audio]
 
