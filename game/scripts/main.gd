@@ -674,6 +674,10 @@ func _race_world_setup() -> void:
 const RESET_AHEAD_M := 60.0
 const RESET_BACK_M := 250.0
 const MISS_BACK_M := 30.0
+# 放下的地方（沿赛道）离下一个门不到 GATE_GUARD_M 或已经过了门：也改放那道门前 30 m。例：滑索从起终点直道上方经过把锚记在终点线后面，
+# 之后飞出赛道自动复位放到了线后 3 m——门没过，这圈要多开一整圈；进度按到下一个门的距离算、b_ref 只剩几米，下一圈开到线前几米进度一下涨几百米，
+# 房主 / 客户端查房主 / 本机裁判都判“进度异常”（电脑版 v2.15 RC4 联机冒烟房间被关）
+const GATE_GUARD_M := 5.0
 var reset_s := -1.0               # 最近一次竞速复位放到的样条位置（测试看）
 
 func _race_reset() -> void:
@@ -691,20 +695,16 @@ func _race_reset() -> void:
 	var ss := tr.q_s
 	var lat := clampf(tr.q_lat, -4.0, 4.0)
 	if rg.miss and rg.next < rg.cp.gs.size():
-		ss = fposmod(rg.cp.gs[rg.next] - MISS_BACK_M, rg.cp.L)
-		if rg.cp.gzone[rg.next] == 1:
-			# 点区（折返点）：门前 30 m 可能还在圈里（一放下就算碰到），沿赛道再往回退到圈外 10 m
-			var zc: Vector3 = rg.cp.gp[rg.next]
-			for i in 40:
-				var zp := tr.point(ss, 0.0)
-				if Vector2(zp.x - zc.x, zp.z - zc.z).length() >= rg.cp.gr[rg.next] + 10.0:
-					break
-				ss = fposmod(ss - 5.0, rg.cp.L)
+		ss = _gate_back_s(rg, tr, rg.next)
 		lat = 0.0
-	elif score.road_s >= 0.0:
-		var d := tr.ds(ss, score.road_s)
-		if d > RESET_AHEAD_M or d < -RESET_BACK_M:
-			ss = score.road_s
+	else:
+		if score.road_s >= 0.0:
+			var d := tr.ds(ss, score.road_s)
+			if d > RESET_AHEAD_M or d < -RESET_BACK_M:
+				ss = score.road_s
+				lat = 0.0
+		if not score.finished and rg.next < rg.cp.gs.size() and rg.near_or_past_next(ss, GATE_GUARD_M):
+			ss = _gate_back_s(rg, tr, rg.next)
 			lat = 0.0
 	var pt := tr.point(ss, lat)
 	car.teleport(pt + Vector3(0, 0.1, 0), tr.yaw_s(ss))
@@ -713,6 +713,18 @@ func _race_reset() -> void:
 	reset_s = ss
 	if not score.finished:
 		rg.keep(lp, car.global_position, car.teleports)
+
+# 门 g 前 MISS_BACK_M（沿赛道）；点区（折返点）门前 30 m 可能还在圈里（一放下就算碰到），沿赛道再往回退到圈外 10 m
+func _gate_back_s(rg: RaceGates, tr: Track, g: int) -> float:
+	var ss := fposmod(rg.cp.gs[g] - MISS_BACK_M, rg.cp.L)
+	if rg.cp.gzone[g] == 1:
+		var zc: Vector3 = rg.cp.gp[g]
+		for i in 40:
+			var zp := tr.point(ss, 0.0)
+			if Vector2(zp.x - zc.x, zp.z - zc.z).length() >= rg.cp.gr[g] + 10.0:
+				break
+			ss = fposmod(ss - 5.0, rg.cp.L)
+	return ss
 
 # 测试：临时关掉 / 打开可撞障碍的碰撞池（规格14 §2.2）。自动一圈、贴墙过弯测的是走线和撞墙结算，障碍数据压在路上的问题另查（race_test._obst_on_road）
 func _obstacles_on(on: bool) -> void:

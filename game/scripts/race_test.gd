@@ -1100,6 +1100,39 @@ static func _resets() -> void:
 			"路边 35 m、往前 400 m 按复位：放回锚（样条 %.0f m，要 %.0f m），进度不变（%.1f → %.1f）" % [m.reset_s, s_anchor, lp0, rg.progress(1)])
 	else:
 		print("  skip 锚：往前 400 m 的路边摆不出来（出界 / 水里 / 离别的路段更近）")
+	# 锚在下一个门后面（v2.15 第二版）：车停在路上、门 0（下一个门）后 6 m（摆车不算过门），锚记在那里；再摆到锚前 400 m 的路边按 R →
+	# 回锚会过门，要放到门 0 前 30 m（main.MISS_BACK_M），下一个门还是 0、进度不变（电脑版 RC4 放在门后：门没过、多开一整圈，下一圈开到门前进度猛涨被判“进度异常”）
+	if rg.next == 0 and cp.gzone[0] == 0:
+		var s_g := fposmod(cp.gs[0] + 6.0, cp.L)
+		car.teleport(tr.point(s_g, 0.0) + Vector3(0, 0.1, 0), tr.yaw_s(s_g))
+		await _frames(40)
+		var s_g_a: float = sc.road_s
+		var anchor_ok := absf(tr.ds(s_g_a, s_g)) < 3.0 and rg.next == 0 and not rg.miss
+		var s_g_far := fposmod(s_g_a + 400.0, tr.length)
+		var placed_g := false
+		for side in [1.0, -1.0]:
+			var fp := tr.point(s_g_far, 35.0 * side)
+			fp.y = m._ground_y(fp, 80.0, 160.0)
+			if cp.out_m(fp) > 0.0 or (cp.has_water and fp.y < cp.water_y + 1.0):
+				continue
+			tr.query(fp, -1)
+			if absf(tr.ds(tr.q_s, s_g_far)) > 15.0 or absf(tr.q_lat) < 25.0:
+				continue
+			car.teleport(fp + Vector3(0, 0.3, 0), tr.yaw_s(s_g_far))
+			placed_g = true
+			break
+		if placed_g:
+			await _frames(40)
+			lp0 = rg.progress(1)
+			m._on_action("reset")
+			await _frames(4)
+			var want := fposmod(cp.gs[0] - 30.0, cp.L)
+			_ck(anchor_ok and _on_track() and absf(tr.ds(m.reset_s, want)) < 1.0 and rg.next == 0 and rg.last == lastg and absf(rg.progress(1) - lp0) < 1.0,
+				"锚在门 0 后 6 m（锚 %.0f m，要 %.0f m）、路边 35 m 往前 400 m 按复位：放到门 0 前 %.0f m（样条 %.0f m，要 %.0f m），下一个门 %d，进度不变（%.1f → %.1f）" % [s_g_a, s_g, tr.ds(cp.gs[0], m.reset_s), m.reset_s, want, rg.next, lp0, rg.progress(1)])
+		else:
+			print("  skip 锚在门后：往前 400 m 的路边摆不出来（出界 / 水里 / 离别的路段更近）")
+	else:
+		print("  skip 锚在门后：下一个门不是线门 0（next %d）" % rg.next)
 	# 下面的自动复位：测试脚本直接控车（external）时平时不自动复位，这里打开
 	m.area_force = true
 	var area: RaceArea = m.area

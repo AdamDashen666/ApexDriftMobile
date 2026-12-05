@@ -210,6 +210,16 @@ func check_miss(q_s: float, near: bool) -> void:
 	var past := fposmod(u - u0, cp.L) - seg_u
 	miss = past > MISS_M and past < (cp.L - seg_u) * 0.5
 
+# 竞速复位用（规格15 §3，v2.15 第二版）：样条位置 q_s 沿样条从最后过的门量，已经到了下一个门前 guard_m 以内或过了它（不到剩下那段弧的一半）。
+# 复位放到这种地方：门没过、这圈要多开一整圈；进度按到下一个门的距离算、b_ref 只剩几米，下一圈开到门前几米进度一下涨几百米，被判“进度异常”
+func near_or_past_next(q_s: float, guard_m: float) -> bool:
+	if not on or not started or cp.L <= 0.0:
+		return false
+	var u0 := cp.gu[last]
+	var seg_u := (cp.gu[next] if next != 0 else cp.L) - u0
+	var past := fposmod(cp.u_of(q_s) - u0, cp.L) - seg_u
+	return past > -guard_m and past < (cp.L - seg_u) * 0.5
+
 # HUD：下一个门的中心、离它多远（到门线段 / 点区边的水平距离）
 func next_pos() -> Vector3:
 	return cp.gp[next] if on else Vector3.INF
