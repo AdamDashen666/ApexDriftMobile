@@ -20,8 +20,10 @@ jobs:
     name: Test and preview (Linux)
     runs-on: ubuntu-latest
     # 联机测试 15 项（局域网 3、联网房间 3、随机效果 3、道具 2、房主开挂 4，时钟作弊一轮约 45 秒）加起来二十分钟左右；另有 --chaostest 和它的截图一遍、
-    # --itemtest、--guardtest 6 个用例、--cartest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底
-    timeout-minutes: 110
+    # --itemtest、--guardtest 6 个用例、--cartest、autotest 里的 PhysicsTests（12 遍贴墙）。每一项都有自己的 timeout（卡死的那一项会单独超时、报出来），这里只兜底。
+    # v2.15：截图前约 30 分钟 + 截图 35–40 分钟 + 画质 A/B 最多 15 分钟 + 极致档截图最多 25 分钟，110 分钟不够（47491012932 起超时）；
+    # 分到慢的构建机时（47491012932：每张截图的绘制量一样、耗时 ×1.5–1.6，导入 ×1.3）截图要 62 分钟，给 180
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
 
@@ -228,19 +230,20 @@ jobs:
           mkdir -p "$OUT/shots"
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           # --shots 在软件 Vulkan 上很慢（约 0.6 秒一帧）：v2.14 加了离路截图和两张新图，四张老图就跑满了 600 秒（run 47110743046 停在 train_390），六张图约 20 分钟
-          timeout 1800 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+          # 慢构建机上 --shots 要约 1700 秒（47491012932），给 2400
+          timeout 2400 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --shots="$OUT/shots" > "$OUT/shots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\]" "$OUT/shots.log" | head -60 || true
           # v2.14 界面（ui_parity A–I）：手机 1334x616 一遍、Mac（--desktop 桌面模式，16:10）一遍，ui_*.jpg（加了逆行横幅、OGRE 追车两张后 Mac 那遍超过 600 秒）
           mkdir -p "$OUT/shots_ui" "$OUT/shots_mac"
           timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 --fixed-fps 60 -- --uishots="$OUT/shots_ui" > "$OUT/uishots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\] shot" "$OUT/uishots.log" | head -60 || true
-          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1280x800 --fixed-fps 60 -- --desktop --uishots="$OUT/shots_mac" > "$OUT/uishots_mac.log" 2>&1 || true
+          timeout 1200 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1280x800 --fixed-fps 60 -- --desktop --uishots="$OUT/shots_mac" > "$OUT/uishots_mac.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[APEX\] shot" "$OUT/uishots_mac.log" | head -60 || true
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan             --resolution 1334x616 -- --lantest=host --peer="$PWD/tools/net/apex_lan_peer.py" --lanshots="$OUT/shots" > "$OUT/lanshots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|  FAIL|LANTEST|\[APEX\] shot" "$OUT/lanshots.log" | head -40 || true
           # 随机效果的画面 / 外观类各一张（chaos_<id>.jpg），只出图、不算结果；最后加镜头防穿的验证截图（cam_*.jpg，另载银岭峠）
-          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+          timeout 1200 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
             --resolution 1334x616 -- --chaostest --chaosshots="$OUT/shots" > "$OUT/chaosshots.log" 2>&1 || true
           grep -E "SCRIPT ERROR|CHAOSTEST|\[CHAOS\].* FAIL" "$OUT/chaosshots.log" | head -40 || true
           ls "$OUT/shots"
