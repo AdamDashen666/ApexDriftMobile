@@ -668,10 +668,14 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			Chaos._fake_near(m)
 			Chaos._apply(c, id, [0])
 			await Chaos._frames(m, 3)
+			# 车身抬高 / 傀儡外观在 _process 里做：施加那一步很重，后面 3 个物理帧可能挤在同一次主循环里、中间一次 _process 都没跑
+			#（本机 Windows 上必现，车身还是 0 m；再等一个渲染帧就是 1.3 m），所以读外观前再等一个渲染帧
+			await m.get_tree().process_frame
 			var top_k := car.cx_top
 			var self_ok := absf(top_k - float(_p(id)["top"])) < 0.001 and car.body_mesh.position.y > 1.0 and car.cx_wheel_k > 2.0 and Chaos._car_box_ok(car)
 			Chaos._apply(c, id, [1])
 			await Chaos._frames(m, 2)
+			await m.get_tree().process_frame
 			var fake_ok := Chaos._fake.body_mesh.position.y > 1.0 and (Chaos._fake.pivots[0] as Node3D).scale.x > 2.0 and Chaos._fake.cx_dark
 			Chaos._fake.global_position = car.global_position + car.global_transform.basis.x * 1.0
 			var k0 := _stat(c, "crush")

@@ -1736,9 +1736,12 @@ static func run_test(m) -> void:
 		c.setup(m)
 		m.set("chaos", c)
 	var shots := ""
+	var only := PackedStringArray()   # --chaosonly=monster,hover：只跑这几个效果（本机排查用，CI 不加）
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--chaosshots="):
 			shots = a.substr(13)
+		elif a.begins_with("--chaosonly="):
+			only = a.substr(12).split(",", false)
 	if shots != "":
 		DirAccess.make_dir_recursive_absolute(shots)
 	m.external = true
@@ -1796,6 +1799,8 @@ static func run_test(m) -> void:
 		if bool((d as Dictionary).get("internal", false)):
 			continue
 		if shots != "" and not SHOT_IDS.has(id):
+			continue
+		if not only.is_empty() and not only.has(id):
 			continue
 		_fake_near(m)
 		var err := ""

@@ -8,6 +8,7 @@
 - 仓库公开（macOS 构建免费），代码和素材别人都能看到，不要放任何密钥、密钥库、密码；签名 secrets 只能由用户自己设置（`scripts/set-android-signing.sh`），代理不要代设、不要接触用户证书。例外：联机协议的共享密钥（`guard.gd` 拆段异或存放、`tools/net/apex_lan_peer.py`）是有意放在公开仓库里的——用户 2026-12-02 决定不隐藏：它随安装包分发，本来就能被读出，防作弊靠房主判定。不要再把它移到 CI 机密里。
 - 发布用 UE 工程的 `Tools/update/publish_update.py`（`godot android|ios|mac`），在 UE 工程那台电脑上做；代理只在用户当次明确说“发布”时才发（v2.14 是用户授权代理发的）。
 - 用户要求（2026-11-30）：Mac 版用本工程出 dmg（iOS 同款画质），不再靠削减 UE 版；`Desk.active` 为假时行为必须和手机版一致。
+- 本机可以跑 Godot（2026-12-05 用户允许，为了比等 CI 快）：官方 4.7.2 在 `D:\ProgramFiles\Godot\4.7.2`（`._sc_` 自包含，编辑器设置在同目录 `editor_data\`；游戏的 user:// 仍在 `%APPDATA%\Godot\app_userdata\APEX DRIFT`，旁边的 Buckshot Roulette 是用户自己的）。用 `tools/local_godot.ps1`（tests / shots / import）在 `.wt\local` 工作树里跑和 CI 同参数的测试，结果在 `out\local\`。别在主工作树里导入：仓库只提交带自定义参数的最简 `.import`，导入会把它们补全（uid、dest_files）并生成一百多个 `.import` / `.uid`，这些不进 git。尽量不弹窗（用户 2026-12-05 从“不许”放宽成“尽量”）：逻辑测试 `--headless`；截图必须开窗口，脚本把窗口开在屏幕外。出包、联机测试和发布前的整套测试仍走 CI。
 - Mac 版在 Linux 上打 dmg（2026-12-02 用户决定）：GitHub 的 macOS arm64 构建机经常排不上（v2.12 那天 Mac 任务连续 3 次没分到机器被取消），别改回在 macOS 构建机上出包。Godot 导出时已用内置临时签名签好整个 .app，导出后不能再改里面任何文件（Linux 上没法重签）；dmg 里的文件名只能用 ASCII（libdmg-hfsplus 按字节写文件名，中文会乱码）。
 - 用户要求（2026-12-02 / 12-03）：大的更新能并行就并行；各路只写代码、自查、在本地提交，不单独推 CI，“全部做完一起编译测试”（合并到 main 后统一跑 CI，问题那时再改）。移动版并行时用分支 + worktree（`.wt/`，写进 `.git/info/exclude`）；workflow 的 `on.push.branches` 认 main 和当次的分支前缀（v2.14 是 `v214-*`，下次要换），合并后删分支。
 

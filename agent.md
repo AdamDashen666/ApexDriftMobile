@@ -2,7 +2,7 @@
 
 ## 目标
 - 把 Windows 版 APEX DRIFT（UE 工程 `C:/Users/Admin/.gemini/antigravity/scratch/ApexDrift`）做成移动版：120fps、不锁帧。iOS 出未签名 IPA（用户自签），安卓出已签名、可直接装的 APK，Mac 出 dmg（Mac 版 = 本工程的桌面模式，iOS 同款画质）。
-- Godot 4.7.2，公开 GitHub 仓库；本机不跑 Godot，编译、测试、出包全在 CI。用户的长期规矩和踩过的坑在 `important.md`。
+- Godot 4.7.2，公开 GitHub 仓库；出包和发布前的整套测试在 CI，2026-12-05 起本机也能跑 Godot（导入、逻辑测试、截图，见 important.md）。用户的长期规矩和踩过的坑在 `important.md`。
 
 ## 当前状态（2026-12-05）
 - **v2.14 已发布（2026-12-04，和 Windows 21401 同时）**。内容和 Windows v2.14 一致（`Net.CONTENT` / `game/build.json` content "2.14"）：新图银岭峠 GinreiPass、星汐湾 HoshishioBay，新车 TSUBAME / TYPHON / SPERBER / OGRE（共 11 辆），道具 45、随机效果 100，去掉空气墙（改按检查点），画质 G 系列（调色 AgX）和性能。规格 `tools/SPEC_v2.14.md`（代码注释“规格14 §n”）。project.godot / 导出预设没改，native 仍是 4.7.2-1。
