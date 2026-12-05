@@ -13,6 +13,7 @@
 
 ## 三端共用（UE / 移动版 / Python 参考端）
 - 局域网联机协议三端共用（UE、移动版、Python 参考实现），版本号 `Net.CONTENT` 必须和 Windows / Mac 版的 `ApexNet::ContentVersion` 一样，否则列表里显示“版本不同”不能加入；改了车辆 id 或地图 id 也要三端一致。
+- 每次发版都升内容版本（游戏里显示的版本号就是它；联机包没变也升）：`net.gd` 的 `CONTENT`、`build.yml` 写 `build.json` 的三处（ios / android / mac）、`tools/net/apex_lan_peer.py`，和 UE 同一天改（UE 那边要改的见 UE 工程 important.md）。`item_table.gd` / `chaos_table.gd` 的 content 只在表变了时改。
 - 三端共用的数据从 UE 拷、逐字节一致，不在这边单独改：`tools/net/` 的协议文档、`items.json`、`chaos_effects.json`、Python 参考端（拷完用 `scripts/gen_*_table.py` 重新生成表）；`tools/net/checkpoints.json` 和 `game/assets/data/checkpoints.json` = UE 主工程 `Content/Data/checkpoints.json`。
 - `GameData.MAPS` 的顺序 = UE `ApexMapRegistry`（每图天气的名字和顺序也照 UE），新图只能加在最后；`cars.json` 的新车也只加在最后：存档按下标存（车、漆色、天气），联机 ROOM 的 weather 是序号。
 - Godot 的 `PacketPeerUDP.put_packet` 在发送缓冲满时原地空转等待（不会丢包返回）。给不存在的局域网地址发包，Linux / 安卓上包要等约 3 秒 ARP 超时才释放、一直占着缓冲；所以 /24 扫描必须限速（每秒约 32 个）、只扫主网段，客户端进房后停扫，房主只在 lobby / free 阶段反向扫描（比赛中不扫），否则整个游戏每 3 秒卡 2.7 秒。
@@ -38,9 +39,10 @@
 - Godot 发布版的 print 有缓冲，强杀进程日志就没了：CI 里验证启动要让游戏自己退出（`--quit-after`）。
 - UE 的 FOV 是水平的，Godot `Camera3D.fov` 默认是竖直的（`keep_aspect = KEEP_HEIGHT`）：照搬 UE / 规格里的视野角要按画面宽高比换算（竖直 = 2·atan(tan(水平/2)/宽高比)），手机 19.5:9 上平时镜头的水平视野已有 105–124°。
 - GDScript 里没有着色器函数（`step()` 等），`match` 的模式也不能换行写；`--import` 不编译脚本，脚本错误要靠导入后的 `--check-only` 那一步才能马上报出（v2.13 有一轮 CI 因此白等 32 分钟）。
-- GDScript 编不过的常见原因（v2.14 各路都栽过）：`:=` 推不出类型（从 Dictionary / Array 取值、`not f()` 之类）要写明类型；自定义函数别和 Object 的虚函数重名（如 `_set`）；Packed 数组传参是写时复制，要原地改就直接写成员变量。
+- GDScript 编不过的常见原因（v2.14 各路都栽过）：`:=` 推不出类型（从 Dictionary / Array 取值、`not f()` 之类）要写明类型；自定义函数别和 Object 的虚函数重名（如 `_set`）；Packed 数组传参是写时复制，要原地改就直接写成员变量；三元式里的数组字面量是无类型 `Array`，`var a: Array[int] = [..] if c else [..]` 编得过、运行时报错（要分开写）。
 
 ## CI、测试和玩法改动
+- 画质 A/B 和极致档截图没过只算警告（Linux 那两步 continue-on-error，iOS 那几行是 `::warning::`），任务照样绿：每轮都要看 `gfxshots.log` / `metal-gfxshots.log` / `metal-fp-gfxshots.log` 末尾有没有 `GFXTEST PASS`（v2.15 有个运行时类型错误让它们从 9cd8366 起一直没跑完，好几轮后才发现）。
 - Windows 上 `gh` 的输出行尾带 `\r`，脚本里判断状态前先 `tr -d '\r'`。
 - CI 的 Python 是 3.14：argparse 在 `add_argument` 时就按 % 格式检查帮助文字，帮助里的百分号要写 `%%`（本机 3.10 查不出；v2.12 头两轮 CI 所有联机场景的 Python 对端都因此一启动就退出，日志里只有“等待超时：Python …”）。
 - CI 的 iOS 任务时限 100 分钟：`[ipa]` 出包约 25 分钟 + Metal 截图和画质 A/B 约 14 分钟 + 和 v2.13 的 A/B 跑分约 40 分钟（只在 main / `v214-*`），原来的 70 分钟会超时；加步骤前先算总时长。

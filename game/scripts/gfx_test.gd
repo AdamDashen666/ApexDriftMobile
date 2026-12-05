@@ -255,7 +255,10 @@ static func shots(m, dir: String) -> void:
 	var lite := OS.get_cmdline_user_args().has("--gfxlite")
 	var names := ["fuji", "momiji", "kuro", "park", "ginrei", "hoshi"]
 	# --gfxmaps=0,4,5：只拍这几张图（v2.15 默认六张；--gfxab=v213 默认四张老图：两张新图没有 v2.13 的图可比）
-	var sel: Array[int] = [0, 1, 2, 3, 4, 5] if ab_v214 else [0, 1, 2, 3]
+	# 三元式里的数组字面量是无类型 Array，赋给 Array[int] 会在运行时报错，所以分开写
+	var sel: Array[int] = [0, 1, 2, 3, 4, 5]
+	if not ab_v214:
+		sel = [0, 1, 2, 3]
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--gfxmaps="):
 			sel = []
