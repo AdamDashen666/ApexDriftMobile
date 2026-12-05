@@ -5,17 +5,17 @@
 - Godot 4.7.2，公开 GitHub 仓库；本机不跑 Godot，编译、测试、出包全在 CI。用户的长期规矩和踩过的坑在 `important.md`。
 
 ## 当前状态（2026-12-04）
-- v2.14 做完，可以发布、还没发布。内容和 Windows v2.14 一致（`Net.CONTENT` / `game/build.json` content "2.14"）：新图银岭峠 GinreiPass、星汐湾 HoshishioBay，新车 TSUBAME / TYPHON / SPERBER / OGRE（共 11 辆），道具 45、随机效果 100，去掉空气墙（改按检查点），画质 G 系列（调色 AgX）和性能。规格 `tools/SPEC_v2.14.md`（代码注释“规格14 §n”）。project.godot / 导出预设没改，native 仍是 4.7.2-1。
+- **v2.14 已发布（2026-12-04，和 Windows 21401 同时）**。内容和 Windows v2.14 一致（`Net.CONTENT` / `game/build.json` content "2.14"）：新图银岭峠 GinreiPass、星汐湾 HoshishioBay，新车 TSUBAME / TYPHON / SPERBER / OGRE（共 11 辆），道具 45、随机效果 100，去掉空气墙（改按检查点），画质 G 系列（调色 AgX）和性能。规格 `tools/SPEC_v2.14.md`（代码注释“规格14 §n”）。project.godot / 导出预设没改，native 仍是 4.7.2-1。
 - main aaaf4ca（代码同 9e43eee）：CI 47345819547 全部 job 通过（autotest、racetest、chaostest 111/111、itemtest 51/51、guardtest 6、cartest、desktest、联机 17 项、启动、截图、iOS / 安卓 / Mac / mac_test）。包体 APK 178.8 MiB、IPA 128.0 MiB、dmg 158.4 MiB。
-- 正式出包：手动触发的 run 47361624796（build 85），产物放 `out/47361624796/`。v2.13 是 build 54（run 47071483397），三个平台都已发布。
-- 发布只由用户在 UE 工程那台电脑上做：`python Tools/update/publish_update.py godot <mac|ios|android> <产物的 update-<平台> 目录> [--full <dmg 或 apk>]`（见 UE `Tools/update/README.md`）。内容版本不同不能和 Windows 版联机，两端最好同时发布。
+- 线上：build 85（手动触发的 run 47361624796，代码 = main aaaf4ca / 9e43eee，产物在 `out/47361624796/`），安卓 / iOS / Mac 三个平台；Mac dmg 本地副本 `C:\Users\Admin\.gemini\antigravity\scratch\ApexDrift_Packaged\Mac\ApexDrift-mac-v2.14-lite.dmg`。v2.13 是 build 54。
+- 发布在 UE 工程那台电脑上做（用户当次明确说发才发）：`python Tools/update/publish_update.py godot <mac|ios|android> <产物的 update-<平台> 目录> [--full <dmg 或 apk>]`（见 UE `Tools/update/README.md`）。内容版本不同不能和 Windows 版联机，两端要同时发布。
 - 性能（规格第 45 行：同一次 CI 里和 v2.13 交替跑，老图帧数 ≥ v2.13 的 90%、新图不慢于老图平均）：手机模式（两次合起来）富士 90.6%、红枫 93.4%、黑潮 99.5%、训练场 93.8%，银岭峠比老图快，星汐湾比老图平均慢约 2.5%（压线、在 CI 误差内，定了不再为它降画面）；Mac 桌面模式（CI 47345702800）富士 93.2%、红枫 96.5%、黑潮 102.8%、训练场 95.4%，两张新图比老图快 8–9%。CI 的帧数不代表 iPhone。
 - 每帧 draws / 三角形（手机模式，CI 47292594181，15 秒自动漂移 + 运镜的平均）：富士 175 / 16.9 万、红枫 199 / 22.2 万、黑潮 178 / 15.4 万、训练场 201 / 16.7 万、银岭峠 188 / 22.0 万、星汐湾 197 / 21.4 万（v2.13 老四张依次 169 / 15.2 万、238 / 19.2 万、169 / 12.7 万、210 / 15.8 万）。内存：老图静态多 46–62 MB、显存多 8–20 MB，连载全部图的静态峰值 353.5 MB（v2.13 250.6）。
 - v214-* 分支都已并进 main 并删掉。那段时间的 CI 产物 / 截图在 `out/v214_wt_int/`、`out/v214_wt_perf/`、`out/v214_wt_gfx/`（`out/` 不进仓库）。各路交接笔记已删，细节（数据格式、逐项跑分和内存、各端约定）用 `git show aaaf4ca:notes_v214_<int|perf|assets|mobmaps|race|items|ui|gfx|cars>.md` 查。
 
 ## 接下来
-1. run 47361624796 跑完后核对（五个 job 都过、包体和 47345819547 相近），`gh run download 47361624796 --dir out/47361624796`，Mac dmg 复制成 `C:\Users\Admin\.gemini\antigravity\scratch\ApexDrift_Packaged\Mac\ApexDrift-mac-v2.14-lite.dmg`，告诉用户可以发布。
-2. 发布后：build.yml iOS 任务的“Bench A/B vs v2.13”基线写死 4a224d6，只在 main / `v214-*` 上跑（每次 `[ipa]` 多约 40 分钟）：改成 v2.14 的提交或删掉。下一次并行的大更新把 `on.push.branches` 和这一步的分支条件换成新前缀。
+1. v2.15 写实化（和 UE 工程同一个更新，分支 `v215`）：用户要求效果优先、可以用许可明确的第三方素材，同时手机 120fps、Mac 要带得动。范围和预算看 UE 工程的 `Tools/SPEC_v2.15.md` 里“移动版 / Mac”那节。
+2. build.yml iOS 任务的“Bench A/B vs v2.13”基线写死 4a224d6，只在 main / `v214-*` 上跑：v2.15 改成和 v2.14（aaaf4ca）比、分支条件改成 `v215`，`on.push.branches` 同样加上 `v215`。
 3. 等用户真机反馈；G7 MetalFX 默认关，等用户在 iPhone 上试。
 
 ## 结构（非显而易见的部分）
