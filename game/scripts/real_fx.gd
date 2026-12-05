@@ -8,7 +8,7 @@ extends Node3D
 # 只影响画面。World.set_weather / set_quality 调 apply()。Gfx.real = false（v2.14 的画面，A/B 截图）时 Gfx.real_look 全是 0，这里全关。
 # 云影和室内只在均衡档以上开（流畅档的手机本来就弱；UE 的极速档也不开）
 
-const RAIN_N := [900, 1600, 2400]      # 雨丝条数（按画质档；Mac 再多一些，见 _rain_count）
+const RAIN_N := [900, 1600, 2400, 3200]      # 雨丝条数（按画质档；Mac 再多一些，见 _rain_count）
 const RAIN_BOX := Vector3(24.0, 12.0, 24.0)
 
 var world: World
@@ -67,7 +67,7 @@ func _process(dt: float) -> void:
 
 # ------------------------------------------------------------------ R2 雨丝
 func _rain_count(q: int) -> int:
-	var n: int = RAIN_N[clampi(q, 0, 2)]
+	var n: int = RAIN_N[clampi(q, 0, 3)]
 	if Desk.active:
 		n = int(n * 1.25)
 	return n

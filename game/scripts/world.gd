@@ -13,7 +13,7 @@ var dyn_bodies: Array[RigidBody3D] = []
 var dyn_home: Array[Transform3D] = []
 var lamps: Array[OmniLight3D] = []
 var mats: Dictionary = {}
-var quality := 1            # 0 流畅 1 均衡 2 精致
+var quality := 1            # 0 流畅 1 均衡 2 精致 3 极致（v2.15）
 var cheap := false           # Mac 掉帧兜底的便宜阴影（cheap_shadows，perf.cheap 经 main._perf_step 传进来）
 var petals: GPUParticles3D
 var tree_lod0: Array[MultiMeshInstance3D] = []
@@ -1369,7 +1369,7 @@ func _real() -> void:
 # 换天气、换画质、掉帧兜底（lod_trim）都会调到这里：顺便按画质和 lod_k 定降雪画多少片（_snow_count）
 func _post() -> void:
 	_snow_count()
-	var on := Desk.hq(quality)
+	var on := Gfx.hq(quality)
 	# 按夜景算泛光：night 且没写 glow = false（蓝调黄昏灯亮了但天还亮，Mac 好画质档也按白天的泛光参数）
 	var night: bool = wx.get("night", false) and wx.get("glow", true)
 	var phone_glow := Gfx.on and night and not Desk.active and quality >= 1 and lod_k >= 1.0
@@ -1383,6 +1383,10 @@ func _post() -> void:
 		env.glow_bloom = 0.06 if night else 0.02
 		env.glow_hdr_threshold = 0.9 if night else 1.15
 		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+		if not Desk.active:
+			# 手机极致档：开 2、3 级（5 个 pass；Mac 用引擎默认的 3、5 级）。夜里泛光那套改过级数，这里每次重设
+			for i in 7:
+				env.set_glow_level(i, [0.0, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0][i])
 	elif phone_glow:
 		# Mobile 渲染器的 3D 缓冲只到 2.0：门槛压到 1 以下、强度加一点。
 		# 只开 1、2 级（v214-perf）：Mobile 渲染器的泛光按开着的最高一级往下采样再往上合（最高第 n 级 = 2n−1 个渲染 pass）。原来开 2–4 级，
@@ -1410,6 +1414,65 @@ func _post() -> void:
 	if cx_gray > 0.0:
 		env.adjustment_saturation *= 1.0 - cx_gray
 		env.adjustment_contrast = lerpf(env.adjustment_contrast, 1.15, cx_gray)
+	_fplus_env()
+
+# ------------------------------------------------------------------ v2.15 极致档的 Forward+ 效果（规格15 §7；换渲染器见 gfx.gd）
+# 只在 Forward+ 渲染器、极致档时开（Mobile 渲染器都没有）：屏幕空间环境光遮蔽（车底、树根、墙角压暗）、屏幕空间反射（湿路积水、车漆）、
+# 太阳软阴影（PCSS：影子离物体越远越虚）；间接光 SSIL 和体积雾（雾天的光柱）只在 M 系列 Mac / iPad 和电脑上（Gfx.fplus_heavy）。
+# 掉帧兜底 fp_load（main._perf_step 给）：1 = perf.trim，先关 SSIL 和体积雾；2 = perf.step ≥ 1，反射和遮蔽也关
+var fp_load := 0
+
+func fplus_load(level: int) -> void:
+	if level == fp_load:
+		return
+	fp_load = level
+	_fplus_env()
+
+func fplus_fx() -> bool:
+	return Gfx.on and Gfx.fplus() and quality >= 3
+
+func _fplus_env() -> void:
+	var on := fplus_fx()
+	var heavy := on and Gfx.fplus_heavy() and fp_load < 1
+	var night: bool = wx.get("night", false)
+	env.ssao_enabled = on and fp_load < 2
+	if env.ssao_enabled:
+		env.ssao_radius = 1.4
+		env.ssao_intensity = 1.8
+		env.ssao_power = 1.6
+		env.ssao_detail = 0.5
+		env.ssao_horizon = 0.06
+		env.ssao_sharpness = 0.98
+		env.ssao_light_affect = 0.05
+		env.ssao_ao_channel_affect = 0.0
+	env.ssr_enabled = on and fp_load < 2
+	if env.ssr_enabled:
+		env.ssr_max_steps = 56
+		env.ssr_fade_in = 0.12
+		env.ssr_fade_out = 2.5
+		env.ssr_depth_tolerance = 0.35
+	env.ssil_enabled = heavy and not night
+	if env.ssil_enabled:
+		env.ssil_radius = 4.0
+		env.ssil_intensity = 0.9
+		env.ssil_sharpness = 0.98
+		env.ssil_normal_rejection = 1.0
+	# 体积雾：只在有雾 / 朝阳散射的天气开（look 的 sun、hf 或天气雾够浓：富士湖雾、红枫晨雾、夕照、雨雾），雾里有光柱；晴天不开（近处会发灰）。
+	# 随机效果“大雾”开着时不开（那边按天气原值还原雾）
+	var mist: bool = float(look.get("sun", 0.0)) > 0.0 or float(look.get("hf", 0.0)) > 0.0 or float(wx.get("fog_d", 0.0)) >= 0.0009
+	env.volumetric_fog_enabled = heavy and mist and cx_fog_k <= 0.0
+	if env.volumetric_fog_enabled:
+		env.volumetric_fog_density = clampf(float(wx.get("fog_d", 0.0)) * 5.0, 0.002, 0.012)
+		env.volumetric_fog_albedo = env.fog_light_color
+		env.volumetric_fog_emission = Color(0, 0, 0)
+		env.volumetric_fog_anisotropy = 0.65
+		env.volumetric_fog_length = 96.0
+		env.volumetric_fog_detail_spread = 2.0
+		env.volumetric_fog_ambient_inject = 0.3
+		env.volumetric_fog_sky_affect = 0.0
+		env.volumetric_fog_temporal_reprojection_enabled = true
+	# 太阳软阴影（PCSS）：太阳视直径约 0.5°
+	sun.light_angular_distance = 0.5 if on else 0.0
 
 # ------------------------------------------------------------------ 随机效果（chaos.gd）
 # 在当前天气上叠加：大雾 / 黑夜 / 去色（k = 0 关、1 全开，chaos.gd 开关时给 0.4 秒过渡）、冰面路面。
@@ -1646,20 +1709,26 @@ func follow(pos: Vector3) -> void:
 
 func set_quality(q: int) -> void:
 	quality = q
-	var lite := cheap and Desk.hq(q)
-	if Desk.active:
-		# Mac：两级阴影（近处细、远处也有）、4096 阴影图、柔和阴影；近处树也投影。
+	var lite := cheap and Gfx.hq(q)
+	if Desk.active or q >= 3:
+		# Mac：两级阴影（近处细、远处也有）、4096 阴影图、柔和阴影；近处树也投影。手机的极致档也这样，阴影画到 110 米（v2.15）
 		# 掉帧兜底（lite）：单级正交阴影、2048 阴影图、阴影最远距离 ×0.6、树不投影、不泛光（_post）
-		var hq := Desk.hq(q)
+		var hq := Gfx.hq(q)
 		var two := hq and not lite
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if two else DirectionalLight3D.SHADOW_ORTHOGONAL
 		sun.directional_shadow_split_1 = 0.22
 		sun.directional_shadow_blend_splits = two
-		sun.directional_shadow_max_distance = float([50.0, 120.0, 180.0][q]) * (0.6 if lite else 1.0)
+		var far: float = float([50.0, 120.0, 180.0, 240.0][clampi(q, 0, 3)]) if Desk.active else 110.0
+		sun.directional_shadow_max_distance = far * (0.6 if lite else 1.0)
 		RenderingServer.directional_shadow_atlas_set_size(4096 if two else 2048, true)
 		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if hq else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	else:
-		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][q]
+		# 手机流畅 / 均衡 / 精致：单级正交阴影、2048 阴影图、最柔和的那档最便宜（project.godot 的手机默认；从极致换回来时还原）
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_blend_splits = false
+		RenderingServer.directional_shadow_atlas_set_size(2048, true)
+		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
+		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][clampi(q, 0, 2)]
 	for g in grass_nodes:
 		g.visible = q >= 1
 	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
@@ -1691,8 +1760,8 @@ var _car_y := NAN            # 车的高度（_fog_follow 每帧从 main 的 car
 
 func _radiance_size() -> Sky.RadianceSize:
 	if not Gfx.on:
-		return Sky.RADIANCE_SIZE_256 if Desk.hq(quality) else Sky.RADIANCE_SIZE_128
-	return Sky.RADIANCE_SIZE_512 if Desk.hq(quality) else Sky.RADIANCE_SIZE_256
+		return Sky.RADIANCE_SIZE_256 if Gfx.hq(quality) else Sky.RADIANCE_SIZE_128
+	return Sky.RADIANCE_SIZE_512 if Gfx.hq(quality) else Sky.RADIANCE_SIZE_256
 
 # 色调映射和雾（G1 / G4）。雾密度、fog_sky_affect 仍是天气原值（随机效果的还原检查按它们查）
 func _env_look() -> void:
@@ -1756,7 +1825,7 @@ func _process(_dt: float) -> void:
 
 # 色彩调整平时开不开（不算随机效果的去色）：Mac 好画质档一直开；G4 的调色方案手机也开
 func adjust_base() -> bool:
-	return Desk.hq(quality) or (Gfx.on and Gfx.tone != Gfx.TONE_V213)
+	return Gfx.hq(quality) or (Gfx.on and Gfx.tone != Gfx.TONE_V213)
 
 # 掉帧兜底（规格14 §4.2 G8，perf.trim > 0；main._perf_step 调）：先缩树的低模距离（×0.76，默认 60 m → 约 46 m；_tree_update 按 _lod_k() 重选，中格 impostor 的 near_r 跟着）、
 # 地表散布半径，手机夜里关泛光，分辨率不动；trim 回 0 全部还原。每个节点第一次缩时把原值记在 meta 里

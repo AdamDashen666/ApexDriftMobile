@@ -193,12 +193,68 @@ static func real_look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictiona
 	return l
 
 # ---------------------------------------------------------------- §2.5 地表散布
-# 半径（米，按画质档）：手机 流畅 不放 / 均衡 36 / 精致 50；Mac 36 / 50 / 60
+# 半径（米，按画质档）：手机 流畅 不放 / 均衡 36 / 精致 50 / 极致 64；Mac 36 / 50 / 60 / 72
 static func scatter_radius(q: int) -> float:
 	if Desk.active:
-		return [36.0, 50.0, 60.0][clampi(q, 0, 2)]
-	return [0.0, 36.0, 50.0][clampi(q, 0, 2)]
+		return [36.0, 50.0, 60.0, 72.0][clampi(q, 0, 3)]
+	return [0.0, 36.0, 50.0, 64.0][clampi(q, 0, 3)]
 
 # 密度倍数（按画质档）
 static func scatter_density(q: int) -> float:
-	return [0.6, 0.85, 1.0][clampi(q, 0, 2)]
+	return [0.6, 0.85, 1.0, 1.0][clampi(q, 0, 3)]
+
+# ---------------------------------------------------------------- v2.15 极致档（规格15 §7）
+# 好画质档：两级阴影 + 4096 阴影图、全天泛光和色彩调整、清楚的天空反射。Mac 均衡起就是（Desk.hq）；手机只有极致档
+static func hq(q: int) -> bool:
+	return Desk.hq(q) or q >= 3
+
+# 极致档在 M 系列 Mac / iPad、A15 及以后的 iPhone 上换 Forward+ 渲染器（屏幕空间反射、环境光遮蔽、间接光、体积雾、软阴影；Mobile 渲染器都没有）。
+# 渲染器只能在启动时定：project.godot 的 application/config/project_settings_override 指向 RENDER_CFG，这个文件存在时引擎启动就读它
+# （里面把 rendering_method 和 rendering_method.mobile 改成 forward_plus）；选极致时写、换回别的档时删，重启生效。
+# 联网更新只换脚本和素材，老安装包的 project.godot 没有这一项：读不到就不提供（要装 v2.15 的完整包）。
+# 防闪退：boot.gd 每次用 Forward+ 启动先把 RENDER_TRY 的次数加一，main 跑稳 12 秒后删掉；连续两次没跑稳 boot.gd 就删掉 RENDER_CFG 换回 Mobile，
+# 并写 RENDER_FAIL（以后不再提供，设置页提示一次）。boot.gd 在更新包挂上之前运行、不能引用这里，路径在那边另写一份
+const RENDER_CFG := "user://apex_render.cfg"
+const RENDER_TRY := "user://apex_render_try.txt"
+const RENDER_FAIL := "user://apex_render_fail.txt"
+
+# 当前是不是 Forward+ 在渲染
+static func fplus() -> bool:
+	return RenderingServer.get_current_rendering_method() == "forward_plus"
+
+# 这台设备的极致档能不能换 Forward+（测试用 --fpok 强制能）
+static func fplus_ok() -> bool:
+	if OS.get_cmdline_user_args().has("--fpok"):
+		return true
+	if String(ProjectSettings.get_setting("application/config/project_settings_override", "")) != RENDER_CFG:
+		return false
+	if FileAccess.file_exists(RENDER_FAIL) or DisplayServer.get_name() == "headless":
+		return false
+	var g := apple_gen()
+	if OS.get_name() == "macOS":
+		return g == 99
+	if OS.get_name() == "iOS":
+		return g >= 15 and RenderingServer.get_current_rendering_driver_name() == "metal"
+	return false
+
+# 贵的那几样（间接光 SSIL、体积雾）：iPhone 上不开，M 系列（Mac / iPad）和电脑上开
+static func fplus_heavy() -> bool:
+	return not (OS.get_name() == "iOS" and apple_gen() < 99) and not OS.has_feature("android")
+
+# 下次启动用不用 Forward+：写 / 删 RENDER_CFG。返回“要重启才生效”（想要的和现在跑的不一样）。path 给测试用
+static func want_fplus(on: bool, path := RENDER_CFG) -> bool:
+	if on:
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f != null:
+			f.store_string("; APEX DRIFT v2.15 极致档：下次启动用 Forward+ 渲染（设置页换回别的画质档时删掉，见 gfx.gd）\n[rendering]\n\nrenderer/rendering_method=\"forward_plus\"\nrenderer/rendering_method.mobile=\"forward_plus\"\n")
+			f.close()
+	elif FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+		if path == RENDER_CFG and FileAccess.file_exists(RENDER_TRY):
+			DirAccess.remove_absolute(RENDER_TRY)
+	return on != fplus()
+
+# Forward+ 跑稳了（main 进游戏 12 秒后调）：清掉防闪退的次数
+static func fplus_confirm() -> void:
+	if FileAccess.file_exists(RENDER_TRY):
+		DirAccess.remove_absolute(RENDER_TRY)

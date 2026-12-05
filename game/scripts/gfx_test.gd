@@ -234,6 +234,12 @@ static func shots(m, dir: String) -> void:
 	m.external = true
 	m.sfx.enabled = false
 	Save.sound = false
+	# v2.15 --gfxq=3：按这个画质档拍（极致档；配 --rendering-method forward_plus 就是 Forward+ 的样子，规格15 §7）
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--gfxq="):
+			Save.quality = clampi(int(a.substr(7)), 0, 3)
+			m.perf.setup(Save.quality)
+			print("[GFX] 画质档 %d（%s）" % [Save.quality, RenderingServer.get_current_rendering_method()])
 	m.perf.fixed_scale = 1.0
 	m.perf.apply()
 	m.ui.visible = false
@@ -393,7 +399,10 @@ static func _check_env(m, w: World, mi: int, wi: int) -> void:
 	var e := w.env
 	var night: bool = w.wx["night"] and w.wx.get("glow", true)     # 同 World._post：夜里天气写了 glow = false 的不开泛光
 	var ok := e.fog_aerial_perspective > 0.0 and absf(e.fog_density - float(w.wx["fog_d"])) < 0.000001 and e.fog_sky_affect == 0.0
-	ok = ok and e.adjustment_enabled == w.adjust_base() and (e.glow_enabled == (night or Desk.hq(w.quality)))
+	ok = ok and e.adjustment_enabled == w.adjust_base() and (e.glow_enabled == (night or Gfx.hq(w.quality)))
+	# v2.15 极致档 + Forward+：屏幕空间遮蔽 / 反射、太阳软阴影开着；别的档、Mobile 渲染器、v2.14 画面（Gfx.on = false）都关
+	var fpx := w.fplus_fx() and w.fp_load < 2
+	ok = ok and e.ssao_enabled == fpx and e.ssr_enabled == fpx and (w.sun.light_angular_distance > 0.0) == w.fplus_fx()
 	var hf := e.fog_height_density > 0.0
 	if GameData.MAPS[mi]["id"] == "MomijiTouge" and wi == 1:
 		var c: Camera3D = m.get_viewport().get_camera_3d()
@@ -401,8 +410,9 @@ static func _check_env(m, w: World, mi: int, wi: int) -> void:
 		if not is_nan(w._car_y):
 			y0 = minf(y0, w._car_y + 3.0)
 		ok = ok and hf and absf(e.fog_height - (y0 - 14.0)) < 1.0
-	_ck(ok, "%s 天气 %d：空气透视 %.2f 太阳散射 %.2f 高度雾 %.3f@%.1f 雾密度 %.5f（天气原值）调色 %s 泛光 %s" % [GameData.MAPS[mi]["id"], wi,
-		e.fog_aerial_perspective, e.fog_sun_scatter, e.fog_height_density, e.fog_height, e.fog_density, e.adjustment_enabled, e.glow_enabled])
+	_ck(ok, "%s 天气 %d：空气透视 %.2f 太阳散射 %.2f 高度雾 %.3f@%.1f 雾密度 %.5f（天气原值）调色 %s 泛光 %s 遮蔽 %s 反射 %s 间接光 %s 体积雾 %s" % [GameData.MAPS[mi]["id"], wi,
+		e.fog_aerial_perspective, e.fog_sun_scatter, e.fog_height_density, e.fog_height, e.fog_density, e.adjustment_enabled, e.glow_enabled,
+		e.ssao_enabled, e.ssr_enabled, e.ssil_enabled, e.volumetric_fog_enabled])
 
 # 地表散布：有东西、离路够远、不在水下 / 平台上、重新生成结果一样
 static func _check_scatter(w: World) -> void:

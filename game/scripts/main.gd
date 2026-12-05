@@ -206,6 +206,25 @@ func _ready() -> void:
 	# 第一次画主菜单要编译着色器，设备上可能要十几秒；CI 的安卓模拟器等这一行再截图
 	await RenderingServer.frame_post_draw
 	print("[APEX] 主菜单首帧已画出")
+	_render_check()
+
+# v2.15 极致档的 Forward+（gfx.gd）：下次启动用的渲染器跟存档的画质对齐；Forward+ 上进主菜单跑稳 15 秒（或正常切到后台、关窗口）
+# 清掉 boot.gd 的防闪退次数；boot.gd 刚因为连续没跑稳把覆盖文件删掉时提示一次
+var _menu_seen := false
+
+func _render_check() -> void:
+	_menu_seen = true
+	if not Save.persist:
+		return
+	if Save.quality < 3 and FileAccess.file_exists(Gfx.RENDER_CFG):
+		Gfx.want_fplus(false)
+	if Gfx.fplus():
+		get_tree().create_timer(15.0).timeout.connect(func(): Gfx.fplus_confirm())
+	if FileAccess.file_exists(Gfx.RENDER_FAIL) and FileAccess.get_file_as_string(Gfx.RENDER_FAIL).strip_edges() == "new":
+		var f := FileAccess.open(Gfx.RENDER_FAIL, FileAccess.WRITE)
+		if f != null:
+			f.store_string("shown")
+		ui.show_toast("这台设备上 Forward+ 渲染没能跑稳，下次启动回到默认渲染")
 
 func _on_spin() -> void:
 	score.spin()
@@ -234,6 +253,8 @@ func _perf_step() -> void:
 			world.call("cheap_shadows", perf.cheap)
 		# 规格14 §4.2 G8：掉帧先减负（树的低模距离、散布半径、手机夜里的泛光；MSAA 在 perf.apply 里），分辨率不动
 		world.lod_trim(perf.trim)
+		# v2.15 极致档 Forward+：减负先关 SSIL / 体积雾，兜底档再关反射 / 遮蔽
+		world.fplus_load(2 if perf.step >= 1 else (1 if perf.trim > 0 else 0))
 
 func free_map() -> bool:
 	return world != null and world.meta.get("free", false)
@@ -811,6 +832,8 @@ func _set_paused(p: bool) -> void:
 		sfx.set_engine(Save.sound)
 
 func _notification(what: int) -> void:
+	if (what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST) and _menu_seen and Save.persist and Gfx.fplus():
+		Gfx.fplus_confirm()
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if ui != null and not testing and (st == St.PLAY or st == St.COUNT):
 			_set_paused(true)
@@ -1091,6 +1114,10 @@ func _on_action(id: String) -> void:
 			world._petals()
 			perf.setup(v)
 			Save.store()
+			# v2.15 极致档：能换 Forward+ 的设备写 / 删下次启动读的覆盖文件，重启生效（gfx.gd）
+			if Save.persist and (Gfx.fplus_ok() or Gfx.fplus() or FileAccess.file_exists(Gfx.RENDER_CFG)):
+				if Gfx.want_fplus(v >= 3 and Gfx.fplus_ok()):
+					ui.show_toast("重启游戏后换成 Forward+ 渲染：反射、环境光遮蔽、软阴影" if v >= 3 else "重启游戏后回到默认渲染")
 		"set_fps":
 			Save.show_fps = v == 1
 			Save.store()
@@ -2594,6 +2621,27 @@ func _autotest() -> void:
 	perf.fps = 118.0
 	perf._decide()
 	_ck(perf.target == 120.0 and sc60 > 0.6, "恢复高刷：目标 %.0f 比例 %.2f" % [perf.target, sc60])
+	# v2.15 极致档（规格15 §7）：手机锁 60 帧、两级阴影 + 4096、全天泛光、4 倍 MSAA、散布 64 米；换回精致全部还原。
+	# 测试跑的是无头 / Mobile 渲染器：不提供 Forward+、不开它的效果；覆盖文件的写 / 删用测试路径（不碰真正的 user://apex_render.cfg）
+	var q_keep := Save.quality
+	_on_action("set_q:3")
+	var q3 := [Save.quality == 3, world.quality == 3, perf.quality == 3, Engine.max_fps == 60, perf.target <= 60.0,
+		world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, world.env.glow_enabled, perf.msaa() == Viewport.MSAA_4X,
+		Gfx.scatter_radius(3) == 64.0, not world.env.ssao_enabled, not world.env.ssr_enabled, not Gfx.fplus_ok(), Ui._q_desc().begins_with("极致锁 60 帧")]
+	_on_action("set_q:2")
+	var q2 := [Engine.max_fps == 0, world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_ORTHOGONAL, is_equal_approx(world.sun.directional_shadow_max_distance, 70.0),
+		perf.msaa() == Viewport.MSAA_4X]
+	_ck(not q3.has(false) and not q2.has(false), "极致画质（手机）：%s；换回精致 %s" % [str(q3), str(q2)])
+	var tp := "user://t_render.cfg"
+	Gfx.want_fplus(true, tp)
+	var rc := ConfigFile.new()
+	var fp_w := rc.load(tp) == OK and String(rc.get_value("rendering", "renderer/rendering_method", "")) == "forward_plus" \
+		and String(rc.get_value("rendering", "renderer/rendering_method.mobile", "")) == "forward_plus"
+	Gfx.want_fplus(false, tp)
+	var ov := String(ProjectSettings.get_setting("application/config/project_settings_override", ""))
+	_ck(fp_w and not FileAccess.file_exists(tp) and ov == Gfx.RENDER_CFG and not FileAccess.file_exists(Gfx.RENDER_CFG),
+		"Forward+ 覆盖文件：写出来能读回 forward_plus %s、删掉 %s；工程指向 %s" % [fp_w, not FileAccess.file_exists(tp), ov])
+	_on_action("set_q:%d" % q_keep)
 	perf.setup(Save.quality)
 	# 存档写读一遍（平时测试不落盘）
 	var keep := [Save.map, Save.car, Save.paints.duplicate(), Save.weather.duplicate(), Save.best.duplicate(), Save.steer_sens]
@@ -2957,6 +3005,11 @@ func _desktest() -> void:
 	_ck(Save.fullscreen, "设置页点全屏")
 	await _tap("set_q:2")
 	_ck(Save.quality == 2, "设置页点精致画质")
+	await _tap("set_q:3")
+	await get_tree().process_frame
+	var mfar := 240.0 * (0.6 if world.cheap else 1.0)
+	_ck(Save.quality == 3 and Engine.max_fps == 0 and is_equal_approx(world.sun.directional_shadow_max_distance, mfar) and Ui._q_desc().begins_with("极致 · "),
+		"设置页点极致画质（Mac 不锁帧、阴影 %.0f 米）：%s" % [world.sun.directional_shadow_max_distance, Ui._q_desc()])
 	await _tap("set_q:1")
 	await _tap("back")
 	await get_tree().process_frame

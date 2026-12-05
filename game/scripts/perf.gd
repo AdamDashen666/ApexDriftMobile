@@ -41,13 +41,16 @@ func setup(q: int) -> void:
 	if Droid.max_hz > r:
 		r = Droid.max_hz
 	target = r if r > 20.0 and r < 500.0 else 60.0
+	# v2.15 极致档（规格15 §7）：手机锁 60 帧（高刷屏的一半帧时间给画面，帧率稳）；Mac 照旧跟屏幕刷新率
+	if q >= 3 and not Desk.active and target > 61.0:
+		target = 60.0
 	native = target
-	Engine.max_fps = 0
+	Engine.max_fps = 60 if q >= 3 and not Desk.active else 0
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 	var h := float(DisplayServer.window_get_size().y)
 	# 起步分辨率：按画质给目标行数（Mac 版更高，见 desk.gd）
-	var rows: float = Desk.rows(q) if Desk.active else [640.0, 800.0, 1080.0][q]
-	var low_rows: float = Desk.min_rows(q) if Desk.active else [430.0, 520.0, 640.0][q]
+	var rows: float = Desk.rows(q) if Desk.active else [640.0, 800.0, 1080.0, 1280.0][clampi(q, 0, 3)]
+	var low_rows: float = Desk.min_rows(q) if Desk.active else [430.0, 520.0, 640.0, 760.0][clampi(q, 0, 3)]
 	hi = clampf(rows / maxf(h, 1.0), 0.40, 1.0)
 	lo = clampf(low_rows / maxf(h, 1.0), 0.30, hi)
 	scale = hi
@@ -71,16 +74,22 @@ func apply() -> void:
 	if s < 0.98:
 		if Desk.active:
 			mode = Desk.upscaler() as Viewport.Scaling3DMode
-		elif Gfx.metalfx_on():
+		elif Gfx.metalfx_on() or (Gfx.fplus() and Gfx.metalfx_ok()):
 			mode = Viewport.SCALING_3D_MODE_METALFX_SPATIAL
+		# Forward+（极致档）有 FSR 1.0：不是苹果的超分时用它，比双线性清楚
+		if mode == Viewport.SCALING_3D_MODE_BILINEAR and Gfx.fplus():
+			mode = Viewport.SCALING_3D_MODE_FSR
 	vp.scaling_3d_mode = mode
 	vp.scaling_3d_scale = s
 	vp.msaa_3d = msaa()
+	# v2.15 极致档：自动 LOD 换得更晚（细模多留一会儿）、去色带（Mobile 渲染器的 10 位缓冲天空有色带）
+	vp.mesh_lod_threshold = 1.0 if quality >= 3 else 2.0
+	vp.use_debanding = quality >= 3
 
 # 当前该用的 MSAA：兜底档 ≥ 1 关掉；减负（trim）时 4 倍降到 2 倍
 func msaa() -> Viewport.MSAA:
-	var aa: Array = [Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_4X] if Desk.active else [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X]
-	var m: Viewport.MSAA = aa[quality]
+	var aa: Array = [Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_4X, Viewport.MSAA_4X] if Desk.active else [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_4X]
+	var m: Viewport.MSAA = aa[clampi(quality, 0, 3)]
 	if step >= 1:
 		return Viewport.MSAA_DISABLED
 	if trim > 0 and m == Viewport.MSAA_4X:
@@ -126,7 +135,7 @@ func _decide() -> void:
 		if _stuck >= 3.0 and step < 3:
 			_stuck = 0.0
 			# Mac 的两级阴影、4096 阴影图、树投影、远景、泛光都和分辨率无关：关完抗锯齿先降它们，再降分辨率
-			if step == 1 and Desk.active and not cheap:
+			if step == 1 and (Desk.active or quality >= 3) and not cheap:
 				cheap = true
 			else:
 				step += 1

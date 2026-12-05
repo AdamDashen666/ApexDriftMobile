@@ -77,7 +77,7 @@ static func load_cfg() -> void:
 	steer_mode = clampi(c.get_value("s", "steer_mode", steer_mode), 0, 2)
 	steer_sens = clampf(c.get_value("s", "steer_sens", steer_sens), 0.5, 2.0)
 	auto_throttle = c.get_value("s", "auto_throttle", auto_throttle)
-	quality = clampi(c.get_value("s", "quality", quality), 0, 2)
+	quality = clampi(c.get_value("s", "quality", quality), 0, 3)
 	show_fps = c.get_value("s", "show_fps", show_fps)
 	metalfx = bool(c.get_value("s", "metalfx", metalfx))
 	sound = c.get_value("s", "sound", sound)

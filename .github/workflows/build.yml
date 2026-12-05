@@ -260,6 +260,24 @@ jobs:
           if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/gfxshots.log"; then echo "::error::画质 A/B 脚本报错"; exit 1; fi
           grep -q "GFXTEST PASS" "$OUT/gfxshots.log" || { echo "::error::画质 A/B 的检查没通过（gfxshots.log）"; exit 1; }
 
+      # v2.15 极致档（规格15 §7）：Forward+ 渲染器（M 系列 Mac / iPad、A15 起的 iPhone 选极致时换上）拍富士 / 星汐湾，Mobile 渲染器的极致档（安卓等）拍富士。
+      # 软件 Vulkan 看着色器在 Forward+ 下编得过、屏幕空间反射 / 遮蔽 / 体积雾的样子；没过只标红这一步
+      - name: Ultra tier shots (software Vulkan)
+        if: ${{ !cancelled() && steps.import.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          mkdir -p "$OUT/gfxshots_fp" "$OUT/gfxshots_q3"
+          export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method forward_plus --rendering-driver vulkan \
+            --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/gfxshots_fp" --gfxlite --gfxq=3 --gfxmaps=0,5 > "$OUT/gfxshots_fp.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[GFX|GFXTEST|method=" "$OUT/gfxshots_fp.log" | grep -v "\[APEX\] shot" | head -60 || true
+          timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \
+            --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/gfxshots_q3" --gfxlite --gfxq=3 --gfxmaps=0 > "$OUT/gfxshots_q3.log" 2>&1 || true
+          grep -E "SCRIPT ERROR|ERROR|\[GFX|GFXTEST" "$OUT/gfxshots_q3.log" | grep -v "\[APEX\] shot" | head -40 || true
+          if grep -q -E "SCRIPT ERROR|Parse Error" "$OUT/gfxshots_fp.log" "$OUT/gfxshots_q3.log"; then echo "::error::极致档截图脚本报错"; exit 1; fi
+          grep -q "GFXTEST PASS" "$OUT/gfxshots_fp.log" || { echo "::error::Forward+ 极致档的检查没通过（gfxshots_fp.log）"; exit 1; }
+          grep -q "GFXTEST PASS" "$OUT/gfxshots_q3.log" || { echo "::error::Mobile 极致档的检查没通过（gfxshots_q3.log）"; exit 1; }
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -422,6 +440,11 @@ jobs:
           grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT" "$OUT/logs/metal-gfxshots.log" | grep -v "\[APEX\] shot" | head -80 || true
           grep -q "GFXTEST PASS" "$OUT/logs/metal-gfxshots.log" || echo "::warning::Metal 画质 A/B 截图没跑完或检查没过（metal-gfxshots.log）"
           if grep -q -E "Failed to compile Metal library|out of bounds" "$OUT/logs/metal-gfxshots.log"; then echo "::error::地表散布 / 画质 A/B 的着色器在 Metal 上编译不过"; exit 1; fi
+          # v2.15 极致档：Forward+ + Metal（M 系列 Mac / iPad、A15 起的 iPhone 选极致时用）拍富士 / 星汐湾；CI 的虚拟显卡跑不起来只给警告
+          mkdir -p "$OUT/screenshots/gfx_fp"
+          run 600 "$OUT/logs/metal-fp-gfxshots.log" "$G" --path game --rendering-method forward_plus --rendering-driver metal --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/screenshots/gfx_fp" --gfxlite --gfxq=3 --gfxmaps=0,5
+          grep -E "\[GFX|GFXTEST|ERROR|SHADER|SCRIPT|method=" "$OUT/logs/metal-fp-gfxshots.log" | grep -v "\[APEX\] shot" | head -60 || true
+          grep -q "GFXTEST PASS" "$OUT/logs/metal-fp-gfxshots.log" || echo "::warning::Forward+ + Metal 的极致档截图没跑完或检查没过（metal-fp-gfxshots.log）"
           run 540 "$OUT/logs/metal-gfxbench.log" "$G" --path game --rendering-method mobile --rendering-driver metal --resolution 1920x1080 -- --gfxbench
           grep -E "\[GFXBENCH\]|ERROR|SCRIPT" "$OUT/logs/metal-gfxbench.log" | head -60 || true
           mkdir -p "$OUT/logs/crashes"; find ~/Library/Logs/DiagnosticReports -name "Godot*" -exec cp {} "$OUT/logs/crashes/" \; 2>/dev/null || true
