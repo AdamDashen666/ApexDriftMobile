@@ -26,6 +26,9 @@ AWS Terrain Tiles（Mapzen / Tilezen），数据含 SRTM、JAXA、GSI 等公开�
 天空、地表与木石贴图
 Poly Haven、ambientCG，CC0
 
+音效
+撞断树的声音混入了 OpenGameArt “35 wooden cracks/hits/destructions”（independent.nu ljudbank，CC0），opengameart.org/content/35-wooden-crackshitsdestructions
+
 字体（SIL Open Font License 1.1）
 Barlow Condensed、Noto Sans SC、Smiley Sans（得意黑）
 星汐湾、银岭峠的招牌和路牌贴图：Noto Sans JP、Dela Gothic One、Mochiy Pop One、Shippori Mincho、Monoton、Yusei Magic（Google Fonts）
