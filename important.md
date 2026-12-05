@@ -55,4 +55,4 @@
 - 随机效果 / 任何玩法改动都不能改 `GameData.cars` / `car.info`（同一个字典，Guard 内存影子会判“内存被改”）、`Engine.time_scale`（联机时 Guard 盯着）、ProjectSettings 的重力：只用单独的倍率变量（`car.gd` 的 `cx_*`、这辆车的 `gravity_scale`）。
 - 极致档的 Forward+ 靠 `project.godot` 的 `config/project_settings_override="user://apex_render.cfg"`（覆盖文件只写渲染器）：选极致后下次启动才换。`boot.gd` 防闪退：用 Forward+ 启动先把 `user://apex_render_try.txt` 的次数加一、main 跑稳后删掉；次数 ≥ 2 就删覆盖文件、写 `apex_render_fail.txt`（以后不再提供）。boot.gd 不能引用 gfx.gd，三个路径两边各写一份。
 - 覆盖项是安装包里的工程设置：联网更新的老安装包（native 没变）读不到，`gfx.gd` 这时不提供 Forward+。为了让 v2.15 能走联网更新，没有升 native。
-- 远处林区（规格15 §7）：`trees.bin` 后面接着远处补种的树（原来的树序号不变，撞断树按序号藏），`obstacles.json` 和 UE 同一份；`ground.jpg` 烘了远处树冠。都由 UE 工程 `Tools/mobile/build_maps.py` 生成，前面的步骤顺序见 UE 的 `Tools/SPEC_v2.15.md` §7。
+- 远处林区（规格15 §7）：`trees.bin` 后面接着远处补种的树（原来的树序号不变，撞断树按序号藏），`obstacles.json` 和 UE 同一份；`ground.jpg` 烘了远处树冠。都由 UE 工程 `Tools/mobile/build_maps.py` 生成，前面的步骤顺序见 UE 的 `Tools/SPEC_v2.15.md` §7。补种的树从 map.json 的 `trees_ff_from` 起；它们的 impostor 按画质档定画多少（`world.gd` 的 `ff_mid_keep` / `ff_far`：极致全画、精致中格 60 %、均衡中格 35 % 不进远格、流畅 20 %），因为全画时 A/B 均衡档富士只有 v2.14 的 76 %（CI 47498317603）。重新导出地图时 `trees_ff_from` 要跟着写进 map.json。

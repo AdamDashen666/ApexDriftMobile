@@ -472,16 +472,21 @@ func _sample_row(j: int) -> void:
 			ok = 0.0
 		_sh[q] = hy
 		_sok[q] = ok
-		var d2 := 1.0e6
-		for p in _bucket:
-			var dx: float = p.x - x
-			var dz: float = p.y - z
-			d2 = minf(d2, dx * dx + dz * dz)
-		_sd[q] = sqrt(d2)
+		_sd[q] = _road_d(x, z)
 		_n1[q] = _noise(x, z, 9.0, _seed)
 		_n2[q] = _noise(x, z, 15.0, _seed ^ 0x5bd1e995)
 
-func _is_ground(hit: Dictionary) -> bool:
+# 到够得着的赛道中线点（3 m 一个）的最近距离
+func _road_d(x: float, z: float) -> float:
+	var d2 := 1.0e6
+	for p in _bucket:
+		var dx: float = p.x - x
+		var dz: float = p.y - z
+		d2 = minf(d2, dx * dx + dz * dz)
+	return sqrt(d2)
+
+# 射线打到的是地形（"terrain" 组的碰撞体，或者它的 CollisionShape3D 在组里）；gfx_test 挑路外草地机位也用
+static func _is_ground(hit: Dictionary) -> bool:
 	var co := hit.get("collider") as CollisionObject3D
 	if co == null:
 		return false
@@ -544,6 +549,7 @@ func _gen(k: int) -> void:
 	var cnt: int = _cnt[k]
 	var dens: float = _dk[k] * _dens
 	var pa: PackedFloat32Array = _pg if k == 0 else (_pf if k == 1 else _pp)
+	var rin: float = _inner if k == 0 else _inner2       # 离中线的起放距离
 	var sink := 0.03 if k == 0 else 0.02
 	var lx0 := _cx0 - _sx
 	var lz0 := _cz0 - _sz
@@ -573,6 +579,17 @@ func _gen(k: int) -> void:
 				continue
 			# 游乐场的大平台：采样点上已经不放，但概率是 5 m 格子双线性插值的，平台边上几米会插进去（v2.14 CI：训练场平台上 7 个），这里按实际位置再挡一次
 			if _pad.size.x > 0.0 and _pad.has_point(Vector2(_cx0 + lx, _cz0 + lz)):
+				continue
+			# 离中线也一样：发夹弯里两段路的距离场有折角，插值会把东西放进起放距离以内几米（v2.15 CI 47498317603：银岭草 12.2 m、
+			# 碎石 9.6 m，起放 12.5 m，碎石离路面边不到 1 m）。到中线点的距离是 1-Lipschitz 的，d(x) ≥ d(角) − |x − 角|：
+			# 四个角里最大的下界够了直接放，不够再按实际位置算一次（只有起放距离附近几米的候选点要算）
+			var ax := fu * SAMP
+			var az := fv * SAMP
+			var bx := SAMP - ax
+			var bz := SAMP - az
+			var lb := maxf(maxf(_sd[q] - sqrt(ax * ax + az * az), _sd[q + 1] - sqrt(bx * bx + az * az)),
+				maxf(_sd[q + NS] - sqrt(ax * ax + bz * bz), _sd[q + NS + 1] - sqrt(bx * bx + bz * bz)))
+			if lb < rin and _road_d(_cx0 + lx, _cz0 + lz) < rin:
 				continue
 			var y := lerpf(lerpf(_sh[q], _sh[q + 1], fu), lerpf(_sh[q + NS], _sh[q + NS + 1], fu), fv)
 			if is_nan(y) or cnt >= cap:
