@@ -1942,16 +1942,23 @@ func _boost_test() -> void:
 		if got and car.boost_t <= 0.0:
 			break
 	_ck(got and bt > 0.7 and mxc >= 0.6, "漂移加速：攒了 %.2fs，出弯给加速 %s（时长 %.1fs），漂移结束车速 %.0fkm/h" % [mxc, got, bt, car.kmh])
-	# 漂移车速：全油门稳住的速度（v2.12 约 170，以前约 150）
+	# 漂移车速：全油门稳住的速度（v2.12 约 170，以前约 150）。v2.16 起侧滑角越大搓掉的速度越多（满舵约 90，急弯转得过来），
+	# 按 Windows 版 -ApexBenchWall 同样的 0.55 舵量、量第 9.5–11 秒的平均（Windows 版第 9.4–14.4 秒平均 154 km/h；
+	# 越接近稳住加速越慢，4.5 秒时才 143）。半径约 100 m 的一整圈，训练场这一片是平地、没东西可撞
 	car.teleport(sim_p0, 0.0, Vector3(34, 0, 0))
 	await hold(0.2, 1, 0, 0, false)
 	await hold(0.35, 1, 0, -1, true)
-	for i in 540:
-		car.in_steer = -0.75
+	var vs := 0.0
+	var vn := 0
+	for i in 1320:
+		car.in_steer = -0.55
 		car.in_throttle = 1.0
 		car.in_hand = false
 		await get_tree().physics_frame
-	_ck(car.drift_on and car.kmh > 150.0, "漂移中全油门 4.5 秒：车速 %.0fkm/h（仍在漂=%s；以前稳在 150 以下）" % [car.kmh, car.drift_on])
+		if i >= 1140:
+			vs += car.kmh
+			vn += 1
+	_ck(car.drift_on and vs / vn > 150.0, "漂移中全油门（0.55 舵量）：第 9.5–11 秒平均 %.0fkm/h（仍在漂=%s；Windows 版 154，v2.11 以前稳在 150 以下）" % [vs / vn, car.drift_on])
 
 # 道具（离线，不连网）：捡箱子、氮气、护盾、油渍打滑、震荡雷、冲击波的效果
 func _item_tests() -> void:
@@ -2285,6 +2292,73 @@ func _pro_tests() -> void:
 	_ck(not pre and rp > 0.55 * Car.RPM_MAX and ck_on and not car.drift_on and absf(car.beta) < 5.0 and _flat(), "专业 离合踢（手动挡）：120km/h 4 挡打方向给油不甩（漂移=%s，转速 %.0f），降一挡 → 漂移=%s；松方向后 漂移=%s 侧滑 %.1f°" % [pre, rp, ck_on, car.drift_on, car.beta])
 	car.assist = 0
 
+# v2.16 转弯（对照 Windows 版 -ApexBenchTurn 的 TM_HbW / TM_GripCruise）：漂移满舵全油门要转得急、车速稳住，
+# 不然大角度弯越漂越快、半径越拉越大撞外墙。hb = 90 km/h 手刹 + 满舵 + 全油 0.35 秒甩起来，再满舵全油门；
+# 否则满舵、油门稳在起始车速（抓地过弯）。量速度方向转过 20°→160° 这段的平均向心加速度（车速 × 转向角速度）、
+# 转过 90° 时往前（入口方向）走了多远、转到 180° 时往弯内走了多远（U 形弯的宽度）和车速，量法同 Windows 版。
+# 匀速圆周时“前”= R、“宽”= 2R：银岭峠发夹贴外侧走的弧线半径约 35 m，“前”要在 35–45 m 才不撞外墙
+func _turn_case(kmh: float, hb: bool) -> Dictionary:
+	# 入口车速同 Windows 版：放下后定速 0.3 秒落稳（_sim_at 全油门 0.3 秒，90 会变成约 100）
+	car.teleport(sim_p0, 0.0, Vector3(kmh / 3.6, 0, 0))
+	await _run(0.3, 1, 0, 0, false, kmh)
+	_trk_reset()
+	var dt := 1.0 / 120.0
+	var v := car.linear_velocity
+	var hp := atan2(v.z, v.x)
+	var p0 := car.global_position
+	var turned := 0.0
+	var lat_sum := 0.0
+	var lat_t := 0.0
+	var r := {"x90": -1.0, "y180": -1.0, "v180": -1.0, "xmax": 0.0, "vmin": 999.0, "vmax": 0.0}
+	var t := 0.0
+	while t < 8.0:
+		if hb:
+			await _run(dt, 1, 0, 1, t < 0.35)
+		else:
+			await _run(dt, 1, 0, 1, false, kmh)
+		t += dt
+		v = car.linear_velocity
+		var h := atan2(v.z, v.x)
+		var dh := wrapf(h - hp, -PI, PI)
+		hp = h
+		turned += dh
+		var x := car.global_position.x - p0.x
+		var y := car.global_position.z - p0.z
+		var deg := rad_to_deg(turned)
+		if deg > 20.0 and deg < 160.0:
+			lat_sum += Vector2(v.x, v.z).length() * dh
+			lat_t += dt
+			r["vmin"] = minf(r["vmin"], car.kmh)
+			r["vmax"] = maxf(r["vmax"], car.kmh)
+		r["xmax"] = maxf(r["xmax"], x)
+		if deg >= 90.0 and r["x90"] < 0.0:
+			r["x90"] = x
+		if deg >= 180.0:
+			r["v180"] = car.kmh
+			r["y180"] = y
+			break
+	r["lat"] = lat_sum / maxf(lat_t, dt)
+	return r
+
+func _turn_tests() -> void:
+	car.set_car(0, 0)
+	_obstacles_on(false)    # 游乐场上能撞飞的道具别挡在 U 形弯里
+	# Windows 版实测（90 km/h 起）：专业 侧向 19.5 m/s2、88–95 km/h，往前 41 m、往弯内 70.5 m（以前 60 / 164 m）；
+	# 拟真 16.6、85–87 km/h，往前 45 m、往弯内 70 m。移动版 v2.15：专业往前 55 m、往弯内 129 m（越漂越快，转到 180° 时 153 km/h），
+	# 拟真往前 84 m、往弯内 106 m
+	for c in [[1, 16.0, 112.0, 50.0], [0, 15.0, 112.0, 50.0], [2, 13.5, 108.0, 55.0]]:
+		car.assist = c[0]
+		var r: Dictionary = await _turn_case(90.0, true)
+		var tag: String = GameData.ASSISTS[c[0]]
+		_ck(r["v180"] > 0.0 and r["lat"] >= c[1] and r["vmax"] < c[2] and r["xmax"] < c[3] and r["y180"] < 80.0 and _flat(), "%s 手刹甩起来满舵全油门（90km/h 起）：侧向 %.1f m/s2，转到 90° 时往前 %.1f m，转到 180° 时往弯内 %.1f m、%.0f km/h（中段 %.0f–%.0f），最远往前 %.1f m" % [tag, r["lat"], r["x90"], r["y180"], r["v180"], r["vmin"], r["vmax"], r["xmax"]])
+	# 拟真抓地：满舵定速 90，转向够（Windows v2.16 约 11 m/s2，转到 90° 时往前约 63 m；移动版抓地态侧向 = 侧向能力，约 14.6）
+	car.assist = 2
+	var g: Dictionary = await _turn_case(90.0, false)
+	_ck(g["v180"] > 0.0 and g["lat"] >= 11.0 and g["x90"] < 65.0 and absf(car.beta) < 6.0 and not car.sim_free and _flat(), "拟真 满舵定速 90：侧向 %.1f m/s2，转到 90° 时往前 %.1f m，转到 180° 时往弯内 %.1f m、%.0f km/h，侧滑 %.1f°" % [g["lat"], g["x90"], g["y180"], g["v180"], car.beta])
+	await hold(1.5, 0, 1, 0, false)
+	_obstacles_on(true)
+	car.assist = 0
+
 # 按界面上的按钮（真实触摸事件，和手指点一样走 Ui._input）
 func _tap(id: String) -> void:
 	# 换界面后按钮要等下一次重画（60Hz）才有：最多等 30 帧
@@ -2437,6 +2511,7 @@ func _autotest() -> void:
 	await _manual_test()
 	await _sim_tests()
 	await _pro_tests()
+	await _turn_tests()
 	await _boost_test()
 	await _item_tests()
 	# 物理回归（physics_tests.gd）：贴墙过弯更慢、游乐场翻滚环 / 半管 / 碗池不当成墙

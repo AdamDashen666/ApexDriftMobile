@@ -1469,7 +1469,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		var bt := -drift_dir * drift_ang
 		var closing := ab > drift_ang + 2.0
 		var kk := 4.0 if in_hand else (4.8 if closing else 3.2)
-		var gain := clampf(ab / 30.0, 0.0, 1.1)
+		var gain := clampf(ab / 26.0, 0.0, 1.1)     # v2.16：/26 同 Windows 版（以前 /30），甩起来那一下就开始转，入弯少冲约 3 m
 		var lat_a := -signf(b) * 15.6 * lerpf(1.0, grip, 0.6) * gl * gain * (0.84 + 0.30 * maxf(si2, -0.6)) * (lerpf(1.12, 1.0, th) if pro else lerpf(0.72, 1.0, th)) * clampf(kmh / 55.0, 0.4, 1.0)   # 专业（FH6）：收一点油走线收紧
 		tgt_rate = rad_to_deg(lat_a / maxf(speed, 6.0))
 		path_rate = lerpf(path_rate, tgt_rate, 1.0 - exp(-9.0 * dt))
@@ -1480,7 +1480,14 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		var pa := lerpf(7.2 * cacc, -2.8, clampf((kmh / maxf(cx_top * it_top, 0.1) - 65.0) / 150.0, 0.0, 1.0))
 		if pa > 0.0:
 			pa *= cx_dpush * gk
-		var ta := lerpf(-3.5, pa, th) - br * 9.0 * gk - (2.6 if in_hand else 0.0)
+		# v2.16（同 Windows 版）：横着搓掉的速度。侧滑角超过目标角范围（往弯内打的最小角 24·漂移倍率 → 这一档最大角）的 35% 才开始，
+		# 到最大角时 5.5·加速倍率 m/s2：满舵全油门（大角度 = 急弯）稳在约 90 km/h，不再越漂越快、半径越拉越大撞外墙；
+		# 半舵约 150、小角度照旧约 173。随机效果“全员横着走”强制大角度，不搓
+		var mxa := minf((54.0 if pro else 44.0) * cdrift, 57.0)
+		var s0 := lerpf(24.0 * cdrift, mxa, 0.35)
+		var sx := clampf((ab - s0) / maxf(mxa - s0, 1.0), 0.0, 1.0)
+		var scrub := 0.0 if side_on else 5.5 * float(info.get("accel", 1.0)) * sx * sx * (3.0 - 2.0 * sx)
+		var ta := lerpf(-3.5, pa, th) - br * 9.0 * gk - scrub - (7.0 if in_hand else 0.0)   # 漂移中拉住手刹：再收紧、掉速（以前 2.6；Windows 版辅助 4 + 锁死后轮自己的拖拽，这里没有轮胎物理，一起算 7）
 		accel_f = lerpf(accel_f, clampf(ta, -14.0, 13.0), 1.0 - exp(-8.0 * dt))
 		nspeed = maxf(0.0, speed + (accel_f + _boost_accel(ctop)) * dt)
 		steer_vis = clampf(deg_to_rad(b) + in_steer * 0.12, -MAX_STEER, MAX_STEER)
@@ -1509,9 +1516,10 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 			ta2 = -1.2 - 0.0009 * speed * speed
 		accel_f = lerpf(accel_f, ta2, 1.0 - exp(-14.0 * dt))
 		nspeed = maxf(0.0, speed + (accel_f + gt.dot(dirv) * 0.35 + _boost_accel(ctop)) * dt)
-		var lim := clampf(rad_to_deg(atan(WHEELBASE * lat_max / maxf(speed * speed, 1.0))) + (4.0 if sim else 5.5), 4.5 if sim else 6.0, 34.0)
-		if sim and steer * b > 0.0:
-			lim = minf(maxf(lim, ab + 4.0), 34.0)     # 拟真：往行进方向打（反打）可以多打一些
+		# 前轮画出来的角度（Windows v2.16 拟真抓地态：阿克曼角按 0.75 倍侧向能力 + 0.3°）
+		var lim := clampf(rad_to_deg(atan(WHEELBASE * lat_max * (0.75 if sim else 1.0) / maxf(speed * speed, 1.0))) + (0.3 if sim else 5.5), 0.6 if sim else 6.0, 34.0)
+		if sim and steer * b > 0.0 and (steer * path_rate < 3.0 or ab > 6.0):
+			lim = minf(maxf(lim, ab + 4.0), 34.0)     # 拟真：真反打（走线往另一边弯，或侧滑已经很大）可以多打一些
 		steer_vis = steer * deg_to_rad(lim)
 		skid = clampf((ab - 5.0) / 14.0, 0.0, 1.0)
 		if br > 0.8 and kmh > 60.0:
@@ -1581,11 +1589,16 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 		sim_rate = clampf(sim_rate, -cap, cap)
 	var cosp := cos(deg_to_rad(psi))
 	# 规格15 §6（FH6 “收一点油收紧走线”）：车头朝前滑时收油向心力掉得少（以前 14 → 5，一收油就往外跑）；倒着滑照旧
-	var lat := sinp * lerpf(lerpf(10.0, 5.0, back_w), 14.0, thr_eff) * lerpf(1.0, grip, 0.6) * minf(cx_grip_lat, 1.0) * clampf(speed / 14.0, 0.3, 1.0)
+	# v2.16（同 Windows 版）：车头朝前滑（< 80°）时向心力随角度很快饱和（约 38° 到顶），按 Windows 版实测标定（满油约 16.5、半油约 14.4 m/s2）；
+	# 以前 sinψ·14（约 10 m/s2），甩起来以后比抓地还转不动，大弯直接冲到外墙。倒着滑照旧
+	var fwd_lat := sin(deg_to_rad(minf(ap * 2.4, 90.0))) * lerpf(12.2, 16.4, thr_eff)
+	var lat := signf(psi) * lerpf(fwd_lat, absf(sinp) * lerpf(5.0, 14.0, thr_eff), back_w) * lerpf(1.0, grip, 0.6) * minf(cx_grip_lat, 1.0) * clampf(speed / 14.0, 0.3, 1.0)
 	path_rate = lerpf(path_rate, rad_to_deg(lat / maxf(speed, 5.0)), 1.0 - exp(-7.0 * dt))
 	# 随机效果：车速轴按极速倍率伸缩，给油推力乘漂移推力 / 驱动抓地倍率，刹车乘驱动抓地倍率
 	var sk := speed / maxf(cx_top * it_top, 0.1)
-	var tn := thr_eff * cacc * cx_dpush * gkl * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - 1.6 * absf(sinp) - 0.4 - (1.6 if in_hand else 0.0) - in_brake * 9.0 * gkl - (1.0 - thr_eff) * 1.5
+	# 横着搓掉的速度（v2.16 同 Windows 版）：车头朝前时 6.5·sin²ψ（满舵满油约 50° 稳在约 85 km/h）；以前 1.6·|sinψ|，满油滑着还在加速。倒着滑照旧。
+	# 拉着手刹 4（以前 1.6）：Windows 版手刹锁死后轮、给油也不往前推，甩的那一下车速不涨
+	var tn := thr_eff * cacc * cx_dpush * gkl * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - lerpf(6.5 * sinp * sinp, 1.6 * absf(sinp), back_w) - 0.4 - (4.0 if in_hand else 0.0) - in_brake * 9.0 * gkl - (1.0 - thr_eff) * 1.5
 	accel_f = lerpf(accel_f, clampf(tn, -12.0, 15.0), 1.0 - exp(-8.0 * dt))
 	var nd := dirv.rotated(gup, -deg_to_rad(path_rate) * dt)
 	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(float(info.get("top", 360.0)) * cx_top * it_top)) * dt) + vn
