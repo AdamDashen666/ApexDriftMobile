@@ -746,7 +746,7 @@ func _ground_y(p: Vector3, above: float, below: float) -> float:
 # 规格14 §1.7（所有模式都判）：出界 5 秒倒计时 / 越出 hard_m 立即、落水（低于水面 0.5 m 连续 1 秒）、掉落（低于 floor_z 或脚下地形 5 m）→ 复位。
 # 水的阻力一直加（car.in_water）；测试脚本直接控车（external）时不自动复位（测试自己摆车），除非打开 area_force
 func _area_tick(dt: float) -> void:
-	var why: String = area.tick(dt, car, world)
+	var why: String = area.tick(dt, car, world, net_on() and bool(net.room.get("boundary_lock", false)))
 	if why != "" and (not external or area_force):
 		_auto_reset(why)
 
@@ -1144,7 +1144,7 @@ func _on_action(id: String) -> void:
 			Save.vol_master = 1.0 if v == 1 else 0.0
 			apply_audio()
 			Save.store()
-		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos":
+		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos", "lan_boundary", "lan_join_approve", "lan_join_refuse":
 			_lan_action(p[0], v)
 		"set_hap":
 			Save.haptics = v == 1
@@ -1342,13 +1342,12 @@ func _lan_action(id: String, v: int) -> void:
 			if ui.lan_tab == 1:
 				if v >= 0 and v < net.relay_rooms.size():
 					var rr: Dictionary = net.relay_rooms[v]
-					var ph := String(rr.get("phase", ""))
 					# 这个房主刚被检测到作弊（本机屏蔽表，30 分钟）：不让加入（规格13 §4.2）
 					if HostWatch.is_blocked_relay(rr):
 						ui.lan_show(HostWatch.BLOCKED_JOIN)
 					elif int(rr.get("players", 0)) >= int(rr.get("max", 8)):
 						ui.lan_show("房间已满（最多 8 人）")
-					elif bool(rr.get("lock", false)) or (ph != "lobby" and ph != "free"):
+					elif bool(rr.get("lock", false)):
 						ui.lan_show("房间正在比赛，等这一局结束再加入")
 					else:
 						_net_profile()
@@ -1361,7 +1360,7 @@ func _lan_action(id: String, v: int) -> void:
 					ui.lan_show("对方的游戏版本不同，不能一起玩（两边更新到同一版本）")
 				elif int(r.get("players", 0)) >= int(r.get("max", 8)):
 					ui.lan_show("房间已满（最多 8 人）")
-				elif String(r.get("phase", "")) != "lobby" and String(r.get("phase", "")) != "free":
+				elif bool(r.get("lock", false)):
 					ui.lan_show("房间正在比赛，等这一局结束再加入")
 				else:
 					_net_profile()
@@ -1474,6 +1473,10 @@ func _lan_action(id: String, v: int) -> void:
 		"lan_chaos":
 			if net.is_host():
 				net.host_config(String(net.room["map"]), String(net.room["mode"]), int(net.room["weather"]), -1, 0 if bool(net.room.get("chaos", false)) else 1)
+		"lan_boundary":
+			net.set_boundary_lock(not bool(net.room.get("boundary_lock", false)))
+		"lan_join_approve", "lan_join_refuse":
+			net.resolve_join(id == "lan_join_approve")
 		"lan_return":
 			if net.is_host():
 				net.host_return_lobby()
@@ -1487,6 +1490,10 @@ func net_leave() -> void:
 	ui.screen = "lan"
 
 func _net_cleanup() -> void:
+	if cam != null:
+		cam.spectator = null
+	if cam != null:
+		cam.car = car
 	for s in puppets:
 		puppets[s].queue_free()
 	puppets.clear()
@@ -1546,6 +1553,9 @@ func _tick_net(dt: float) -> void:
 	_net_profile()
 	var ph := net.phase()
 	var room: Dictionary = net.room
+	if not net.spectating_round() and cam != null and is_instance_valid(cam.spectator):
+		cam.spectator = null
+		cam.snap()
 	while not net.effects_in.is_empty():
 		_chaos_announce(net.effects_in.pop_front())
 	# 结算 / 回大厅 / 换局加载：所有效果立刻结束
@@ -1578,6 +1588,16 @@ func _tick_net(dt: float) -> void:
 			net_placed = true
 			net.set_loaded(String(room["map"]))
 			ui.screen = "lanwait"
+		if net.spectating_round():
+			car.locked = true
+			ui.screen = "lanwait"
+			net_seen = ph
+			_update_puppets(dt, true, true)
+			var host_car: Puppet = puppets.get(0)
+			if cam != null and cam.spectator != host_car:
+				cam.spectator = host_car
+				cam.snap()
+			return
 		match ph:
 			"countdown", "race":
 				if not net_run:

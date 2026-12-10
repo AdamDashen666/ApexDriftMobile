@@ -27,7 +27,7 @@ func reset() -> void:
 func out_left() -> float:
 	return maxf(0.0, OUT_S - out_t) if out_m > 0.0 else -1.0
 
-func tick(dt: float, car: Car, w: World) -> String:
+func tick(dt: float, car: Car, w: World, boundary_lock := false) -> String:
 	var cp: Checkpoints = w.track.cp if (w != null and w.track != null) else null
 	if cp == null:
 		car.in_water = false
@@ -51,7 +51,7 @@ func tick(dt: float, car: Car, w: World) -> String:
 	if sink_t >= SINK_S:
 		return "water"
 	out_m = cp.out_m(p)
-	if out_m > cp.hard_m:
+	if out_m > (0.0 if boundary_lock else cp.hard_m):
 		return "hard"
 	if out_m > 0.0:
 		out_t += dt

@@ -349,6 +349,9 @@ var it_lock_v := 0.0         # 子弹头：> 0 时水平车速锁在这个值、
 var it_lock_dir := Vector3.RIGHT
 var it_zip := false          # 滑索：挂在钢索上（_zip_step：不走悬挂和操控、不受重力，速度 it_zip_v）；中招就脱钩
 var it_zip_v := Vector3.ZERO
+var it_zip_roll := 0.0
+var it_zip_pitch := 0.0
+var it_zip_yaw := 0.0
 var at_on := false           # 全地形：四个轮子都按路面算，越野地面上抓地 × at_grip
 var at_grip := 1.1
 var it_wheel_k := 1.0        # 全地形：轮子外观再放大（乘在 cx_wheel_k 上）
@@ -1676,7 +1679,14 @@ func _zip_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	var yw := 0.0
 	if hv.length() > 0.5 and fh.length() > 0.01:
 		yw = fh.normalized().signed_angle_to(hv.normalized(), Vector3.UP) * 8.0
-	st.angular_velocity = Vector3.UP * yw + xf.basis.y.normalized().cross(Vector3.UP) * 4.0
+	if absf(it_zip_roll) + absf(it_zip_pitch) + absf(it_zip_yaw) > 0.0 and hv.length() > 0.5:
+		var fw := hv.normalized()
+		var side := fw.cross(Vector3.UP)
+		xf.basis = Basis(fw, Vector3.UP, side).orthonormalized() * Basis.from_euler(Vector3(it_zip_roll, it_zip_yaw, it_zip_pitch))
+		st.transform = xf
+		st.angular_velocity = Vector3.ZERO
+	else:
+		st.angular_velocity = Vector3.UP * yw + xf.basis.y.normalized().cross(Vector3.UP) * 4.0
 	grounded = 0
 	road_wheels = 0
 	off_wheels = 0

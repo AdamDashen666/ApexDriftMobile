@@ -21,7 +21,7 @@ const REC_MAX_VEL := 1000.0
 const ITEM_RESEND := [0.0, 0.15, 0.35, 0.6, 1.0]   # 道具事件 1 秒内发 5 次（收的人按 id 去重）
 const REGIVE_S := 6.0             # 账本里还拿着道具又来捡同一个箱子：这么多秒内重发原来的 give，之后（或换了箱子）清账重抽
 const MAX_ROOMS := 32            # 局域网房间列表最多记多少个
-const CONTENT := "2.16"          # 内容版本（三端一样；v2.16 包、PROTO 和 60 字节车辆记录都没变，但专业 / 拟真过弯两版差得多，照样升）
+const CONTENT := "2.17"          # 内容版本（三端一样；v2.16 包、PROTO 和 60 字节车辆记录都没变，但专业 / 拟真过弯两版差得多，照样升）
 const DISCOVER := 1
 const ROOM := 2
 const JOIN := 3
@@ -113,6 +113,10 @@ var _self_chk_t := 0.0
 var host_ip := ""
 var host_port := 0
 var join_t := 0.0
+var approval_until := 0.0
+var join_requests: Dictionary = {}
+var zipline_uses: Dictionary = {}
+var zipline_exits: Dictionary = {}
 var last_join := 0.0
 var last_heard := 0.0
 var last_player := 0.0
@@ -425,7 +429,9 @@ func _handle(type: int, pl: PackedByteArray, ip: String, p: int, who: int) -> vo
 				var j := _json(pl)
 				if j.get("closed", false):
 					# 房主自查发现异常关的房（规格13 §4.1）：带原因
-					if String(j.get("reason", "")) == "host_cheat":
+					if String(j.get("reason", "")) == "zipline_speed":
+						_end("检测到异常（速度异常），房间已关闭")
+					elif String(j.get("reason", "")) == "host_cheat":
 						_end("房主被反作弊检测到（%s），房间已关闭" % _clean_why(j.get("why", "")))
 					else:
 						_end("房主关闭了房间")
@@ -450,7 +456,7 @@ func _handle(type: int, pl: PackedByteArray, ip: String, p: int, who: int) -> vo
 		ITEM:
 			if role == Role.HOST and who >= 0:
 				var j := _json(pl)
-				if int(j.get("race", -1)) == race_id and _item_first(j):
+				if int(j.get("race", -1)) == race_id and (String(j.get("kind", "")) == "zip_eject" or _item_first(j)):
 					_host_item(who, j, pl)
 			elif from_host and slot >= 0:
 				var j2 := _json(pl)
@@ -987,6 +993,7 @@ func _relay_joined(code: String, t: float) -> void:
 	host_ip = RELAY_IP
 	host_port = 0
 	join_t = t
+	approval_until = 0.0
 	last_join = -100.0
 	last_heard = t
 	log_line("relay joined code=%s peer=%d" % [relay_code, relay.peer])
@@ -1028,8 +1035,7 @@ func _relay_do_want() -> void:
 # 中转列表里的摘要。竞速从加载到结算都锁上（中转拒绝新加入），回大厅解锁；自由驾驶不锁
 func _relay_info(full: bool) -> Dictionary:
 	var ph := phase()
-	var race := String(room.get("mode", "")) == "race" and ph in ["loading", "countdown", "race", "results"]
-	var d := {"phase": "race" if race else ph, "lock": race, "map": String(room.get("map", "")), "mode": String(room.get("mode", "")),
+	var d := {"phase": ph, "lock": false, "map": String(room.get("map", "")), "mode": String(room.get("mode", "")),
 		"items": bool(room.get("items", false)), "chaos": bool(room.get("chaos", false))}
 	if full:
 		d["name"] = String(room.get("name", ""))
@@ -1097,7 +1103,7 @@ func _host_init(room_name: String, map_id: String, mode: String, weather: int, i
 	var t := now()
 	var free := mode == "free" or map_id == "TrainingPark"
 	room = {"room": (randi() & 0x7FFFFFFF) | 1, "rev": 1, "race": 0, "name": room_name if room_name != "" else "%s 的房间" % local["name"],
-		"map": map_id, "mode": "free" if free else "race", "laps": 3, "weather": clampi(weather, 0, 2), "items": items, "chaos": chaos, "phase": "lobby", "go_ms": 0, "end_ms": -1, "max": MAX_PLAYERS, "players": []}
+		"map": map_id, "mode": "free" if free else "race", "laps": 3, "weather": clampi(weather, 0, 2), "items": items, "chaos": chaos, "boundary_lock": false, "zipline_glitch": true, "phase": "lobby", "go_ms": 0, "end_ms": -1, "max": MAX_PLAYERS, "players": []}
 	_item_seen.clear()
 	_item_out.clear()
 	item_in.clear()
@@ -1208,6 +1214,9 @@ func _set_phase(ph: String) -> void:
 			_chaos_next_t = 0.0          # 结算时效果全部结束（各人的 Chaos 节点看到阶段变化自己清），不再出新的
 			_effect_out.clear()
 		"lobby", "loading":
+			for p in room["players"]:
+				p.erase("spectator")
+			zipline_uses.clear()
 			go_time = 0.0
 			end_time = 0.0
 			first_fin = 0.0
@@ -1222,7 +1231,7 @@ func _car_of(s: int) -> Dictionary:
 	return peers[s]["car"] if peers.has(s) else {}
 
 func _ranks() -> void:
-	var arr: Array = room["players"].duplicate()
+	var arr: Array = room["players"].filter(func(p): return not bool(p.get("spectator", false)))
 	arr.sort_custom(func(a, b):
 		var fa: bool = int(a["finish_ms"]) >= 0
 		var fb: bool = int(b["finish_ms"]) >= 0
@@ -1238,6 +1247,11 @@ func _ranks() -> void:
 		arr[i]["dnf"] = phase() == "results" and int(arr[i]["finish_ms"]) < 0
 
 func _host_tick(t: float, dt: float) -> void:
+	if _tick_zipline_exits(t):
+		return
+	for key in join_requests.keys():
+		if t - float(join_requests[key]["heard"]) > 4.0:
+			join_requests.erase(key)
 	_host_sync_self()
 	_chaos_tick(t)
 	# 违规分每秒减 1；ROOM_STATE 里每人的 flag 跟着变
@@ -1260,12 +1274,12 @@ func _host_tick(t: float, dt: float) -> void:
 		"loading":
 			var all := true
 			for p in room["players"]:
-				all = all and String(p["loaded"]) == String(room["map"])
+				all = all and (bool(p.get("spectator", false)) or String(p["loaded"]) == String(room["map"]))
 			if all:
 				_set_phase("countdown" if room["mode"] == "race" else "free")
 			elif t - phase_t > 40.0:
 				for p in room["players"].duplicate():
-					if int(p["slot"]) != 0 and String(p["loaded"]) != String(room["map"]):
+					if int(p["slot"]) != 0 and not bool(p.get("spectator", false)) and String(p["loaded"]) != String(room["map"]):
 						_kick(int(p["slot"]), "加载地图超时")
 		"countdown":
 			if t >= go_time:
@@ -1273,14 +1287,14 @@ func _host_tick(t: float, dt: float) -> void:
 		"race":
 			var done := 0
 			for p in room["players"]:
-				if int(p["finish_ms"]) >= 0:
+				if not bool(p.get("spectator", false)) and int(p["finish_ms"]) >= 0:
 					done += 1
 			if done > 0 and first_fin <= 0.0:
 				first_fin = t
 				end_time = t + 60.0
 				_touch()
 			_ranks()
-			if done == room["players"].size() or (end_time > 0.0 and t >= end_time):
+			if done == active_racers() or (end_time > 0.0 and t >= end_time):
 				_set_phase("results")
 	# 房间在 lobby / free 时主动广播 ROOM + 反向扫描（其余阶段不扫，比赛中不占带宽）；联网房间改为更新中转列表里的摘要
 	var ph := phase()
@@ -1351,6 +1365,8 @@ func _peer_by_token(tok: int) -> int:
 	return -1
 
 func _remove(s: int) -> void:
+	zipline_uses.erase(s)
+	zipline_exits.erase(s)
 	peers.erase(s)
 	tracks.erase(s)
 	ac.drop(s)
@@ -1364,13 +1380,13 @@ func _remove(s: int) -> void:
 			arr.remove_at(i)
 	_touch()
 
-func _kick(s: int, why: String, anti := false) -> void:
+func _kick(s: int, why: String, anti := false, disconnect_relay := true) -> void:
 	var nm := String(_player(s).get("name", "玩家"))
 	if peers.has(s):
 		for _k in 3:
 			_send_peer(s, LEAVE, JSON.stringify({"kick": true, "reason": why}).to_utf8_buffer())
 		# 联网房间：LEAVE 走 WebSocket 先到，再让中转把他断开；反作弊踢的，这个房间以后不让他再进
-		if relay != null and String(peers[s]["ip"]) == RELAY_IP:
+		if disconnect_relay and relay != null and String(peers[s]["ip"]) == RELAY_IP:
 			relay.kick(int(peers[s]["port"]), anti)
 	log_line("kick slot=%d %s" % [s, why])
 	last_kick = {"slot": s, "name": nm, "reason": why}
@@ -1389,7 +1405,41 @@ func _summary() -> Dictionary:
 	return {"room": room["room"], "name": room["name"], "host_name": local["name"], "map": room["map"], "mode": room["mode"], "laps": 3,
 		"phase": phase(), "players": room["players"].size(), "max": MAX_PLAYERS, "c": CONTENT, "port": port, "plat": local["plat"], "items": bool(room.get("items", false)), "chaos": bool(room.get("chaos", false))}
 
-func _host_join(j: Dictionary, ip: String, p: int) -> void:
+func active_racers() -> int:
+	var players: Array = room.get("players", [])
+	return players.filter(func(p): return not bool(p.get("spectator", false))).size()
+
+func spectating_round() -> bool:
+	return active() and bool(_player(slot).get("spectator", false))
+
+func set_boundary_lock(on: bool) -> void:
+	if is_host() and phase() == "lobby":
+		room["boundary_lock"] = on
+		_touch()
+
+func pending_join() -> String:
+	if not is_host():
+		return ""
+	for entry in join_requests.values():
+		if not bool(entry.get("refused", false)) and now() - float(entry["heard"]) <= 4.0:
+			return _clean(String(entry["j"].get("name", "")))
+	return ""
+
+func resolve_join(accept: bool) -> void:
+	if not is_host():
+		return
+	for key in join_requests.keys():
+		var req: Dictionary = join_requests[key]
+		if bool(req.get("refused", false)) or now() - float(req["heard"]) > 4.0:
+			continue
+		if accept:
+			join_requests.erase(key)
+		else:
+			req["refused"] = true
+		_host_join(req["j"], req["ip"], req["port"], accept)
+		return
+
+func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 	if j.is_empty():
 		return
 	var t := now()
@@ -1412,10 +1462,22 @@ func _host_join(j: Dictionary, ip: String, p: int) -> void:
 	var why := ""
 	if String(j.get("c", "")) != CONTENT:
 		why = "version"
-	elif phase() != "lobby" and phase() != "free":
-		why = "racing"
 	elif room["players"].size() >= MAX_PLAYERS:
 		why = "full"
+	elif bool(room.get("boundary_lock", false)) and not bool(j.get("boundary_lock_v1", false)):
+		why = "boundary_lock"
+	var request_key := "%d/%s/%s/%d" % [tok, c, ip, p]
+	if why == "" and bool(join_requests.get(request_key, {}).get("refused", false)):
+		why = "approval_refused"
+	if why == "" and not approved and (join_requests.has(request_key) or phase() != "lobby"):
+		if not bool(j.get("join_approval_v1", false)):
+			why = "racing"
+		elif join_requests.size() >= MAX_PLAYERS and not join_requests.has(request_key):
+			why = "approval_busy"
+		else:
+			join_requests[request_key] = {"j": j, "ip": ip, "port": p, "heard": t}
+			_send_json(ip, p, JOIN_RESULT, {"ok": false, "reason": "approval_pending", "token": tok}, Guard.k0())
+			return
 	if why != "":
 		_send_json(ip, p, JOIN_RESULT, {"ok": false, "reason": why, "token": tok}, Guard.k0())
 		log_line("reject %s:%d %s" % [ip, p, why])
@@ -1426,7 +1488,8 @@ func _host_join(j: Dictionary, ip: String, p: int) -> void:
 	var hn := Guard.rand_hex64()
 	peers[s] = {"ip": ip, "port": p, "token": tok, "heard": t, "car": {}, "car_t": 0.0, "cn": c, "hn": hn, "key": Guard.session_key(int(room["room"]), c, hn)}
 	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": String(j.get("car", "HeroCar")), "paint": int(j.get("paint", 0)),
-		"plat": String(j.get("plat", "")), "ready": false, "loaded": "", "ping": 0, "finish_ms": -1, "best_ms": -1, "drift": 0, "rank": 0, "dnf": false, "flag": 0})
+		"plat": String(j.get("plat", "")), "ready": false, "loaded": "", "ping": 0, "finish_ms": -1, "best_ms": -1, "drift": 0, "rank": 0, "dnf": false, "flag": 0,
+		"spectator": room["mode"] == "race" and phase() != "lobby"})
 	room["players"].sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
 	# room：客户端核对（局域网：和 ROOM 摘要的房间号对不上 = 这个地址上换了一个房间）；中转模式没有 ROOM 摘要，客户端直接用它
 	_send_json(ip, p, JOIN_RESULT, {"ok": true, "slot": s, "token": tok, "hn": hn, "room": room["room"]}, Guard.k0())
@@ -1459,7 +1522,7 @@ func _host_player(j: Dictionary, ip: String, p: int, s: int) -> void:
 		if ld != pl["loaded"]:
 			pl["loaded"] = ld
 			ch = true
-		if phase() == "race":
+		if phase() == "race" and not bool(pl.get("spectator", false)):
 			var fin := int(j.get("finish_ms", pl["finish_ms"]))
 			if fin >= 0 and int(pl["finish_ms"]) < 0 and _finish_bad(s, fin):
 				_kick(s, "反作弊：成绩不可能", true)
@@ -1480,6 +1543,8 @@ func _finish_bad(s: int, fin: int) -> bool:
 	return fin < 3.0 * lmin / (_top_ms(s) * 1.12) * 1000.0 or ac.recent_dist(s, now()) < 3.0 * track_len - 300.0
 
 func _host_car(pl: PackedByteArray, s: int) -> void:
+	if bool(_player(s).get("spectator", false)):
+		return
 	var r := read_rec(pl.slice(0, REC))
 	if r.is_empty():
 		return
@@ -1814,8 +1879,35 @@ func _item_check(s: int, j: Dictionary) -> String:
 # 房主处理槽 s 的道具事件（已去重、本局；s = 0 是房主自己的）：核对通过就记账 / 发道具 / 本机处理 / 转发，核对不过丢掉并记违规。
 # 转发（规格13 §1.1）：use 发给使用者以外的所有人；打人的事件填上 to（按房主的实时名次），发给所有客户端（含使用者）、房主本机也按它处理；
 # 其余（放在地上的 / 范围的 / 沿赛道跑的 / hit）发给发送者以外的所有人。pick 只给房主、give 只给本人
+func _tick_zipline_exits(t: float) -> bool:
+	for s in zipline_exits.keys():
+		if t < float(zipline_exits[s]):
+			continue
+		zipline_exits.erase(s)
+		if s == 0:
+			var body := JSON.stringify({"closed": true, "reason": "zipline_speed"}).to_utf8_buffer()
+			for peer in peers:
+				for _attempt in 3:
+					_send_peer(peer, LEAVE, body)
+			_end("检测到异常（速度异常），房间已关闭")
+			return true
+		_kick(s, "反作弊：速度异常", false, false)
+	return false
+
 func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
+	if bool(_player(s).get("spectator", false)):
+		return false
 	var kind := String(j.get("kind", ""))
+	if kind == "zip_eject":
+		var ref := int(j.get("ref", 0))
+		if int(j.get("slot", -1)) == s and ref > 0 and ref == int(zipline_uses.get(s, 0)):
+			zipline_uses.erase(s)
+			if not zipline_exits.has(s):
+				var delay := randf_range(10.0, 12.0)
+				zipline_exits[s] = now() + delay
+				log_line("zipline ejection slot=%d delay=%.2f" % [s, delay])
+			return true
+		return false
 	var why := _item_check(s, j)
 	if why == "skip":
 		return false
@@ -1840,13 +1932,13 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 	match kind:
 		"pick":
 			var box := int(j.get("box", 0))
-			var n: int = room["players"].size()
+			var n := active_racers()
 			var rk := clampi(int(_player(s).get("rank", 1)), 1, maxi(1, n))
 			var item := ""
 			if roll_fn.is_valid():
-				item = String(roll_fn.call(rk, n, s))
+				item = String(roll_fn.call(rk, n, s, box))
 			else:
-				item = Items.roll_item(rk, n, randf())
+				item = Items.roll_item(rk, n, randf(), box)
 			var old := String(held_by.get(s, ""))
 			if old != "":
 				log_line("reroll slot=%d 账本里的 %s 作废（give 丢了），换箱子 / 超过 %d 秒重抽 box=%d" % [s, old, int(REGIVE_S), box])
@@ -1864,6 +1956,8 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 			return true
 		"use":
 			var it := String(j.get("item", ""))
+			if it == "zipline":
+				zipline_uses[s] = int(j.get("id", 0)) if int(j.get("seed", 0)) == 1 else 0
 			n214.held_clear(s, it)
 			if not uses.has(s):
 				uses[s] = {}
@@ -1907,7 +2001,7 @@ func _item_targets(s: int, mode: String) -> Array:
 	var racers: Array = []
 	for p in room.get("players", []):
 		var sl := int(p["slot"])
-		if int(p.get("finish_ms", -1)) >= 0:
+		if bool(p.get("spectator", false)) or int(p.get("finish_ms", -1)) >= 0:
 			continue
 		var rec := _car_of(sl)
 		if not rec.is_empty() and (int(rec["flags"]) & F_FINISHED) != 0:
@@ -2463,6 +2557,7 @@ func relay_join(code: String, r := {}) -> void:
 func _join_init(r: Dictionary) -> void:
 	var t := now()
 	join_t = t
+	approval_until = 0.0
 	last_join = -100.0
 	last_heard = t
 	rtt_ms = 0.0
@@ -2490,8 +2585,11 @@ func _client_tick(t: float, dt: float) -> void:
 			return
 		if t - last_join >= 0.3:
 			last_join = t
-			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "plat": local["plat"], "c": CONTENT, "cn": cn}, Guard.k0())
-		if t - join_t > 8.0:
+			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true}, Guard.k0())
+		if approval_until > 0.0:
+			if t >= approval_until:
+				_end("等待房主同意超时，可以重新申请")
+		elif t - join_t > 8.0:
 			_end("连接房间超时（房主没有回应）" if via_relay else "连接房间超时：确认在同一个局域网，并允许了“查找本地网络设备”")
 		return
 	# 违规分（含房主的 host_flag）每秒 −1；查房主“待确认”的 2 秒里也照常减（同 UE，规格13 §4.2）
@@ -2543,6 +2641,7 @@ func _client_join_result(j: Dictionary, from_ip := "") -> void:
 				return                     # 换地址必须能核对房间号（老版本房主不带房间号：只认原地址）
 			log_line("房主从 %s 回包（加入时连的是 %s），之后都用这个地址" % [from_ip, host_ip])
 			host_ip = from_ip
+		approval_until = 0.0
 		slot = int(j.get("slot", -1))
 		ses_key = Guard.session_key(join_room, cn, hn)
 		last_heard = now()
@@ -2552,6 +2651,15 @@ func _client_join_result(j: Dictionary, from_ip := "") -> void:
 		log_line("joined slot=%d room=%d" % [slot, join_room])
 		return
 	match String(j.get("reason", "")):
+		"approval_pending":
+			if approval_until <= 0.0:
+				approval_until = now() + 30.0
+		"approval_refused":
+			_end("房主拒绝了你的加入申请")
+		"approval_busy":
+			_end("房主正在处理其他申请，请稍后再试")
+		"boundary_lock":
+			_end("房主开启了禁止出图，请更新游戏后再加入")
 		"full":
 			_end("房间已满（最多 8 人）")
 		"version":
@@ -2719,6 +2827,10 @@ func _end(reason: String) -> void:
 		if relay != null:
 			relay.leave_room()
 	_relay_closed_t = 0.0
+	approval_until = 0.0
+	join_requests.clear()
+	zipline_uses.clear()
+	zipline_exits.clear()
 	role = Role.NONE
 	slot = -1
 	room = {}

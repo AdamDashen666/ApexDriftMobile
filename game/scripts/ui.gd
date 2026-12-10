@@ -951,6 +951,15 @@ func _draw_all() -> void:
 		"credits": _draw_credits()
 		"lan": _draw_lan()
 		"lanwait": _draw_lan_wait()
+	if screen in ["play", "pause", "lan", "lanwait"] and main != null and main.net != null and lan_modal == "":
+		var applicant: String = main.net.pending_join()
+		if not applicant.is_empty():
+			var left := size.x * 0.5 - 230.0
+			var top := 24.0 + safe_t if screen == "play" else size.y - safe_b - 72.0
+			cb.rect(Rect2(left, top, 460, 56), Color(INK, 0.92))
+			_txt_fit(f_zh, applicant + " 申请加入", Vector2(left + 14, top + 34), 17, 222.0, PAPER)
+			_btn("lan_join_approve", "同意", Rect2(left + 246, top + 6, 100, 44), true, 17)
+			_btn("lan_join_refuse", "拒绝", Rect2(left + 352, top + 6, 98, 44), false, 17)
 	if quit_modal and screen == "menu":
 		_draw_quit()
 	if toast != "" and toast_t < toast_dur and screen != "play":
@@ -2934,6 +2943,8 @@ func _draw_lan() -> void:
 		btns.clear()
 		cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.6))
 		var jt := "正在连接联网服务器" if (net.via_relay and net.host_ip == "") else "正在加入房间"
+		if net.approval_until > 0.0:
+			jt = "等待房主同意"
 		if net.via_relay and net.relay_code != "":
 			jt += " " + net.relay_code
 		_txt(f_zh, jt + ".".repeat(1 + int(t * 2.0) % 3), size * 0.5 + Vector2(0, -10), 34, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
@@ -3112,7 +3123,9 @@ func _draw_lan_room_side(rx: float) -> void:
 			_txt(f_zh, "无道具", Rect2(rx + 184, 264, 104, 36).get_center() + Vector2(4, 6), 15, Color(PAPER, 0.4), HORIZONTAL_ALIGNMENT_CENTER)
 		else:
 			_btn("lan_items", "道具 %s" % ("开" if items_on else "关"), Rect2(rx + 184, 264, 104, 36), items_on, 16)
-		_btn("lan_chaos", ("随机效果 开（每 %d 秒）" % int(ChaosTable.EVERY)) if chaos_on else "随机效果 关", Rect2(rx, 306, 288, 34), chaos_on, 16)
+		_btn("lan_chaos", "随机效果 " + ("开" if chaos_on else "关"), Rect2(rx, 306, 140, 34), chaos_on, 15)
+		var boundary: bool = room.get("boundary_lock", false)
+		_btn("lan_boundary", "禁止出图 " + ("开" if boundary else "关"), Rect2(rx + 148, 306, 140, 34), boundary, 15)
 		_seg("lan_weather", m["weathers"], wi, Rect2(rx, 346, 288, 34))
 	else:
 		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 3 圈"), Vector2(rx + 4, 244), 19, PAPER)
@@ -3120,7 +3133,7 @@ func _draw_lan_room_side(rx: float) -> void:
 		var itx := ("道具：开（45 种：导弹、无敌星、瞬移、路障墙…）" if items_on else "道具：关") if not mode_free else "道具：自由驾驶没有道具"
 		_txt_fit(f_zh, itx, Vector2(rx + 4, 296), 17, 288.0, PAPER)
 		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(ChaosTable.EVERY)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
-		_txt(f_body, "地图、模式、道具和随机效果由房主选", Vector2(rx + 4, 346), 12, Color(PAPER, 0.6))
+		_txt(f_body, "禁止出图：" + ("开（越界立即复位）" if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
 	_txt(f_body, "我的车", Vector2(rx + 144, 370), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
 	_btn("car:-1", "‹", Rect2(rx, 376, 52, 36), false, 26)
 	_btn("car:1", "›", Rect2(rx + 236, 376, 52, 36), false, 26)
@@ -3220,6 +3233,11 @@ func _draw_lan_wait() -> void:
 	var w := size.x
 	var h := size.y
 	var ph := net.phase()
+	if net.spectating_round() and ph != "results":
+		cb.rect(Rect2(w * 0.5 - 210, safe_t + 16, 420, 54), Color(INK, 0.8))
+		_txt(f_zh, "观战中 · 下一局可以参赛", Vector2(w * 0.5, safe_t + 49), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+		_btn("lan_leave", "离开房间", Rect2(safe_l + 24, h - safe_b - 62, 175, 46))
+		return
 	if ph == "loading":
 		var box := Rect2(w * 0.5 - 380, h - 160 - safe_b, 760, 120)
 		cb.rect(box, Color(INK, 0.8))

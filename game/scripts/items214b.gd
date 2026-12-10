@@ -34,6 +34,7 @@ var zip_a := Vector3.ZERO         # 钢索起点（车中心上方 hang 米）
 var zip_b := Vector3.ZERO         # 终点 T
 var zip_t0 := 0.0
 var zip_v := 0.0
+var zip_glitch_id := 0
 var zip_end := false              # 到了终点：下一个物理帧松开
 var zip_tp := 0                   # 用的时候的 car.teleports（中途复位 / 被挪车 = 脱钩）
 var zip_release := Vector3.INF    # 测试看：最近一次松开的位置
@@ -489,9 +490,19 @@ func _zipline() -> bool:
 	zip_tp = car.teleports
 	car.it_zip = true
 	car.it_zip_v = Vector3.ZERO
+	car.it_zip_roll = 0.0
+	car.it_zip_pitch = 0.0
+	car.it_zip_yaw = 0.0
 	car.it_auto = 2
 	_used("zipline")
-	it._send_use("zipline", {"p": Items214._ue(zip_c), "q": Items214._ue(zip_b)})
+	var fields := {"p": Items214._ue(zip_c), "q": Items214._ue(zip_b)}
+	var net: Net = it.net
+	if net != null and net.active() and bool(net.room.get("zipline_glitch", false)):
+		fields["seed"] = randi_range(0, 1)
+		if OS.is_debug_build() and "--zipline-glitch" in OS.get_cmdline_user_args():
+			fields["seed"] = 1
+	var event: Dictionary = it._send_use("zipline", fields)
+	zip_glitch_id = int(event.get("id", 0)) if int(fields.get("seed", 0)) == 1 else 0
 	it.message.emit("滑索！", 1)
 	return true
 
@@ -514,7 +525,22 @@ func _tick_zip(dt: float, t: float) -> void:
 	if age < lift:
 		want = zip_c.lerp(zip_a, age / lift)
 	else:
-		var d := (age - lift) * zip_v
+		var glide_age := age - lift
+		var d := glide_age * zip_v
+		if zip_glitch_id > 0:
+			if d >= L * 0.75:
+				var ref := zip_glitch_id
+				var hd := Items214._flat(zip_b - zip_a)
+				var side := hd.cross(Vector3.UP)
+				_zip_stop(false)
+				car.linear_velocity = (hd * 0.32 + side * 0.60) * zip_v + Vector3.UP * 26.5
+				car.angular_velocity = hd * 10.0 + side * 3.0
+				if it.net != null:
+					it.net.send_item("zip_eject", {"ref": ref})
+				return
+			car.it_zip_roll = sin(glide_age * 83.0) * deg_to_rad(100.0)
+			car.it_zip_pitch = sin(glide_age * 57.0 + 1.0) * deg_to_rad(43.0)
+			car.it_zip_yaw = sin(glide_age * 41.0) * deg_to_rad(35.0)
 		if d >= L:
 			want = zip_b
 			zip_end = true
@@ -529,7 +555,11 @@ func _tick_zip(dt: float, t: float) -> void:
 func _zip_stop(arrived: bool) -> void:
 	zip_on = false
 	zip_end = false
+	zip_glitch_id = 0
 	var car := it.car
+	car.it_zip_roll = 0.0
+	car.it_zip_pitch = 0.0
+	car.it_zip_yaw = 0.0
 	car.it_zip = false
 	car.it_zip_v = Vector3.ZERO
 	if car.it_auto == 2:

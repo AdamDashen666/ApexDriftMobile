@@ -3,6 +3,7 @@ extends Camera3D
 # 动态追车 / 近追车 / 引擎盖 / 保险杠（UE EApexCameraMode 的 4 个机位）/ 按住后视 / 菜单环绕 / 自动运镜（UE UpdateDirector 的 5 个机位）
 
 var car: Car
+var spectator: Puppet
 var mode := 0                # 0 动态追车 1 近追车 2 引擎盖 3 保险杠
 var orbit := false
 var orbit_yaw := 2.5
@@ -32,7 +33,7 @@ const GROUND_CLEAR := 0.6    # 机位离地形至少这么高（米）
 func _above_ground(p: Vector3) -> Vector3:
 	if car == null or world == null or not is_instance_valid(world) or not world.has_method("terrain_height"):
 		return p
-	var cp := car.global_position
+	var cp := spectator.global_position if is_instance_valid(spectator) else car.global_position
 	var tc := float(world.call("terrain_height", cp.x, cp.z))
 	if not is_finite(tc) or cp.y < tc - 1.5:
 		return p
@@ -43,7 +44,8 @@ func _above_ground(p: Vector3) -> Vector3:
 
 # 车比普通车高出多少米：max(车高 − 1.25, 0)（同 UE 的 Geo.Height − 125 cm；目前只有 OGRE 明显大于 0）
 func _tall() -> float:
-	return maxf(float(car.info.get("height", 1.1)) - 1.25, 0.0)
+	var info := spectator.info if is_instance_valid(spectator) else car.info
+	return maxf(float(info.get("height", 1.1)) - 1.25, 0.0)
 
 func snap() -> void:
 	_init_done = false
@@ -70,10 +72,11 @@ func kick(s: float) -> void:
 func _process(dt: float) -> void:
 	if car == null:
 		return
-	var xf := car.visual_xf()
-	var vel := car.visual_vel()
+	var watching := is_instance_valid(spectator)
+	var xf := spectator.global_transform if watching else car.visual_xf()
+	var vel := spectator.vel if watching else car.visual_vel()
 	var pos := xf.origin
-	if orbit:
+	if orbit and not watching:
 		orbit_yaw += dt * 0.16
 		# 高车（OGRE）环绕半径和看的高度跟着加（同 UE 展厅弹簧臂：臂长 +1.2 ×、支点 +0.3 × 高出的米数）
 		var r := 6.4 + 1.2 * _tall()
@@ -91,7 +94,7 @@ func _process(dt: float) -> void:
 	var sp := Vector2(vel.x, vel.z).length()
 	var vy := atan2(vel.z, vel.x) if sp > 3.0 else hy
 	# 镜头朝向：以行进方向为主，混一点车头；漂移时能看到车侧
-	var rev := f.dot(vel) < -1.5 and absf(wrapf(vy - hy, -PI, PI)) > 2.6 and car.reverse
+	var rev := f.dot(vel) < -1.5 and absf(wrapf(vy - hy, -PI, PI)) > 2.6 and not watching and car.reverse
 	var tgt := hy
 	if not rev:
 		var d := wrapf(hy - vy, -PI, PI)
@@ -100,7 +103,7 @@ func _process(dt: float) -> void:
 		if absf(d) > 1.2:
 			mixv = 0.0
 		tgt = lerp_angle(hy, vy + d * mixv, k)
-	var ls_want := maxf(car.look_scale, 1.0)
+	var ls_want := 1.0 if watching else maxf(car.look_scale, 1.0)
 	if not _init_done:
 		_init_done = true
 		_yaw = tgt
@@ -132,7 +135,7 @@ func _process(dt: float) -> void:
 	height *= _ls
 	look_h *= _ls
 	var base := Vector3(pos.x, _y, pos.z)
-	if look_back and not (director and car.auto != null):
+	if not watching and look_back and not (director and car.auto != null):
 		# 按住后视：不管哪个机位，镜头放到车前面朝后看（UE 是追车臂转 180°）
 		var fwd := Vector3(cos(hy), 0, sin(hy))
 		global_position = _above_ground(base + fwd * (dist * 0.92) + Vector3(0, height * 0.9, 0))
@@ -140,7 +143,7 @@ func _process(dt: float) -> void:
 		fov = _with_add(_base_fov + 6.0)
 		_init_done = false
 		return
-	if (mode == 2 or mode == 3) and car.auto == null:
+	if not watching and (mode == 2 or mode == 3) and car.auto == null:
 		# 引擎盖 / 保险杠视角：车模缩放（巨无霸 / 迷你车）时机位跟着车模走，不钻进放大的车身里
 		var cp: Vector3
 		if mode == 2:
@@ -151,7 +154,7 @@ func _process(dt: float) -> void:
 		global_transform = Transform3D(xf.basis * Basis(Vector3.UP, -PI * 0.5), xf * cp)
 		fov = _with_add(lerpf(66.0, 82.0, spd) if mode == 2 else lerpf(70.0, 86.0, spd))
 		return
-	if director and car.auto != null:
+	if not watching and director and car.auto != null:
 		if _director(dt, base, vel, sp):
 			return
 	elif _cine != 0 or _cine_t != 0.0:

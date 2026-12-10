@@ -392,7 +392,7 @@ func _got(it: String) -> void:
 	message.emit("获得道具：%s" % String(NAMES.get(it, it)), 1)
 
 # 房主抽道具（Net 回调）：测试用的 force_next、--item-seq 优先，否则按名次权重
-func draw_item(rank: int, n: int, slot := -1) -> String:
+func draw_item(rank: int, n: int, slot := -1, box := -1) -> String:
 	if slot >= 0 and force_for.has(slot):
 		var kf := String(force_for[slot])
 		force_for.erase(slot)
@@ -406,17 +406,26 @@ func draw_item(rank: int, n: int, slot := -1) -> String:
 		seq_i += 1
 		if ItemTable.find(s).has("id"):
 			return s
-	return roll_item(rank, n, rng.randf())
+	return roll_item(rank, n, rng.randf(), box)
 
 # 按名次 r（共 n 人）抽（规格13 §1.1）：f = (r − 1) / max(1, n − 1)，0 = 第一、1 = 最后；权重 = a + b·f（负数按 0）；u 是 [0, 1) 的随机数
-static func roll_item(rank: int, n: int, u: float) -> String:
+static func roll_item(rank: int, n: int, u: float, box := -1) -> String:
+	var first_row := box >= 0 and box < 4
+	if first_row:
+		if u < 0.25:
+			return "zipline"
+		u = (u - 0.25) / 0.75
 	var f := float(rank - 1) / maxf(1.0, float(n - 1))
 	var tot := 0.0
 	for e in ItemTable.ITEMS:
+		if first_row and e["id"] == "zipline":
+			continue
 		var w: Array = e["w"]
 		tot += maxf(0.0, float(w[0]) + float(w[1]) * f)
 	var r := u * tot
 	for e in ItemTable.ITEMS:
+		if first_row and e["id"] == "zipline":
+			continue
 		var w2: Array = e["w"]
 		var x := maxf(0.0, float(w2[0]) + float(w2[1]) * f)
 		if x <= 0.0:
@@ -541,11 +550,12 @@ func use() -> bool:
 	return true
 
 # 自己用的道具报给房主（第 59 字节的效果位要有合法的 use 在前；v2.13 起房主核对后也转发给别人）
-func _send_use(k: String, extra: Dictionary) -> void:
+func _send_use(k: String, extra: Dictionary) -> Dictionary:
 	if net != null and net.active():
 		var f := {"item": k}
 		f.merge(extra, true)
-		net.send_item("use", f)
+		return net.send_item("use", f)
+	return {}
 
 func _sfx(n: String, vol: float, pitch: float) -> void:
 	if main != null and main.get("sfx") != null:
