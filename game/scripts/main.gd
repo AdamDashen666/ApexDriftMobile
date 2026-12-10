@@ -303,7 +303,7 @@ func load_map(i: int) -> void:
 	car.in_water = false
 	# 检查点 / 比赛区域（规格14 §1.2，res://assets/data/checkpoints.json）：门对到本端样条上，挂到 Track.cp
 	world.track.cp = Checkpoints.for_map(world.map_id, world.track)
-	area.reset()
+	area.clear_return_point()
 	_race_world_setup()
 	ui.set_map(world.track, world.meta)
 	ui.accent = GameData.MAPS[i]["accent"]
@@ -594,6 +594,9 @@ func _reset_props() -> void:
 	if is_instance_valid(w) and w == world:
 		w.reset_props()
 
+func _can_manually_reset() -> bool:
+	return not car.it_zip and not (net_on() and net.local_zipline_exit_pending)
+
 func reset_car() -> void:
 	var now := Time.get_ticks_msec() * 0.001
 	if car.auto != null:
@@ -680,9 +683,9 @@ const MISS_BACK_M := 30.0
 const GATE_GUARD_M := 5.0
 var reset_s := -1.0               # 最近一次竞速复位放到的样条位置（测试看）
 
-func _race_reset() -> void:
+func _race_reset(preferred_s := -1.0) -> void:
 	var rg := score.race
-	if not rg.started:
+	if not rg.started and preferred_s < 0.0:
 		if net_on():
 			_net_place(net.slot)
 		else:
@@ -694,7 +697,10 @@ func _race_reset() -> void:
 	tr.query(car.global_position, car.hint)
 	var ss := tr.q_s
 	var lat := clampf(tr.q_lat, -4.0, 4.0)
-	if rg.miss and rg.next < rg.cp.gs.size():
+	if preferred_s >= 0.0:
+		ss = preferred_s
+		lat = 0.0
+	elif rg.miss and rg.next < rg.cp.gs.size():
 		ss = _gate_back_s(rg, tr, rg.next)
 		lat = 0.0
 	else:
@@ -703,9 +709,9 @@ func _race_reset() -> void:
 			if d > RESET_AHEAD_M or d < -RESET_BACK_M:
 				ss = score.road_s
 				lat = 0.0
-		if not score.finished and rg.next < rg.cp.gs.size() and rg.near_or_past_next(ss, GATE_GUARD_M):
-			ss = _gate_back_s(rg, tr, rg.next)
-			lat = 0.0
+	if not score.finished and rg.next < rg.cp.gs.size() and rg.near_or_past_next(ss, GATE_GUARD_M):
+		ss = _gate_back_s(rg, tr, rg.next)
+		lat = 0.0
 	var pt := tr.point(ss, lat)
 	car.teleport(pt + Vector3(0, 0.1, 0), tr.yaw_s(ss))
 	tr.query(pt, -1)
@@ -746,7 +752,7 @@ func _ground_y(p: Vector3, above: float, below: float) -> float:
 # 规格14 §1.7（所有模式都判）：出界 5 秒倒计时 / 越出 hard_m 立即、落水（低于水面 0.5 m 连续 1 秒）、掉落（低于 floor_z 或脚下地形 5 m）→ 复位。
 # 水的阻力一直加（car.in_water）；测试脚本直接控车（external）时不自动复位（测试自己摆车），除非打开 area_force
 func _area_tick(dt: float) -> void:
-	var why: String = area.tick(dt, car, world, net_on() and bool(net.room.get("boundary_lock", false)))
+	var why: String = area.tick(dt, car, world, net_on() and bool(net.room.get("boundary_lock", false)), free_map())
 	if why != "" and (not external or area_force):
 		_auto_reset(why)
 
@@ -758,8 +764,17 @@ func _auto_reset(why: String) -> void:
 	score.bank()
 	if net_on():
 		ghost_until = Net.now() + 3.0
-	if free_map():
-		# 游乐场：回发车位（联机回自己的发车位）
+	if area.return_ground.is_finite():
+		car.teleport(area.return_ground, area.return_heading)
+	elif area.return_s >= 0.0:
+		if score.race.on:
+			_race_reset(area.return_s)
+		else:
+			var tr := world.track
+			car.teleport(tr.point(area.return_s, 0.0) + Vector3.UP * 0.1, tr.yaw_s(area.return_s))
+			car.hint = tr.nearest(car.global_position, -1)
+	elif free_map():
+		# 没有可用的落脚点时回发车位。
 		if net_on():
 			_net_place(net.slot)
 		else:
@@ -1040,9 +1055,10 @@ func _on_action(id: String) -> void:
 			ui.help_tab = v
 		"pause_reset":
 			# 暂停菜单“复位到赛道”：复位后继续（同 UE）
-			_set_paused(false)
-			if st == St.PLAY:
-				reset_car()
+			if _can_manually_reset():
+				_set_paused(false)
+				if st == St.PLAY:
+					reset_car()
 		"res_map":
 			# 结算“换赛道”：回主菜单，焦点放在赛道卡片上
 			goto_menu()
@@ -1099,7 +1115,7 @@ func _on_action(id: String) -> void:
 					_commit_records(false)
 				goto_menu()
 		"reset":
-			if st == St.PLAY:
+			if st == St.PLAY and _can_manually_reset():
 				reset_car()
 		"cam": cam.cycle()
 		"director":
@@ -1696,6 +1712,7 @@ func _net_enter_room() -> void:
 
 # 发车位（和 UE 的 NetGridTransform 同一规则，见协议“发车位”）
 func _net_place(slot_i: int) -> void:
+	area.clear_return_point()
 	slot_i = clampi(slot_i, 0, Net.MAX_PLAYERS - 1)
 	var s: Array = world.meta["start"]
 	var start := Vector3(s[0], s[1], s[2])

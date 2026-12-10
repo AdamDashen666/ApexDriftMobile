@@ -8,12 +8,19 @@ extends RefCounted
 # HUD 读 out_left()（出界倒计时）；复位后的提示 note（main 弹 callout）。
 
 const OUT_S := 5.0
+const LOCK_OUT_S := 10.0
 const SINK_M := 0.5
 const SINK_S := 1.0
 const BELOW_M := 5.0
 
 var out_t := 0.0             # 在区域外多久了
 var out_m := 0.0             # 越出区域多少米（在区域里 0）
+var track_countdown := false
+var out_active := false
+var out_duration := OUT_S
+var return_s := -1.0
+var return_ground := Vector3.INF
+var return_heading := 0.0
 var sink_t := 0.0            # 车中心比水面低 0.5 m 以上连续多久
 var note := ""               # 最近一次自动复位的提示
 var resets := {}             # 原因 -> 次数（测试看）
@@ -21,18 +28,28 @@ var resets := {}             # 原因 -> 次数（测试看）
 func reset() -> void:
 	out_t = 0.0
 	out_m = 0.0
+	out_active = false
+	track_countdown = false
 	sink_t = 0.0
+
+func clear_return_point() -> void:
+	reset()
+	return_s = -1.0
+	return_ground = Vector3.INF
 
 # 出界倒计时还剩几秒（不在区域外返回 -1）
 func out_left() -> float:
-	return maxf(0.0, OUT_S - out_t) if out_m > 0.0 else -1.0
+	return maxf(0.0, out_duration - out_t) if out_active else -1.0
 
-func tick(dt: float, car: Car, w: World, boundary_lock := false) -> String:
+func tick(dt: float, car: Car, w: World, boundary_lock := false, free_map := false) -> String:
 	var cp: Checkpoints = w.track.cp if (w != null and w.track != null) else null
 	if cp == null:
 		car.in_water = false
-		out_m = 0.0
+		clear_return_point()
 		return ""
+	if not boundary_lock:
+		return_s = -1.0
+		return_ground = Vector3.INF
 	var p := car.global_position
 	var dry := cp.in_dry(p)
 	# 水面支撑（道具全地形、随机效果小黄鸭，规格14 §8.2 38、§8.7 87）开着：浮在水面上，不算水的阻力、不会被水复位；结束时在水里照常判
@@ -51,11 +68,28 @@ func tick(dt: float, car: Car, w: World, boundary_lock := false) -> String:
 	if sink_t >= SINK_S:
 		return "water"
 	out_m = cp.out_m(p)
-	if out_m > (0.0 if boundary_lock else cp.hard_m):
+	var off_track := false
+	if boundary_lock and not car.it_zip:
+		var safe_ground := out_m <= 0.0 and not car.in_water and car.grounded >= 2 and car.global_basis.y.y > 0.5
+		if free_map:
+			if safe_ground:
+				return_ground = p + Vector3.UP * 0.2
+				return_heading = car.heading()
+		else:
+			var tr := w.track
+			tr.query(p, car.hint)
+			var width := RaceGates.NEAR_ROAD_M if car.road_wheels >= 2 else RaceGates.NEAR_M
+			off_track = tr.q_dist > width or (car.road_wheels == 0 and car.off_wheels >= 2)
+			if not off_track and safe_ground and absf(p.y - tr.q_y) <= 3.0:
+				return_s = tr.q_s
+	if not boundary_lock and out_m > cp.hard_m:
 		return "hard"
-	if out_m > 0.0:
+	out_active = out_m > 0.0 or off_track
+	track_countdown = out_active and boundary_lock and not free_map
+	if out_active:
+		out_duration = LOCK_OUT_S if boundary_lock else OUT_S
 		out_t += dt
-		if out_t >= OUT_S:
+		if out_t >= out_duration:
 			return "out"
 	else:
 		out_t = 0.0
@@ -63,6 +97,7 @@ func tick(dt: float, car: Car, w: World, boundary_lock := false) -> String:
 
 # 复位做完了（main._auto_reset）：计时清零、记下提示
 func done(why: String) -> void:
+	var was_off_track := track_countdown
 	reset()
 	resets[why] = int(resets.get(why, 0)) + 1
 	match why:
@@ -71,4 +106,4 @@ func done(why: String) -> void:
 		"fall":
 			note = "掉出地图，已复位"
 		_:
-			note = "离开比赛区域，已复位"
+			note = "偏离赛道，已复位" if was_off_track else "离开比赛区域，已复位"

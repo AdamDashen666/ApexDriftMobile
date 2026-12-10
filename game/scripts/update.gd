@@ -14,6 +14,7 @@ signal changed
 
 const SERVER := "https://8.148.152.154/apexdrift/"
 const DIR := "user://update/"
+const PckUpdate := preload("res://scripts/pck_update.gd")
 const TMP := "download.part"      # 下载中的临时文件
 const CHECK_TIMEOUT := 20.0       # latest.json 很小：整次请求最多 20 秒
 const STALL_MS := 30000           # pck 约 100MB 不设总时长（HTTPRequest.timeout 是整次请求的总时长，慢网必超），30 秒没有进度才算卡住
@@ -29,9 +30,14 @@ var progress := 0.0
 var plat := ""
 var _http: HTTPRequest
 var _unsafe := false          # 证书校验失败后退回不校验证书
-var _mode := ""               # "check" / "pck"
+var _mode := ""               # "check" / "pck" / "range"
 var _task := -1
 var _task_ok := false
+var _reuse_plan: Dictionary = {}
+var _ranges: Array[Vector2i] = []
+var _range_i := 0
+var _delta_total := 0
+var _delta_got := 0
 var _user_asked := false
 var _stall_bytes := -1        # 卡住检测：上次看到的已下载字节数和时间
 var _stall_t := 0
@@ -74,25 +80,38 @@ func _fetch(mode: String, url: String, to_file: String) -> void:
 	_mode = mode
 	_http.cancel_request()
 	_http.download_file = to_file
-	_http.timeout = 0.0 if mode == "pck" else CHECK_TIMEOUT
+	var ranged := mode == "range"
+	var request_headers := PackedStringArray()
+	_http.body_size_limit = -1
+	if ranged:
+		var span := _ranges[_range_i]
+		request_headers = PackedStringArray(["Range: bytes=%d-%d" % [span.x, span.x + span.y - 1], "Accept-Encoding: identity"])
+		_http.body_size_limit = span.y
+	_http.accept_gzip = not ranged
+	_http.timeout = CHECK_TIMEOUT if mode == "check" else 0.0
 	_http.set_tls_options(TLSOptions.client_unsafe() if _unsafe else TLSOptions.client())
 	_stall_bytes = -1
 	_stall_t = Time.get_ticks_msec()
-	var err := _http.request(url)
+	var err := _http.request(url, request_headers)
 	if err != OK:
 		_fail("连不上更新服务器（%d）" % err)
 
-func _on_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+func _on_done(result: int, code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
 	# 卡住被取消、或已经失败之后才到的结果：不管
-	if (_mode == "check" and state != S.CHECKING) or (_mode == "pck" and state != S.DOWNLOADING):
+	if (_mode == "check" and state != S.CHECKING) or (_mode != "check" and state != S.DOWNLOADING):
 		return
 	if result == HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR and not _unsafe:
 		# IP 地址证书在部分系统上验不过：内容靠签名保证，换不校验证书的 HTTPS 再试一次（latest.json 和 pck 都一样）
 		_unsafe = true
 		if _mode == "check":
 			_fetch("check", SERVER + plat + "/latest.json", "")
+		elif _mode == "range":
+			_fetch("range", _pck_url(), "")
 		else:
 			_fetch("pck", _pck_url(), DIR + TMP)
+		return
+	if _mode == "range":
+		_range_done(result, code, headers, body)
 		return
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
 		_fail("更新服务器没有响应（%d / HTTP %d）" % [result, code])
@@ -140,6 +159,10 @@ func _pck_url() -> String:
 		return ""
 	return SERVER + plat + "/" + u
 
+func offers_delta() -> bool:
+	var layout: Variant = latest.get("pck", {}).get("reuse")
+	return layout is Dictionary and int(layout.get("v", 0)) == 1
+
 func size_mb() -> float:
 	var p: Dictionary = latest.get("pck", {})
 	return float(p.get("size", 0)) / 1048576.0
@@ -153,10 +176,86 @@ func start() -> void:
 	DirAccess.make_dir_recursive_absolute(DIR)
 	state = S.DOWNLOADING
 	progress = 0.0
+	_delta_total = 0
+	_delta_got = 0
+	_range_i = 0
+	_ranges.clear()
+	if offers_delta():
+		msg = "正在比对本地资源…"
+		_mode = "range"
+		var pack: Dictionary = latest["pck"]
+		_reuse_plan = {}
+		_task = WorkerThreadPool.add_task(func():
+			_reuse_plan = PckUpdate.prepare(pack["reuse"], int(pack["size"]), DIR + TMP))
+		changed.emit()
+	else:
+		_start_full()
+
+func _start_full() -> void:
+	msg = ""
+	progress = 0.0
 	changed.emit()
-	_fetch("pck", url, DIR + TMP)
+	_fetch("pck", _pck_url(), DIR + TMP)
+
+func _begin_delta() -> void:
+	if _reuse_plan.has("error"):
+		_fail(String(_reuse_plan["error"]))
+		return
+	if _reuse_plan.is_empty():
+		_start_full()
+		return
+	_ranges = _reuse_plan["ranges"]
+	_delta_total = _reuse_plan["bytes"]
+	_reuse_plan.clear()
+	if _ranges.is_empty():
+		_verify_download()
+		return
+	msg = ""
+	changed.emit()
+	print("[APEX] 差异更新：%d 字节，整包 %d 字节" % [_delta_total, int(latest["pck"]["size"])])
+	_fetch("range", _pck_url(), "")
+
+func _range_done(result: int, code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
+	if code == 200 or code == 416:
+		_start_full()
+		return
+	var span := _ranges[_range_i]
+	var wanted := "bytes %d-%d/%d" % [span.x, span.x + span.y - 1, int(latest["pck"]["size"])]
+	var content_range := ""
+	for header in headers:
+		if header.to_lower().begins_with("content-range:"):
+			content_range = header.substr(14).strip_edges()
+			break
+	if result != HTTPRequest.RESULT_SUCCESS or code != 206 or body.size() != span.y or content_range != wanted:
+		_fail("下载差异数据失败（%d / HTTP %d）" % [result, code])
+		return
+	var f := FileAccess.open(DIR + TMP, FileAccess.READ_WRITE)
+	if f == null:
+		_fail("无法打开更新文件")
+		return
+	f.seek(span.x)
+	if not f.store_buffer(body):
+		_fail("保存差异数据失败，请检查可用空间")
+		return
+	f.close()
+	_delta_got += span.y
+	_range_i += 1
+	if _range_i == _ranges.size():
+		_verify_download()
+	else:
+		_fetch("range", _pck_url(), "")
 
 func _process(_dt: float) -> void:
+	if _task >= 0:
+		if not WorkerThreadPool.is_task_completed(_task):
+			return
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+		if state == S.DOWNLOADING:
+			_begin_delta()
+		elif state == S.VERIFYING:
+			_finish_verify()
+		return
 	if state == S.DOWNLOADING:
 		var got := _http.get_downloaded_bytes()
 		var now := Time.get_ticks_msec()
@@ -168,16 +267,15 @@ func _process(_dt: float) -> void:
 			_fail("下载卡住（30 秒没有进度），请稍后重试")
 			return
 		var total := _http.get_body_size()
+		if _mode == "range":
+			got += _delta_got
+			total = _delta_total
 		if total <= 0:
 			total = int(latest.get("pck", {}).get("size", 0))
 		var p := float(got) / maxf(1.0, float(total))
 		if absf(p - progress) > 0.004:
 			progress = clampf(p, 0.0, 1.0)
 			changed.emit()
-	elif state == S.VERIFYING and _task >= 0 and WorkerThreadPool.is_task_completed(_task):
-		WorkerThreadPool.wait_for_task_completion(_task)
-		_task = -1
-		_finish_verify()
 
 # 校验放到工作线程（100 MB 的 SHA-256 在手机上要零点几秒，不卡画面）
 func _verify_download() -> void:
@@ -235,7 +333,7 @@ func full_url() -> String:
 	return SERVER + plat + "/" + u
 
 func _fail(why: String) -> void:
-	state = S.ERROR if _user_asked or _mode == "pck" else S.IDLE
+	state = S.ERROR if _user_asked or _mode != "check" else S.IDLE
 	msg = why
 	print("[APEX] 更新：", why)
 	changed.emit()

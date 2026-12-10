@@ -117,6 +117,7 @@ var approval_until := 0.0
 var join_requests: Dictionary = {}
 var zipline_uses: Dictionary = {}
 var zipline_exits: Dictionary = {}
+var local_zipline_exit_pending := false
 var last_join := 0.0
 var last_heard := 0.0
 var last_player := 0.0
@@ -1733,6 +1734,8 @@ func send_item(kind: String, fields: Dictionary) -> Dictionary:
 		_queue_item(raw, 0, -1)
 		# 自己用的道具的放宽窗口也给自己开一份（本机自查自己的车用，规格13 §4.5；房主那边核对通过才开它自己的）
 		_item_relax_user(me, String(j.get("item", "")) if kind == "use" else kind, now())
+	if kind == "zip_eject":
+		local_zipline_exit_pending = true
 	log_line("item tx %s id=%d" % [kind, int(j["id"])])
 	return j
 
@@ -2831,6 +2834,7 @@ func _end(reason: String) -> void:
 	join_requests.clear()
 	zipline_uses.clear()
 	zipline_exits.clear()
+	local_zipline_exit_pending = false
 	role = Role.NONE
 	slot = -1
 	room = {}

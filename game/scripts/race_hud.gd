@@ -21,7 +21,7 @@ static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
 	if area != null:
 		var left := area.out_left()
 		if left >= 0.0:
-			_banner(ui, "离开比赛区域  %d" % ceili(left), Vector2(w * 0.5, by), Color(1.0, 0.32, 0.25))
+			_banner(ui, "%s  %d 秒" % ["偏离赛道" if area.track_countdown else "离开比赛区域", maxi(1, ceili(left))], Vector2(w * 0.5, by), Color(1.0, 0.32, 0.25))
 			by += BANNER_STEP
 	var sc: Score = main.get("score")
 	if sc == null or not sc.race.on or sc.finished:

@@ -2093,14 +2093,14 @@ func _draw_update_banner(r: Rect2) -> void:
 	var hot := false
 	match u.state:
 		Update.S.AVAILABLE:
-			txt = "%s · 下载更新 %.0f MB" % [u.msg, u.size_mb()]
+			txt = "%s · 下载差异更新" % u.msg if u.offers_delta() else "%s · 下载更新 %.0f MB" % [u.msg, u.size_mb()]
 			id = "upd_go"
 			hot = true
 		Update.S.NEED_FULL:
 			txt = u.msg + ("（点此下载安装包）" if OS.get_name() != "iOS" else "（用电脑重新签名安装）")
 			id = "upd_full"
 		Update.S.DOWNLOADING:
-			txt = "正在下载更新 %d%%" % int(u.progress * 100.0)
+			txt = u.msg if not u.msg.is_empty() else "正在下载更新 %d%%" % int(u.progress * 100.0)
 		Update.S.VERIFYING:
 			txt = "正在校验更新…"
 		Update.S.READY:
@@ -3133,7 +3133,7 @@ func _draw_lan_room_side(rx: float) -> void:
 		var itx := ("道具：开（45 种：导弹、无敌星、瞬移、路障墙…）" if items_on else "道具：关") if not mode_free else "道具：自由驾驶没有道具"
 		_txt_fit(f_zh, itx, Vector2(rx + 4, 296), 17, 288.0, PAPER)
 		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(ChaosTable.EVERY)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
-		_txt(f_body, "禁止出图：" + ("开（越界立即复位）" if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
+		_txt(f_body, "禁止出图：" + ("开（10 秒后复位）" if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
 	_txt(f_body, "我的车", Vector2(rx + 144, 370), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
 	_btn("car:-1", "‹", Rect2(rx, 376, 52, 36), false, 26)
 	_btn("car:1", "›", Rect2(rx + 236, 376, 52, 36), false, 26)
