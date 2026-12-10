@@ -360,7 +360,7 @@ jobs:
           G=~/godot/Godot.app/Contents/MacOS/Godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包；见 UE 工程 Tools/update/README.md）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.17", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.18", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           mkdir -p build/ios "$OUT/update"
@@ -623,7 +623,7 @@ jobs:
           mkdir -p build/android "$OUT/update"
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.17", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.18", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/logs/import.log"; then grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/logs/import.log" | head -40; exit 1; fi
@@ -821,7 +821,7 @@ jobs:
           G=~/godot/godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.17", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          printf '{"build": %s, "content": "2.18", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           # CFBundleVersion = 构建序号、显示版本 = 内容版本：导出前写进预设（导出后再改 Info.plist 会让签名失效，Linux 上没法重签）
           python3 scripts/mac_linux.py preset game/export_presets.cfg "$GITHUB_RUN_NUMBER" "$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")"
