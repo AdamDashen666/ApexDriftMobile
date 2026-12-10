@@ -3188,7 +3188,9 @@ exec(compile(src, p, "exec"), {"__name__": "__main__", "__file__": p})
 # v2.14 的 Python 参考端不给 --track-len 时按房间地图的 L_route / L_min 查进度和成绩（规格14 §1.12）：测试里比赛只跑几十秒、本机提前冲线的，
 # Python 房主加 --track-len=-1（同 v2.13：不查），本机当房主提前冲线时 Python 客户端加 --no-host-finish-check
 func _lan_py(peer: String, extra: Array) -> void:
-	var argv := PackedStringArray(["-c", LAN_PY_BOOT % Net.CONTENT, peer])
+	var argv := PackedStringArray([peer])
+	if not FileAccess.get_file_as_string(peer).contains('CONTENT = "%s"' % Net.CONTENT):
+		argv = PackedStringArray(["-c", LAN_PY_BOOT % Net.CONTENT, peer])
 	for e in extra:
 		argv.append(String(e))
 	lan_peer_pid = OS.create_process("python" if OS.get_name() == "Windows" else "python3", argv)
@@ -3770,7 +3772,9 @@ func _lantest_relay_host(peer: String, plog: String) -> void:
 	ok = await _lan_until(func(): return net.phase() == "countdown", 40.0, "两边加载完 → 倒计时")
 	if not ok:
 		return
-	_ck(net._relay_sent.contains("\"lock\":true"), "比赛期间房间在中转上锁住（不让新人加入）：%s" % net._relay_sent)
+	var race_advert: Dictionary = JSON.parse_string(net._relay_sent)
+	_ck(String(race_advert.get("phase", "")) == "countdown" and not bool(race_advert.get("lock", true)),
+		"倒计时房间仍接收加入申请，由房主决定：%s" % net._relay_sent)
 	ok = await _lan_until(func(): return net.phase() == "race" and st == St.PLAY, 6.0, "GO")
 	if not ok:
 		return
@@ -3786,7 +3790,7 @@ func _lantest_relay_host(peer: String, plog: String) -> void:
 		return
 	_on_action("lan_return")
 	ok = await _lan_until(func(): return net.phase() == "lobby" and ui.screen == "lan", 3.0, "房主返回房间")
-	_ck(net._relay_sent.contains("\"lock\":false"), "回大厅后解锁：%s" % net._relay_sent)
+	_ck(net._relay_sent.contains("\"lock\":false"), "回大厅后仍可加入：%s" % net._relay_sent)
 	ok = await _lan_until(func(): return net.room["players"].size() == 1, 12.0, "Python 结算后离开（中转 PEER 离开立刻释放槽）")
 	var rs: Dictionary = net.relay.stats
 	_ck(int(rs.get("tx_udp", 0)) > 200 and int(rs.get("too_big", 0)) == 0, "房主的数据走 UDP 加速：UDP 发 %d、WebSocket 发 %d、超长 %d" % [int(rs.get("tx_udp", 0)), int(rs.get("tx_ws", 0)), int(rs.get("too_big", 0))])
