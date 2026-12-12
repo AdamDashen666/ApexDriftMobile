@@ -252,6 +252,8 @@ func _process(dt: float) -> void:
 	boost_lv_t += dt
 	hud_note_t += dt
 	pause_t += rdt
+	if screen == "replay":
+		main.replay.advance(rdt)
 	result_t += rdt
 	load_t += rdt
 	# 安全区每秒重算一次：横屏 180° 翻转时窗口尺寸不变、不会触发 size_changed，
@@ -946,6 +948,7 @@ func _draw_all() -> void:
 		"play": _draw_hud()
 		"settings": _draw_settings()
 		"pause": _draw_pause()
+		"replay": _draw_replay()
 		"result": _draw_result()
 		"help": _draw_help()
 		"credits": _draw_credits()
@@ -2328,6 +2331,25 @@ func _big(id: String, label: String, r: Rect2, hot := false) -> void:
 
 # ------------------------------------------------------------------ 暂停（E1，同 UE SApexPauseMenu：继续驾驶 / 复位到赛道 / 重新开始 / 设置 / 操作说明 / 返回主菜单 + 右侧本局卡片；
 # “自动漂移”项保留（UE 也加上）；联机时房主是“结束本局，回房间”、别人显示“联机中不能重开”，最后一项是“离开房间”）
+func _draw_replay() -> void:
+	var r = main.replay
+	var left := safe_l + 24.0
+	var width := size.x - left - safe_r - 24.0
+	var y := size.y - safe_b - 96.0
+	var span: float = r.times[r.index(r.count-1)] - r.times[r.head]
+	cb.rect(Rect2(0,y-50,size.x,160),Color(INK,0.72))
+	_txt(f_zh, "精彩回放    %.1f / %.1f s     %s" % [r.time-r.times[r.head],span,r.event_text()], Vector2(left,y-18),20,PAPER)
+	cb.rect(Rect2(left,y,width,4),Color(PAPER,0.35))
+	cb.rect(Rect2(left,y,width*(r.time-r.times[r.head])/span,4),accent)
+	for i in r.count:
+		if r.marks[r.index(i)] != 0:
+			cb.circle(Vector2(left+width*(r.times[r.index(i)]-r.times[r.head])/span,y+2),5,GOLD)
+	var labels := ["暂停中" if r.speed == 0 else "%.2f×" % r.speed, "下一事件", "左转", "右转", "升降", "远近", "退出回放"]
+	var actions := ["speed","next","left","right","height","zoom","exit"]
+	var step := width / actions.size()
+	for i in actions.size():
+		_btn("replay_"+actions[i], labels[i], Rect2(left+i*step,y+23,step-10,50), i == 0, 18)
+
 func _draw_pause() -> void:
 	var w := size.x
 	var h := size.y
@@ -2342,10 +2364,12 @@ func _draw_pause() -> void:
 		["restart", ("结束本局，回房间" if host else "") if net else "重新开始", "restart"]]
 	if not net:
 		items.append(["auto", "自动漂移", "mode_free"])
+	if main.replay.count >= 2:
+		items.append(["replay", "精彩回放", "play"])
 	items.append(["settings", "设置", "gear"])
 	items.append(["help", "操作说明", "pad"])
 	items.append(["menu", "离开房间" if net else "返回主菜单", "home"])
-	var step := 56.0 if items.size() > 6 else 62.0
+	var step := minf(56.0 if items.size() > 6 else 62.0, (h-safe_b-170)/items.size())
 	for i in items.size():
 		var e := _ease_out((pause_t - 0.03 * i) / 0.32)
 		var r := Rect2(x0 - 24.0 * (1.0 - e), 128 + i * step, 320, step - 8.0)
@@ -2482,6 +2506,8 @@ func _draw_result() -> void:
 			_skew(tg, GOLD)
 			_txt(f_zh, "新纪录", tg.get_center() + Vector2(0, 6), 15, INK, HORIZONTAL_ALIGNMENT_CENTER)
 	var by := h - 104 - safe_b
+	if main.replay.count >= 2:
+		_btn("replay", "精彩回放", Rect2(w-safe_r-185, safe_t+28, 160, 44), false, 20)
 	_primary_btn("restart", "再来一次", "", Rect2(x0 + 6, by, 250, 64), 32)
 	_ghost_btn("res_map", "换赛道", Rect2(x0 + 280, by + 8, 170, 50), "map")
 	_ghost_btn("menu", "返回主菜单", Rect2(x0 + 470, by + 8, 200, 50), "home")

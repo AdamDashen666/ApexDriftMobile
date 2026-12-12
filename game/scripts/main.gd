@@ -30,6 +30,7 @@ var auto_session := false    # 这一局有自动漂移参与：接管后整局�
 var auto_neutral := false    # 自动漂移中松开过所有驾驶键（之后再按任何驾驶键才算接管，同 UE PollDrivingInput）
 var auto_stuck := 0.0        # 自动漂移卡住计时：开跑 4 秒后车速 < 3 m/s 持续 2.5 秒就中断回起点（同 UE ApexAutoRun）
 var lights_on := false       # 车灯：夜间天气默认开，键盘 H / 手柄十字键 ↑ 手动开关（ui_parity A11）
+var replay := preload("res://scripts/race_replay.gd").new()
 var lap_ghost := preload("res://scripts/lap_ghost.gd").new()
 var race_best := 0.0         # 这一局三圈竞速拿到的最快圈（秒，race-godot 的 Score.race_lap 信号；合并前没有这个信号时用 score.best_lap）
 const REC_SCORE := 1         # 一局刷新了哪些纪录（同 UE ApexRecordFlags）
@@ -344,6 +345,8 @@ func place_at_start() -> void:
 		trees.restore_all()
 
 func goto_menu() -> void:
+	replay.close(self)
+	replay.reset()
 	lap_ghost.clear()
 	st = St.MENU
 	ui.screen = "menu"
@@ -360,6 +363,8 @@ func goto_menu() -> void:
 	get_tree().paused = false
 
 func start_race(auto: bool) -> void:
+	replay.close(self)
+	replay.reset()
 	# 一局中途重开 / 换成自动漂移：先把这一局的纪录写了（同 UE StartRaceSession → CommitSessionRecord）
 	if (st == St.COUNT or st == St.PLAY or st == St.PAUSE) and not net_on():
 		score.bank()
@@ -466,6 +471,8 @@ func _physics_process(dt: float) -> void:
 			if not external:
 				_drive_input()
 			score.update(dt, car, world.track, free_map())
+			if not net_done or not net_on():
+				replay.record(car, dt, int(net._player(net.slot).get("rank", 0)) if net_on() else 0)
 			if solo_race() and score.race.on and not score.finished:
 				lap_ghost.tick(car, score.lap_t, score.progress_m(world.track) - (score.lap - 1) * score.route_len(world.track))
 			if car.auto != null:
@@ -855,6 +862,7 @@ func _process(_dt: float) -> void:
 			route_guide.tick(_dt, car, live, st == St.PLAY)
 
 func _set_paused(p: bool) -> void:
+	replay.close(self)
 	if net_on():
 		# 联机不能停世界：只开菜单，车锁住（随机效果“油门刹车互换”之类的输入变换也不会让它自己开走），计时照走，这期间算幽灵。
 		# 车辆记录照常发（锁住的车只是停着），房主那边按正常记录判
@@ -988,6 +996,7 @@ func go_back() -> void:
 		ui.cancel_capture()
 		return
 	match ui.screen:
+		"replay": replay.close(self)
 		"play":
 			if st == St.PLAY or st == St.COUNT:
 				sfx.play("SFX_UI_Click", -10.0)
@@ -1017,6 +1026,12 @@ func go_back() -> void:
 				ui.show_toast("再按一次返回键退出")
 
 func _on_action(id: String) -> void:
+	if id == "replay" and ui.screen in ["pause", "result"]:
+		replay.open(self)
+		return
+	if ui.screen == "replay":
+		replay.action(self,id)
+		return
 	if id == "item":
 		# 跳跳车期间道具键归跳跃
 		if chaos != null and st == St.PLAY and chaos.jump_key():
@@ -1624,6 +1639,7 @@ func _restore_room_car() -> void:
 		car.set_car(Save.car, int(Save.paints[Save.car]))
 
 func _net_cleanup() -> void:
+	replay.close(self)
 	_restore_room_car()
 	_stop_watch()
 	if cam != null:
@@ -1754,6 +1770,7 @@ func _tick_net(dt: float) -> void:
 					_net_begin(false)
 			"results":
 				if net_run and not net_done:
+					replay.close(self)
 					net_done = true
 					st = St.RESULT
 					car.locked = true
@@ -1873,6 +1890,8 @@ func _net_place(slot_i: int) -> void:
 	ghost_until = Net.now() + 3.0
 
 func _net_begin(race: bool) -> void:
+	replay.close(self)
+	replay.reset()
 	net_run = true
 	net_done = false
 	ui.screen = "play"
@@ -1908,6 +1927,7 @@ func _net_begin(race: bool) -> void:
 		ghost_until = Net.now() + 3.0
 
 func _net_finish() -> void:
+	replay.close(self)
 	net_done = true
 	# 自己冲线：身上的效果立刻结束
 	_chaos_clear()
