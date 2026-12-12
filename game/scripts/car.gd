@@ -433,7 +433,7 @@ static func _left(end_ms: int) -> float:
 var room_gravity := 1.0
 
 # 四个受力方向单独累计，车轮、碰撞盒和轮胎抓地仍取物理车身。
-const FX_COLLISION := 64
+const FX_COLLISION := 64   # 独立的观战与回放提示，有效期 0.65 秒
 var _crush := Vector4.ZERO
 var _crush_shift := Vector3.ZERO
 var _last_body_hit := -10.0
@@ -904,9 +904,13 @@ func use_shield() -> void:
 # 车辆记录第 59 字节：bit0 氮气、bit1 护盾、bit2 被道具打中（含被抛起来到落地后 0.5 秒、在胶水里）、
 # bit3 加速中（超级氮气 / 牵引光束）、bit4 无敌星、bit5 幽灵道具（规格13 §1.1）
 func fx_bits() -> int:
-	var b := (1 if nitro_t > 0.0 else 0) | (2 if shield_t > 0.0 else 0)
+	var bits := item_fx_bits()
 	if _last_body_hit >= 0.0 and Net.now() - _last_body_hit < 0.65:
-		b |= FX_COLLISION
+		bits |= FX_COLLISION
+	return bits
+
+func item_fx_bits() -> int:
+	var b := (1 if nitro_t > 0.0 else 0) | (2 if shield_t > 0.0 else 0)
 	if hit_t > 0.0 or _hit_air >= 0.0 or glue_in:
 		b |= 4
 	if mega_t > 0.0 or tow_t > 0.0:

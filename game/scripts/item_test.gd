@@ -717,7 +717,7 @@ static func _restore(m) -> String:
 		bad.append("倍率 %.2f / %.2f / %s" % [car.it_top, car.it_acc, str(car.it_look)])
 	if car.mega_t > 0.0 or car.tow_t > 0.0 or car.star_t > 0.0 or car.ghost_t > 0.0 or car.spike_t > 0.0 or car.thunder_t > 0.0 or car.emp_t > 0.0 or car.ice_t > 0.0 or car.glue_t > 0.0 or car.squash_t > 0.0 or car.shield_t > 0.0 or car.nitro_t > 0.0:
 		bad.append("计时没清")
-	if car.fx_bits() != 0 or car.glue_in or car.tow_v != Vector3.ZERO:
+	if car.item_fx_bits() != 0 or car.glue_in or car.tow_v != Vector3.ZERO:
 		bad.append("效果位 %d" % car.fx_bits())
 	if _alpha(car.vis) > 0.0 or absf(car.vis.global_transform.basis.y.length() - 1.0) > 0.01:
 		bad.append("外观没还原")

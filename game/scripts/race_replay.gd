@@ -23,10 +23,12 @@ var camera: Camera3D
 var back := ""
 var hidden: Array[Node3D] = []
 
-func reset() -> void:
+func _init() -> void:
 	frames.resize(LIMIT)
 	times.resize(LIMIT)
 	marks.resize(LIMIT)
+
+func reset() -> void:
 	head = 0
 	count = 0
 	clock = 0

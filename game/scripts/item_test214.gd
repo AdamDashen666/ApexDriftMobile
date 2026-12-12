@@ -658,7 +658,7 @@ static func _dud(m) -> String:
 	var ok := items.use()
 	await ItemTest._frames(m, 6)
 	_msg("用了 %s、手里空了 %s、车速 %.0f → %.0f km/h、效果位 %d" % [ok, items.held == "", v0, car.kmh, car.fx_bits()])
-	if not (ok and items.held == "" and int(items.stats["used"]) == u0 + 1 and car.fx_bits() == 0 and absf(car.kmh - v0) < 3.0):
+	if not (ok and items.held == "" and int(items.stats["used"]) == u0 + 1 and car.item_fx_bits() == 0 and absf(car.kmh - v0) < 3.0):
 		return "哑炮不对"
 	return ""
 
