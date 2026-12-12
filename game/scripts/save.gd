@@ -33,6 +33,7 @@ static var vol_sfx := 1.0
 static var map_heading := false  # 小地图车头朝上（默认北朝上）
 static var keys: Dictionary = {} # 改过的键（动作 id -> 物理键码，只存改过的，见 keys.gd）
 static var touch_tips := 0       # 手机开局触屏按钮说明已经显示过几局（前 2 局显示）
+static var ghosts := {}
 static var best: Dictionary = {}
 static var best_meta: Dictionary = {}   # 纪录的证明（规格13 §3.5）：键 -> {"car": 车型 id, "build": build, "t": 写入时间（Unix 秒）}，一起签进 best_sig
 static var net_name := ""       # 局域网联机显示的名字（第一次进联机时自动起一个）
@@ -114,6 +115,8 @@ static func load_cfg() -> void:
 				recent_hosts.append(String(ip))
 	var mv: Variant = c.get_value("g", "best_meta", {})
 	best_meta = mv if mv is Dictionary else {}
+	var traces: Variant = c.get_value("g", "ghosts", {})
+	ghosts = traces if traces is Dictionary else {}
 	# 纪录签名：有盐（新版写过）却对不上 = 存档被改 → 清掉纪录、界面提示一次。没有盐的旧存档照收，下次保存时补签。
 	# v2.13 起车型、build、写入时间（best_meta）也签在里面；v2.12 的存档没有 best_meta，算法和以前一样
 	salt = String(c.get_value("g", "salt", ""))
@@ -167,6 +170,7 @@ static func store() -> void:
 	c.set_value("s", "haptics", haptics)
 	c.set_value("s", "director", director)
 	c.set_value("s", "fullscreen", fullscreen)
+	c.set_value("g", "ghosts", ghosts)
 	c.set_value("g", "best", best)
 	c.set_value("g", "best_meta", best_meta)
 	if salt == "":

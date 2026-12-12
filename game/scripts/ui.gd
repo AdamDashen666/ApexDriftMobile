@@ -1181,6 +1181,9 @@ func _hud_mode(x: float, auto_on: bool, net_on: bool, net_race: bool) -> float:
 		var bw := _tw(f_num, big, 40)
 		_txt(f_body, "本圈用时", Vector2(x + 24 + bw, 50), 11, Color(PAPER, 0.72))
 		_txt(f_num2, Score.fmt_lap(sc.lap_t), Vector2(x + 22 + bw, 73), 24, accent)
+		if main.lap_ghost.split > 0:
+			var diff: float = main.lap_ghost.delta
+			_txt(f_body, "幽灵分段  %+.2f s" % diff, Vector2(x + 6, 130), 17, Color(0.35,1,0.68) if diff <= 0 else Color(1,0.55,0.4))
 	var y := 94.0
 	_txt(f_body, la, Vector2(x + 4, y), 11, Color(PAPER, 0.72))
 	var law := _tw(f_body, la, 11)

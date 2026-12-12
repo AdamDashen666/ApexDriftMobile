@@ -30,6 +30,7 @@ var auto_session := false    # 这一局有自动漂移参与：接管后整局�
 var auto_neutral := false    # 自动漂移中松开过所有驾驶键（之后再按任何驾驶键才算接管，同 UE PollDrivingInput）
 var auto_stuck := 0.0        # 自动漂移卡住计时：开跑 4 秒后车速 < 3 m/s 持续 2.5 秒就中断回起点（同 UE ApexAutoRun）
 var lights_on := false       # 车灯：夜间天气默认开，键盘 H / 手柄十字键 ↑ 手动开关（ui_parity A11）
+var lap_ghost := preload("res://scripts/lap_ghost.gd").new()
 var race_best := 0.0         # 这一局三圈竞速拿到的最快圈（秒，race-godot 的 Score.race_lap 信号；合并前没有这个信号时用 score.best_lap）
 const REC_SCORE := 1         # 一局刷新了哪些纪录（同 UE ApexRecordFlags）
 const REC_SINGLE := 2
@@ -343,6 +344,7 @@ func place_at_start() -> void:
 		trees.restore_all()
 
 func goto_menu() -> void:
+	lap_ghost.clear()
 	st = St.MENU
 	ui.screen = "menu"
 	car.locked = true
@@ -380,6 +382,9 @@ func start_race(auto: bool) -> void:
 	score.reset()
 	score.laps_total = 3 if cur_mode == 2 else 0
 	race_best = 0.0
+	lap_ghost.clear()
+	if solo_race():
+		lap_ghost.begin(self)
 	# 新的一局：本机裁判的分、“本次成绩无效”清零
 	referee.new_session()
 	car.assist = Save.assist
@@ -461,6 +466,8 @@ func _physics_process(dt: float) -> void:
 			if not external:
 				_drive_input()
 			score.update(dt, car, world.track, free_map())
+			if solo_race() and score.race.on and not score.finished:
+				lap_ghost.tick(car, score.lap_t, score.progress_m(world.track) - (score.lap - 1) * score.route_len(world.track))
 			if car.auto != null:
 				# 卡住（开跑 4 秒后车速 < 3 m/s 持续 2.5 秒）：中断回起点（同 UE ApexAutoRun）
 				auto_stuck = auto_stuck + dt if (car.auto.t > 4.0 and car.speed < 3.0) else 0.0
@@ -556,6 +563,10 @@ func _commit_records(finished: bool) -> int:
 	var lap := best_race_lap()
 	if cur_mode == 2 and lap > 0.1 and Save.record(GameData.rec_key(mi, GameData.LAP_KEY), lap, true, false):
 		flags |= REC_LAP
+		if lap_ghost.map_id == world.map_id and lap_ghost.valid(lap_ghost.candidate, lap):
+			Save.ghosts[world.map_id] = lap_ghost.candidate
+		else:
+			Save.ghosts.erase(world.map_id)
 	if flags != 0 or score.peak > 0.0:
 		Save.store()
 	return flags
@@ -565,6 +576,8 @@ func best_race_lap() -> float:
 	return race_best if score.has_signal("race_lap") else score.best_lap
 
 func _on_race_lap(sec: float, _lap_no: int) -> void:
+	if solo_race():
+		lap_ghost.lap(car, sec, score.route_len(world.track))
 	if sec > 0.0 and (race_best <= 0.0 or sec < race_best):
 		race_best = sec
 
@@ -574,6 +587,7 @@ func _finish() -> void:
 	st = St.RESULT
 	cam.look_back = false
 	var flags := _commit_records(true)
+	lap_ghost.clear()
 	# 本机裁判判了无效 / 本机自检发现修改：这一局不写纪录，结算界面写上原因（规格13 §3.1）
 	var why := Referee.session_void
 	if why == "" and Guard.tampered != "":
