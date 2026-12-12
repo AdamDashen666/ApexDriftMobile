@@ -35,6 +35,8 @@ var _task := -1
 var _task_ok := false
 var _reuse_plan: Dictionary = {}
 var _ranges: Array[Vector2i] = []
+var _patch_file := ""
+var _patch_retries := 0
 var _range_i := 0
 var _delta_total := 0
 var _delta_got := 0
@@ -80,7 +82,7 @@ func _fetch(mode: String, url: String, to_file: String) -> void:
 	_mode = mode
 	_http.cancel_request()
 	_http.download_file = to_file
-	var ranged := mode == "range"
+	var ranged := mode in ["range", "patch"]
 	var request_headers := PackedStringArray()
 	_http.body_size_limit = -1
 	if ranged:
@@ -93,7 +95,9 @@ func _fetch(mode: String, url: String, to_file: String) -> void:
 	_stall_bytes = -1
 	_stall_t = Time.get_ticks_msec()
 	var err := _http.request(url, request_headers)
-	if err != OK:
+	if err != OK and mode == "patch":
+		_retry_patch()
+	elif err != OK:
 		_fail("连不上更新服务器（%d）" % err)
 
 func _on_done(result: int, code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -105,12 +109,14 @@ func _on_done(result: int, code: int, headers: PackedStringArray, body: PackedBy
 		_unsafe = true
 		if _mode == "check":
 			_fetch("check", SERVER + plat + "/latest.json", "")
+		elif _mode == "patch":
+			_next_patch()
 		elif _mode == "range":
 			_fetch("range", _pck_url(), "")
 		else:
 			_fetch("pck", _pck_url(), DIR + TMP)
 		return
-	if _mode == "range":
+	if _mode in ["range", "patch"]:
 		_range_done(result, code, headers, body)
 		return
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
@@ -167,6 +173,76 @@ func size_mb() -> float:
 	var p: Dictionary = latest.get("pck", {})
 	return float(p.get("size", 0)) / 1048576.0
 
+func _patch_url() -> String:
+	var patch: Dictionary = latest.get("pck", {}).get("patch", {})
+	var sha := String(patch.get("sha256", ""))
+	if not offers_delta() or patch.get("kind", "") != "apd1" or int(patch.get("build", -1)) != int(info.get("build", 0)):
+		return ""
+	if sha.length() != 64 or not sha.is_valid_hex_number(false) or patch.get("url", "") != "patch/" + sha:
+		return ""
+	var size := int(patch.get("size", 0))
+	if size <= 4 or size >= int(latest["pck"]["size"]):
+		return ""
+	return SERVER + plat + "/patch/" + sha
+
+func download_text() -> String:
+	var bytes := _delta_total
+	if state == S.AVAILABLE and _patch_url() != "":
+		bytes = int(latest["pck"]["patch"]["size"])
+	if bytes <= 0:
+		return "正在下载更新 %d%%" % int(progress * 100.0)
+	var amount := bytes / 1048576.0
+	var prefix := "差异更新" if state == S.AVAILABLE else "已下载 %d%%" % int(progress * 100.0)
+	return "%s · %.2f MiB · 节省 %.1f MiB" % [prefix, amount, size_mb() - amount]
+
+func _start_patch() -> void:
+	var patch: Dictionary = latest["pck"]["patch"]
+	_patch_file = DIR + String(patch["sha256"]) + ".resume"
+	for entry in DirAccess.get_files_at(DIR):
+		if entry.ends_with(".resume") and DIR + entry != _patch_file:
+			DirAccess.remove_absolute(DIR + entry)
+	_delta_total = int(patch["size"])
+	var saved := FileAccess.open(_patch_file, FileAccess.READ_WRITE if FileAccess.file_exists(_patch_file) else FileAccess.WRITE_READ)
+	if saved == null:
+		_fallback_patch()
+		return
+	_delta_got = saved.get_length()
+	saved.close()
+	if _delta_got > _delta_total:
+		_fallback_patch()
+		return
+	msg = ""
+	_patch_retries = 0
+	_next_patch()
+
+func _next_patch() -> void:
+	if _delta_got < _delta_total:
+		_ranges.clear()
+		_ranges.append(Vector2i(_delta_got, mini(PckUpdate.REQUEST_BYTES, _delta_total - _delta_got)))
+		_fetch("patch", _patch_url(), "")
+		return
+	_mode = "patch"
+	state = S.VERIFYING
+	changed.emit()
+	_task = WorkerThreadPool.add_task(func():
+		_task_ok = PckUpdate.apply_patch(latest["pck"], _patch_file, DIR + TMP))
+
+func _fallback_patch() -> void:
+	DirAccess.remove_absolute(_patch_file)
+	state = S.DOWNLOADING
+	_delta_total = 0
+	_delta_got = 0
+	_ranges.clear()
+	progress = 0.0
+	_start_resources()
+
+func _retry_patch() -> void:
+	_patch_retries += 1
+	if _patch_retries <= 2:
+		_next_patch()
+	else:
+		_fallback_patch()
+
 func start() -> void:
 	if state != S.AVAILABLE and state != S.ERROR:
 		return
@@ -180,6 +256,12 @@ func start() -> void:
 	_delta_got = 0
 	_range_i = 0
 	_ranges.clear()
+	if _patch_url() != "":
+		_start_patch()
+	else:
+		_start_resources()
+
+func _start_resources() -> void:
 	if offers_delta():
 		msg = "正在比对本地资源…"
 		_mode = "range"
@@ -192,6 +274,7 @@ func start() -> void:
 		_start_full()
 
 func _start_full() -> void:
+	_delta_total = 0
 	msg = ""
 	progress = 0.0
 	changed.emit()
@@ -216,20 +299,27 @@ func _begin_delta() -> void:
 	_fetch("range", _pck_url(), "")
 
 func _range_done(result: int, code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
+	if _mode == "patch" and code in [200, 404, 416]:
+		_fallback_patch()
+		return
 	if code == 200 or code == 416:
 		_start_full()
 		return
 	var span := _ranges[_range_i]
-	var wanted := "bytes %d-%d/%d" % [span.x, span.x + span.y - 1, int(latest["pck"]["size"])]
+	var size := _delta_total if _mode == "patch" else int(latest["pck"]["size"])
+	var wanted := "bytes %d-%d/%d" % [span.x, span.x + span.y - 1, size]
 	var content_range := ""
 	for header in headers:
 		if header.to_lower().begins_with("content-range:"):
 			content_range = header.substr(14).strip_edges()
 			break
 	if result != HTTPRequest.RESULT_SUCCESS or code != 206 or body.size() != span.y or content_range != wanted:
+		if _mode == "patch":
+			_retry_patch()
+			return
 		_fail("下载差异数据失败（%d / HTTP %d）" % [result, code])
 		return
-	var f := FileAccess.open(DIR + TMP, FileAccess.READ_WRITE)
+	var f := FileAccess.open(_patch_file if _mode == "patch" else DIR + TMP, FileAccess.READ_WRITE)
 	if f == null:
 		_fail("无法打开更新文件")
 		return
@@ -239,6 +329,10 @@ func _range_done(result: int, code: int, headers: PackedStringArray, body: Packe
 		return
 	f.close()
 	_delta_got += span.y
+	if _mode == "patch":
+		_patch_retries = 0
+		_next_patch()
+		return
 	_range_i += 1
 	if _range_i == _ranges.size():
 		_verify_download()
@@ -254,6 +348,11 @@ func _process(_dt: float) -> void:
 		if state == S.DOWNLOADING:
 			_begin_delta()
 		elif state == S.VERIFYING:
+			if _mode == "patch":
+				if not _task_ok:
+					_fallback_patch()
+					return
+				DirAccess.remove_absolute(_patch_file)
 			_finish_verify()
 		return
 	if state == S.DOWNLOADING:
@@ -264,10 +363,13 @@ func _process(_dt: float) -> void:
 			_stall_t = now
 		elif now - _stall_t > STALL_MS:
 			_http.cancel_request()
+			if _mode == "patch":
+				_retry_patch()
+				return
 			_fail("下载卡住（30 秒没有进度），请稍后重试")
 			return
 		var total := _http.get_body_size()
-		if _mode == "range":
+		if _mode in ["range", "patch"]:
 			got += _delta_got
 			total = _delta_total
 		if total <= 0:

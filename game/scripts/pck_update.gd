@@ -93,3 +93,44 @@ static func _valid_resource(path: String) -> bool:
 		if part in ["", ".", ".."]:
 			return false
 	return true
+
+
+# APD1：按新清单布局复制同名资源，再覆盖变化的数据块。最终仍校验完整包。
+static func apply_patch(pack: Dictionary, patch_path: String, target_path: String) -> bool:
+	if FileAccess.get_sha256(patch_path) != pack["patch"]["sha256"]:
+		return false
+	var patch := FileAccess.open(patch_path, FileAccess.READ)
+	var size := int(pack["size"])
+	if patch == null or patch.get_buffer(4).get_string_from_ascii() != "APD1" or size <= 0 or size > 0x7fffffff:
+		return false
+	var target := FileAccess.open(target_path, FileAccess.WRITE)
+	if target == null or target.resize(size) != OK:
+		return false
+	for resource in pack["reuse"]["files"]:
+		if not _valid_span(resource, 4, size) or not _valid_resource(resource[2]):
+			return false
+		var source := FileAccess.open("res://" + resource[2], FileAccess.READ)
+		if source == null:
+			continue
+		target.seek(int(resource[0]))
+		var count := mini(source.get_length(), int(resource[1]))
+		while count > 0:
+			var block := source.get_buffer(mini(IO_BYTES, count))
+			if block.is_empty() or not target.store_buffer(block):
+				return false
+			count -= block.size()
+	while patch.get_position() < patch.get_length():
+		if patch.get_length() - patch.get_position() < 8:
+			return false
+		var offset := patch.get_32()
+		var length := patch.get_32()
+		if length <= 0 or offset + length > size or length > patch.get_length() - patch.get_position():
+			return false
+		target.seek(offset)
+		while length > 0:
+			var block := patch.get_buffer(mini(IO_BYTES, length))
+			if block.is_empty() or not target.store_buffer(block):
+				return false
+			length -= block.size()
+	target.close()
+	return FileAccess.get_sha256(target_path) == pack["sha256"]

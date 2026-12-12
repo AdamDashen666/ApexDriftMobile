@@ -2094,13 +2094,15 @@ func _draw_update_banner(r: Rect2) -> void:
 	match u.state:
 		Update.S.AVAILABLE:
 			txt = "%s · 下载差异更新" % u.msg if u.offers_delta() else "%s · 下载更新 %.0f MB" % [u.msg, u.size_mb()]
+			if u._patch_url() != "":
+				txt = u.msg + " · " + u.download_text()
 			id = "upd_go"
 			hot = true
 		Update.S.NEED_FULL:
 			txt = u.msg + ("（点此下载安装包）" if OS.get_name() != "iOS" else "（用电脑重新签名安装）")
 			id = "upd_full"
 		Update.S.DOWNLOADING:
-			txt = u.msg if not u.msg.is_empty() else "正在下载更新 %d%%" % int(u.progress * 100.0)
+			txt = u.msg if not u.msg.is_empty() else u.download_text()
 		Update.S.VERIFYING:
 			txt = "正在校验更新…"
 		Update.S.READY:
