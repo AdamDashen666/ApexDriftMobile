@@ -2012,6 +2012,9 @@ func _draw_menu() -> void:
 		if pai == i:
 			cb.arc(pc, 17, 0, TAU, 32, PAPER, 2.5, true)
 		_b("paint:%d" % i, Rect2(pc.x - 17, pc.y - 20, 34, 40))
+	var style := (Save.kit_for(c.id) >> (kit_part * 2)) & 3
+	_btn("kit_part", "改装 · %s  ›" % Car.KIT_LABELS[kit_part], Rect2(px, cy0 + 338, 140, 38), false, 17)
+	_btn("kit_style", "%s  ›" % Car.KIT_OPTIONS[kit_part][style], Rect2(px + 150, cy0 + 338, 140, 38), style > 0, 17)
 	# ---- 底部：选项条（02 比赛模式 / 03 时段天气）+ 地图卡（01 选择赛道）
 	var hint_h := 24.0 if hints else 0.0
 	var card_h := 112.0 - hint_h * 0.5
@@ -2762,6 +2765,7 @@ func _help_rules(a: Rect2) -> void:
 
 # ------------------------------------------------------------------ 局域网联机界面（和 Windows / Mac 版同一套流程）
 var lan_modal := ""             # "" create msg text
+var kit_part := 0
 var rule_page := -1
 var lan_msg := ""
 var lan_tab := 0                # 0 = 局域网，1 = 联网房间（经服务器中转）

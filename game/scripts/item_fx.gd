@@ -286,6 +286,7 @@ var _layer: CanvasLayer
 var _over: ColorRect
 var _omat: ShaderMaterial
 var _m_glow: ShaderMaterial       # 护盾（v2.12 的 item_glow）
+var _flame_colors: Array[ShaderMaterial] = []
 var _m_flame: ShaderMaterial
 var _m_mega: ShaderMaterial
 var _m_star: ShaderMaterial
@@ -523,6 +524,11 @@ func _build() -> void:
 	# ---- 每个槽一套车身特效
 	_m_glow = Mats.make("item_glow", Items.GLOW_SHADER)
 	_m_flame = Mats.make("item_flame", Items.FLAME_SHADER)
+	_flame_colors = [_m_flame]
+	for i in range(1, 4):
+		var flame := _m_flame.duplicate() as ShaderMaterial
+		flame.set_shader_parameter("tint", Car.KIT_COLORS[i])
+		_flame_colors.append(flame)
 	_m_mega = _m_flame.duplicate() as ShaderMaterial
 	_m_mega.set_shader_parameter("tint", Color(0.55, 0.25, 1.0))
 	_m_star = glow2.duplicate() as ShaderMaterial
@@ -1188,6 +1194,7 @@ func cars_tick(dt: float) -> void:
 		var st: Dictionary = _sets[s]
 		var xf := Transform3D.IDENTITY
 		var bits := 0
+		var kit := 0
 		var rear := 2.25
 		var ok := false
 		var ice_on := false
@@ -1195,6 +1202,7 @@ func cars_tick(dt: float) -> void:
 		if s == me:
 			xf = car.visual_xf()
 			bits = car.fx_bits()
+			kit = car.kit
 			ok = true
 			ice_on = car.ice_t > 0.0
 			rear = float(car.info.get("length", 4.5)) * 0.5
@@ -1204,6 +1212,7 @@ func cars_tick(dt: float) -> void:
 			if pz.visible:
 				xf = pz.global_transform
 				bits = pz.fx
+				kit = pz.kit
 				ok = true
 				var sc := Vector3.ONE
 				if _vict.has(s):
@@ -1238,7 +1247,10 @@ func cars_tick(dt: float) -> void:
 			(st["shield"] as Node3D).visible = (bits & 2) != 0
 			(st["star"] as Node3D).visible = (bits & 16) != 0
 			for fl in st["flames"]:
-				var nf: Node3D = fl
+				var nf: MeshInstance3D = fl
+				var flame := _flame_colors[(kit >> 6) & 3]
+				if nf.material_override != flame:
+					nf.material_override = flame
 				nf.visible = (bits & 1) != 0
 				nf.position.x = -rear - 0.6
 				var kk := 0.8 + 0.35 * sin(Time.get_ticks_msec() * 0.05 + nf.position.z * 9.0)

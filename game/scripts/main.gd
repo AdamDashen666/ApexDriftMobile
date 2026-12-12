@@ -1098,6 +1098,14 @@ func _on_action(id: String) -> void:
 			car.set_car(Save.car, int(Save.paints[Save.car]))
 			_light_fx()
 			Save.store()
+		"kit_part":
+			ui.kit_part = (ui.kit_part + 1) % Car.KIT_LABELS.size()
+		"kit_style":
+			var shift: int = ui.kit_part * 2
+			var style := ((car.kit >> shift) + 1) % 4
+			car.apply_kit((car.kit & ~(3 << shift)) | (style << shift))
+			Save.kits[car.info.id] = car.kit
+			Save.store()
 		"paint":
 			Save.paints[Save.car] = v
 			car.set_paint(v)
@@ -1405,7 +1413,7 @@ func _net_profile() -> void:
 	if Save.net_name == "":
 		Save.net_name = "车手%03d" % randi_range(100, 999)
 		Save.store()
-	net.set_profile(Save.net_name, String(GameData.cars[Save.car]["id"]), int(Save.paints[Save.car]))
+	net.set_profile(Save.net_name, String(GameData.cars[Save.car]["id"]), int(Save.paints[Save.car]), Save.kit_for(GameData.cars[Save.car].id))
 
 func _lan_action(id: String, v: int) -> void:
 	match id:
@@ -1703,6 +1711,7 @@ func _tick_net(dt: float) -> void:
 				for i in GameData.cars.size():
 					if GameData.cars[i].id == chosen and car.info.id != chosen:
 						car.set_car(i, int(Save.paints[Save.car]))
+						car.apply_kit(Save.kit_for(GameData.cars[Save.car].id))
 			car.room_gravity = Net.Rules.GRAVITY[config.gravity]
 			car.gravity_scale = car.room_gravity
 			_net_place(net.slot)
@@ -1919,11 +1928,16 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 			pp.bumped.connect(_on_bump)
 			puppets[s] = pp
 		var pz: Puppet = puppets[s]
-		pz.set_car(String(want[s].get("car", "HeroCar")), int(want[s].get("paint", 0)))
+		pz.set_car(String(want[s].get("car", "HeroCar")), int(want[s].get("paint", 0)), int(want[s].get("kit", 0)))
 		pz.name_tag = String(want[s].get("name", ""))
 		# 对方带联机幽灵位（第 1 字节 bit0）或幽灵道具位（第 59 字节 bit5）：关掉和他的碰撞
 		var rec: Dictionary = smp["rec"]
 		pz.apply(smp, dt, net.rules().solid and not local_ghost and (int(rec["flags"]) & Net.F_GHOST) == 0 and (int(rec.get("fx", 0)) & 32) == 0)
+
+		pz.smoke_wait -= dt
+		if (int(rec.flags) & Net.F_SMOKE) and pz.smoke_wait <= 0.0 and fx.amount > 0.0:
+			pz.smoke_wait = 0.07
+			fx.puff(pz.global_transform * Vector3(-1.5, 0.12, 0), pz.vel * 0.15, 0.85, 1.2, 0.36, Car.KIT_COLORS[pz.kit >> 8])
 
 func _on_bump(strength: float, pos: Vector3) -> void:
 	car.record_impact(pos, strength)

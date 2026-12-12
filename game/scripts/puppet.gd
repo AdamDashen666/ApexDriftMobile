@@ -89,8 +89,13 @@ func _ready() -> void:
 	add_child(vis)
 	add_child(box)
 
-func set_car(id: String, p: int) -> void:
-	if id == car_id and p == paint:
+var kit := 0
+var kit_lift := 0.0
+var smoke_wait := 0.0
+
+func set_car(id: String, p: int, code := 0) -> void:
+	code = clampi(code, 0, 1023)
+	if id == car_id and p == paint and code == kit:
 		return
 	var idx := 0
 	for i in GameData.cars.size():
@@ -127,6 +132,10 @@ func set_car(id: String, p: int) -> void:
 		cx_painted = false
 	car_id = id
 	paint = p
+	kit = code
+	kit_lift = Car.KIT_LIFT[(kit >> 4) & 3]
+	Car.style_body(body_mesh, mats, kit)
+	body_mesh.position.y = _body_lift + kit_lift
 
 # 每帧（物理帧）：s = Net.sample() 的结果
 func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
@@ -160,7 +169,7 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 		lean.step(_lean_a.dot(lb.x), _lean_a.dot(lb.z), dt)
 		var w0 := (pivots[0] as Node3D).position
 		var w2 := (pivots[2] as Node3D).position
-		body_mesh.transform = lean.xform(w0.x, w2.x, absf(w0.z), _body_lift)
+		body_mesh.transform = lean.xform(w0.x, w2.x, absf(w0.z), _body_lift + kit_lift)
 	# 轮子：前轮转角、自转
 	if pivots.size() == 4 and not info.is_empty():
 		var vl := global_transform.basis.inverse() * vel
@@ -226,7 +235,7 @@ func cx_shape(lift: float, body_lift: float, wheel_k: float, flat: bool, look_v:
 	vis.scale = Vector3.ONE * _cx_sc * it_scale * _cx_v
 	_body_lift = body_lift
 	if body_mesh != null:
-		body_mesh.position.y = body_lift
+		body_mesh.position.y = body_lift + kit_lift
 	var rf: float = info.get("rf", 0.32)
 	var rr: float = info.get("rr", 0.34)
 	for i in pivots.size():

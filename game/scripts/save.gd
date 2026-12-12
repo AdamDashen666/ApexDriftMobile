@@ -4,6 +4,12 @@ extends RefCounted
 
 static var map := 0
 static var car := 0
+# 按车型 ID 保存。每项占两位，低位起依次为轮毂、尾翼、车高、氮气和胎烟。
+static var kits := {}
+static func kit_for(id: String) -> int:
+	var value: Variant = kits.get(id, 0)
+	return clampi(int(value), 0, 1023) if value is int else 0
+
 static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 每辆车的漆色，长度 = 车数（fit_paints 按 cars.json 补齐）；默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
 static var weather: Array = [0, 0, 0, 0, 0, 0]   # 每张图的天气序号，按 GameData.MAPS 的下标，长度 = 地图数（fit_weather 补齐；v2.13 的存档只有 4 张图）
 static var mode := 0
@@ -63,6 +69,8 @@ static func load_cfg() -> void:
 		return
 	map = clampi(c.get_value("g", "map", map), 0, GameData.MAPS.size() - 1)
 	car = clampi(c.get_value("g", "car", car), 0, GameData.cars.size() - 1)
+	var saved_kits: Variant = c.get_value("g", "kits", {})
+	kits = saved_kits if saved_kits is Dictionary else {}
 	var p: Variant = c.get_value("g", "paints", [])
 	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
 		paints = (p as Array).duplicate()
@@ -136,6 +144,7 @@ static func store() -> void:
 	c.set_value("g", "map", map)
 	c.set_value("g", "car", car)
 	c.set_value("g", "paints", paints)
+	c.set_value("g", "kits", kits)
 	c.set_value("g", "weather", weather)
 	c.set_value("g", "mode", mode)
 	c.set_value("s", "assist", assist)

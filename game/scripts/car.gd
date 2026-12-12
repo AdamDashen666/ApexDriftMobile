@@ -451,10 +451,52 @@ func record_impact(at: Vector3, speed_ms: float) -> void:
 func repair_body() -> void:
 	if _crush != Vector4.ZERO and is_instance_valid(body_mesh):
 		body_mesh.scale = Vector3.ONE
-		body_mesh.position = Vector3(0, cx_body_lift, 0)
+		body_mesh.position = Vector3(0, cx_body_lift + kit_lift, 0)
 	_crush = Vector4.ZERO
 	_crush_shift = Vector3.ZERO
 	_last_body_hit = -10.0
+
+const KIT_LABELS := ["轮毂", "尾翼", "车高", "氮气", "胎烟"]
+const KIT_OPTIONS := [["原厂", "钛银", "古铜", "曜黑"], ["原厂", "双层短翼", "赛道翼", "宽体翼"], ["原厂", "降低 2 cm", "升高 3 cm", "升高 6 cm"], ["冰蓝", "橙红", "薄荷", "紫罗兰"], ["原厂", "橙红", "薄荷", "紫罗兰"]]
+const KIT_COLORS := [Color.WHITE, Color(1, 0.24, 0.08), Color(0.15, 1, 0.68), Color(0.68, 0.22, 1)]
+const KIT_LIFT := [0.0, -0.02, 0.03, 0.06]
+var kit := 0
+var kit_lift := 0.0
+
+static func style_body(body: MeshInstance3D, materials: Dictionary, code: int) -> void:
+	var rim := code & 3
+	materials.Rim.albedo_color = [Color(0.16, 0.165, 0.175), Color(0.84, 0.86, 0.9), Color(0.75, 0.44, 0.19), Color(0.045, 0.045, 0.05)][rim]
+	for key in ["Tex_wheels", "Tex_wheel"]:
+		if materials.has(key):
+			materials[key].albedo_color = Color.WHITE if rim == 0 else materials.Rim.albedo_color
+	var wing := (code >> 2) & 3
+	var old := body.get_node_or_null("Aero")
+	if old != null:
+		body.remove_child(old)
+		old.queue_free()
+	if wing == 0:
+		return
+	var aero := Node3D.new()
+	aero.name = "Aero"
+	body.add_child(aero)
+	var bounds := body.get_aabb()
+	var width: float = bounds.size.z * [0.0, 0.7, 0.88, 0.99][wing]
+	var height := bounds.size.y * (0.54 + 0.09 * wing)
+	aero.position = bounds.position + Vector3(bounds.size.x * 0.1, bounds.size.y * 0.38, bounds.size.z * 0.5)
+	for side in [0, -1, 1]:
+		var piece := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(0.22, 0.042, width) if side == 0 else Vector3(0.085, height, 0.034)
+		piece.position = Vector3(0, height if side == 0 else height * 0.5, side * width * 0.27)
+		piece.rotation.z = deg_to_rad(-8.0 if side == 0 else 14.0)
+		piece.mesh = box
+		piece.material_override = materials.Carbon if side else materials.Paint
+		aero.add_child(piece)
+
+func apply_kit(code: int) -> void:
+	kit = clampi(code, 0, 1023)
+	kit_lift = KIT_LIFT[(kit >> 4) & 3]
+	style_body(body_mesh, mats, kit)
 
 func set_car(i: int, paint: int) -> void:
 	repair_body()
@@ -467,6 +509,7 @@ func set_car(i: int, paint: int) -> void:
 	mats = Mats.car_mats(paint, info["id"])
 	var v := build_vis(vis, info, mats)
 	body_mesh = v["body"]
+	apply_kit(Save.kit_for(info.id))
 	wheel_pivots.assign(v["pivots"])
 	wheels.assign(v["wheels"])
 	for w in 4:
@@ -562,6 +605,7 @@ func set_paint(paint: int) -> void:
 			a.albedo_color = b.albedo_color
 			a.metallic = b.metallic
 			a.roughness = b.roughness
+	apply_kit(kit)
 
 # ------------------------------------------------------------------ 位置
 func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO, w := Vector3.ZERO) -> void:
@@ -2548,9 +2592,9 @@ func _process(dt: float) -> void:
 	if Gfx.real:
 		# v2.15 R9（lean.gd）：横向加速度 = 车速 × 行进方向的转速，纵向 = accel_f；弹簧阻尼去追，绕外侧车轮 / 前后轴附近转
 		lean.step(accel_f, speed * deg_to_rad(path_rate), dt)
-		body_mesh.transform = lean.xform(_wl[0].x, _wl[2].x, absf(_wl[0].z), cx_body_lift)
+		body_mesh.transform = lean.xform(_wl[0].x, _wl[2].x, absf(_wl[0].z), cx_body_lift + kit_lift)
 	else:
-		body_mesh.position = Vector3(0.0, cx_body_lift, 0.0)
+		body_mesh.position = Vector3(0.0, cx_body_lift + kit_lift, 0.0)
 		var roll := clampf(deg_to_rad(path_rate) * speed * 0.0022, -0.045, 0.045)
 		var pit := clampf(-accel_f * 0.0016, -0.02, 0.022)
 		body_mesh.rotation = body_mesh.rotation.lerp(Vector3(-roll, 0, -pit), 1.0 - exp(-7.0 * dt))

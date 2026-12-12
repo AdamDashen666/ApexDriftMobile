@@ -56,7 +56,7 @@ var sock: PacketPeerUDP = null
 var port := 0
 var slot := -1
 var token := 0
-var local := {"name": "车手", "car": "HeroCar", "paint": 0, "plat": "", "ready": false, "loaded": "", "finish_ms": -1, "best_ms": -1, "drift": 0}
+var local := {"name": "车手", "car": "HeroCar", "paint": 0, "kit": 0, "plat": "", "ready": false, "loaded": "", "finish_ms": -1, "best_ms": -1, "drift": 0}
 var room := {}                 # 和 ROOM_STATE 同结构，players 是数组
 var race_id := 0
 var go_time := 0.0             # 本地时钟上 GO 的时刻
@@ -1145,7 +1145,7 @@ func _host_sync_self() -> void:
 		me = {"slot": 0, "ping": 0, "rank": 0, "dnf": false, "flag": 0}
 		room["players"].append(me)
 	var ch := false
-	for k in ["name", "car", "paint", "plat", "ready", "loaded", "finish_ms", "best_ms", "drift"]:
+	for k in ["name", "car", "paint", "kit", "plat", "ready", "loaded", "finish_ms", "best_ms", "drift"]:
 		if k == "car" and phase() != "lobby" and rules().car != "":
 			continue
 		if me.get(k) != local[k]:
@@ -1516,7 +1516,7 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 	var car_id := String(j.get("car", "HeroCar"))
 	if phase() != "lobby" and rules().car != "":
 		car_id = Rules.assign_car(rules().car)
-	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": car_id, "paint": int(j.get("paint", 0)),
+	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": car_id, "paint": int(j.get("paint", 0)), "kit": clampi(int(j.get("kit", 0)), 0, 1023),
 		"plat": String(j.get("plat", "")), "ready": false, "loaded": "", "ping": 0, "finish_ms": -1, "best_ms": -1, "drift": 0, "rank": 0, "dnf": false, "flag": 0,
 		"spectator": room["mode"] == "race" and phase() != "lobby"})
 	room["players"].sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
@@ -1538,13 +1538,15 @@ func _host_player(j: Dictionary, ip: String, p: int, s: int) -> void:
 	var pl := _player(s)
 	pl["ping"] = int(j.get("ping", pl.get("ping", 0)))
 	var ch := false
-	for k in ["name", "car", "paint", "ready"]:
+	for k in ["name", "car", "paint", "kit", "ready"]:
 		if k == "car" and phase() != "lobby" and rules().car != "":
 			continue
 		if j.has(k):
 			var v = _clean(String(j[k])) if k == "name" else j[k]
 			if k == "paint":
 				v = int(v)
+			elif k == "kit":
+				v = clampi(int(v), 0, 1023)
 			if pl.get(k) != v:
 				pl[k] = v
 				ch = true
@@ -2603,7 +2605,7 @@ func _join_init(r: Dictionary) -> void:
 	browsing = false
 
 func _player_json() -> Dictionary:
-	var d := {"slot": slot, "token": token, "race": race_id, "name": local["name"], "car": local["car"], "paint": local["paint"], "plat": local["plat"],
+	var d := {"slot": slot, "token": token, "race": race_id, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "plat": local["plat"],
 		"ready": local["ready"], "loaded": local["loaded"], "ping": roundi(rtt_ms), "finish_ms": local["finish_ms"], "best_ms": local["best_ms"], "drift": local["drift"]}
 	# 本机自检发现被修改：带上原因（房主会踢）
 	if Guard.tampered != "":
@@ -2619,7 +2621,7 @@ func _client_tick(t: float, dt: float) -> void:
 			return
 		if t - last_join >= 0.3:
 			last_join = t
-			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true}, Guard.k0())
+			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true}, Guard.k0())
 		if approval_until > 0.0:
 			if t >= approval_until:
 				_end("等待房主同意超时，可以重新申请")
@@ -2774,9 +2776,10 @@ func _client_state(j: Dictionary) -> void:
 	room = j
 
 # ------------------------------------------------------------------ 本地玩家
-func set_profile(n: String, car_id: String, paint: int) -> void:
+func set_profile(n: String, car_id: String, paint: int, kit := 0) -> void:
 	var c := _clean(n)
-	if c != local["name"] or car_id != local["car"] or paint != int(local["paint"]):
+	if c != local["name"] or car_id != local["car"] or paint != int(local["paint"]) or kit != local.kit:
+		local.kit = clampi(kit, 0, 1023)
 		local["name"] = c
 		local["car"] = car_id
 		local["paint"] = paint

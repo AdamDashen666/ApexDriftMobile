@@ -107,8 +107,8 @@ func clear() -> void:
 		last[i] = Vector3.INF
 		_spray_acc[i] = 0.0
 
-func puff(pos: Vector3, vel: Vector3, size: float, life: float, a: float) -> void:
-	_emit(pos, vel, size, size * 4.4, life, a, 1.6, 0.35, Color.WHITE, 0)
+func puff(pos: Vector3, vel: Vector3, size: float, life: float, a: float, color := Color.WHITE) -> void:
+	_emit(pos, vel, size, size * 4.4, life, a, 1.6, 0.35, color, 0)
 
 func _emit(pos: Vector3, vel: Vector3, size: float, end: float, life: float, a: float, drag: float, grav: float, col: Color, kind: int) -> void:
 	var i := s_head
@@ -148,7 +148,7 @@ func _process(dt: float) -> void:
 			var wl: Vector3 = car._wl[3] if side > 0.0 else car._wl[2]
 			var pos := xf * (wl + Vector3(-0.15, 0.12, 0)) + Vector3(rng.randf_range(-0.2, 0.2), 0, rng.randf_range(-0.2, 0.2))
 			var v := vel * rng.randf_range(0.10, 0.30) + xf.basis.z * side * rng.randf_range(0.2, 1.4) + Vector3(0, rng.randf_range(0.4, 1.1), 0)
-			puff(pos, v, rng.randf_range(0.8, 1.3), rng.randf_range(0.8, 1.6), 0.16 + 0.34 * car.skid)
+			puff(pos, v, rng.randf_range(0.8, 1.3), rng.randf_range(0.8, 1.6), 0.16 + 0.34 * car.skid, Car.KIT_COLORS[car.kit >> 8])
 	else:
 		emit_acc = 0.0
 	# ---- 水花 / 雪粉 / 扬尘
