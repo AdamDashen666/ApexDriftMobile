@@ -430,6 +430,8 @@ static func _left(end_ms: int) -> float:
 	return maxf(0.0, float(end_ms - Time.get_ticks_msec()) * 0.001)
 
 # ------------------------------------------------------------------ 外观
+var room_gravity := 1.0
+
 func set_car(i: int, paint: int) -> void:
 	info = GameData.cars[i]
 	paint_i = paint
@@ -909,7 +911,7 @@ func chaos_clear(full: bool) -> void:
 	cx_frozen = false
 	cx_acc_v = Vector3.ZERO
 	_cx_hold = 0.0
-	gravity_scale = 1.0
+	gravity_scale = room_gravity
 	look_scale = 1.0
 	cx_immune = false
 	cx_ground_immune = false

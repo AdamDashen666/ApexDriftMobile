@@ -609,7 +609,7 @@ func _start(id: String, e: Dictionary) -> void:
 			_look_begin(id)
 		"moon", "heavy":
 			if m:
-				car.gravity_scale = float(p["gravity"])   # 只改这辆车自己的重力倍率，不动全局重力
+				car.gravity_scale = car.room_gravity * float(p["gravity"])   # 只改这辆车自己的重力倍率，不动全局重力
 		"jump":
 			_jump_cd = 0.0
 		"stop":
@@ -2650,7 +2650,7 @@ static func _neutral(m, c: Chaos, strict := true) -> String:
 		bad.append("倍率没回 1")
 	if car.cx_no_thr or car.cx_full_thr or car.cx_no_brake or car.cx_swap or car.cx_invert or car.cx_no_drift or car.cx_wave != 0.0 or car.cx_frozen:
 		bad.append("开关没关")
-	if car.gravity_scale != 1.0 or car.cx_acc_v != Vector3.ZERO or car.look_scale != 1.0:
+	if car.gravity_scale != car.room_gravity or car.cx_acc_v != Vector3.ZERO or car.look_scale != 1.0:
 		bad.append("重力 %.2f / 磁铁加速度 / 外观缩放 %.2f" % [car.gravity_scale, car.look_scale])
 	if _alpha(car.vis) > 0.0:
 		bad.append("车还半透明")

@@ -2761,6 +2761,7 @@ func _help_rules(a: Rect2) -> void:
 
 # ------------------------------------------------------------------ 局域网联机界面（和 Windows / Mac 版同一套流程）
 var lan_modal := ""             # "" create msg text
+var rule_page := -1
 var lan_msg := ""
 var lan_tab := 0                # 0 = 局域网，1 = 联网房间（经服务器中转）
 var lan_c := {"map": 0, "free": false, "weather": 0, "items": true, "private": false, "chaos": false}
@@ -2889,6 +2890,45 @@ func _btn(id: String, label: String, r: Rect2, hot := false, sz := 22) -> void:
 	_skew(r, accent if (hot or dn) else Color(1, 1, 1, 0.14))
 	_txt(f_zh, label, r.get_center() + Vector2(4, sz * 0.36), sz, INK if (hot or dn) else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 
+const RULES_PER_PAGE := 12
+
+func _draw_room_rules(x: float, width: float) -> void:
+	var net: Net = main.net
+	var r := net.rules()
+	var pages := 1 + ceili(float(ItemTable.IDS.size() - 1) / RULES_PER_PAGE)
+	var title := "房间规则" if rule_page == 0 else "道具权重"
+	_btn("lan_rules:%d" % wrapi(rule_page - 1, 0, pages), "‹", Rect2(x, 104, 46, 38), false, 24)
+	_btn("lan_rules:%d" % wrapi(rule_page + 1, 0, pages), "›", Rect2(x + width - 46, 104, 46, 38), false, 24)
+	_btn("lan_rules:-1", "车手列表", Rect2(x + 55, 104, 100, 38), false, 16)
+	_txt(f_zh, "%s   %d / %d" % [title, rule_page + 1, pages], Vector2(x + width * 0.5 + 44, 130), 18, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	var labels := []
+	var offset := 0
+	if rule_page == 0:
+		var model := "不限" if r.car == "" else ("随机" if r.car == "random" else _car_name(r.car))
+		labels = ["竞速   %d 圈" % int(net.room.get("laps", 3)), "箱子刷新   %s×" % str(Net.Rules.REFRESH[r.refresh]),
+			"随机效果   %d 秒" % r.every, "车辆碰撞   " + ("开" if r.solid else "关"),
+			"重力   " + ["月球", "低", "正常", "超重力"][r.gravity], "车型   " + model,
+			"出界时限   %d 秒" % r.limit, "天气   " + ["固定", "随机", "动态"][r.sky]]
+		if net.is_host():
+			labels.append_array(["预设 · 正常竞速", "预设 · 道具大战", "预设 · 混乱模式"])
+	else:
+		var first := (rule_page - 1) * RULES_PER_PAGE
+		offset = 11 + first
+		for k in range(first, mini(first + RULES_PER_PAGE, ItemTable.IDS.size() - 1)):
+			var id: String = ItemTable.IDS[k]
+			labels.append("%s   %s×" % [ItemTable.NAMES[id], str(r.weights.get(id, 1.0))])
+	var half := (width + 12.0) * 0.5
+	for i in labels.size():
+		var cell := Rect2(x + i % 2 * half, 155 + floori(i / 2.0) * 63, half - 12, 51)
+		if rule_page == 0 and i >= 8:
+			_btn("rule_more:%d" % i, labels[i], cell, false, 17)
+			continue
+		cb.rect(cell, Color(1, 1, 1, 0.06))
+		if net.is_host():
+			_btn("rule_less:%d" % (offset + i), "‹", Rect2(cell.position, Vector2(40, 51)), false, 25)
+			_btn("rule_more:%d" % (offset + i), "›", Rect2(cell.end.x - 40, cell.position.y, 40, 51), false, 25)
+		_txt_fit(f_zh, labels[i], Vector2(cell.position.x + 47, cell.position.y + 31), 16, cell.size.x - 94, PAPER)
+
 func _draw_lan() -> void:
 	var net: Net = main.net
 	var w := size.x
@@ -2896,6 +2936,8 @@ func _draw_lan() -> void:
 	cb.rect(Rect2(Vector2.ZERO, size), Color(INK, 0.82))
 	var x := safe_l + 6
 	var room_view := net.active() and net.phase() == "lobby"
+	if not room_view:
+		rule_page = -1
 	# 联网房间（经服务器中转）：在会话里看会话走的是哪条路，否则看选的是哪个页签
 	var online: bool = net.via_relay if (room_view or net.joining()) else lan_tab == 1
 	if room_view:
@@ -2918,7 +2960,11 @@ func _draw_lan() -> void:
 	var lw := w - safe_l - safe_r - 330.0
 	var rx := w - safe_r - 300.0
 	if room_view:
-		_draw_lan_players(Rect2(x, 104, lw, 0), false)
+		if rule_page >= 0:
+			_draw_room_rules(x, lw)
+		else:
+			_btn("lan_rules:0", "高级规则", Rect2(x, 104, lw, 38), false, 18)
+			_draw_lan_players(Rect2(x, 148, lw, 0), false)
 		_draw_lan_room_side(rx)
 		if online:
 			_draw_room_code(Rect2(rx, 12, 288, 84))
@@ -2995,7 +3041,7 @@ func _draw_relay_rooms(r: Rect2) -> void:
 		_thumb(mi, Rect2(q.position.x + 6, q.position.y + 4, 72, 48))
 		cb.rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
 		_txt(f_zh, String(rm.get("name", "")), q.position + Vector2(92, 26), 22, PAPER)
-		var mode := "自由驾驶" if rm.get("mode", "") == "free" else ("竞速 3 圈 · 道具" if rm.get("items", false) else "竞速 3 圈")
+		var mode := "自由驾驶" if rm.get("mode", "") == "free" else ("竞速 %d 圈" % int(rm.get("laps", 3)) + (" · 道具" if rm.get("items", false) else ""))
 		if rm.get("chaos", false):
 			mode += " · 随机效果"
 		_txt_fit(f_body, "房主 %s · 房间号 %s · %s · %s" % [String(rm.get("host", "")), String(rm.get("code", "")), GameData.MAPS[mi]["name"], mode], q.position + Vector2(92, 47), 13, q.size.x - 260.0, Color(PAPER, 0.7))
@@ -3036,7 +3082,7 @@ func _draw_lan_rooms(r: Rect2) -> void:
 		_thumb(mi, Rect2(q.position.x + 6, q.position.y + 4, 72, 48))
 		cb.rect(Rect2(q.position, Vector2(6, q.size.y)), GameData.MAPS[mi]["accent"])
 		_txt(f_zh, String(rm.get("name", "")), q.position + Vector2(92, 26), 22, PAPER)
-		var mode := "自由驾驶" if rm.get("mode", "") == "free" else ("竞速 3 圈 · 道具" if rm.get("items", false) else "竞速 3 圈")
+		var mode := "自由驾驶" if rm.get("mode", "") == "free" else ("竞速 %d 圈" % int(rm.get("laps", 3)) + (" · 道具" if rm.get("items", false) else ""))
 		if rm.get("chaos", false):
 			mode += " · 随机效果"
 		_txt_fit(f_body, "%s · %s · %s · %s" % [rm.get("host_name", ""), _plat_name(String(rm.get("plat", ""))), GameData.MAPS[mi]["name"], mode], q.position + Vector2(92, 47), 13, q.size.x - 260.0, Color(PAPER, 0.7))
@@ -3055,7 +3101,7 @@ func _draw_lan_players(r: Rect2, results: bool) -> void:
 	var list: Array = net.room.get("players", []).duplicate()
 	if results:
 		list.sort_custom(func(a, b): return (int(a.get("rank", 0)) if int(a.get("rank", 0)) > 0 else 99) < (int(b.get("rank", 0)) if int(b.get("rank", 0)) > 0 else 99))
-	var rh := 40.0 if results else 50.0
+	var rh := 40.0 if results else 44.0
 	var n := Net.MAX_PLAYERS if not results else list.size()
 	for i in n:
 		var q := Rect2(r.position.x, r.position.y + i * (rh + 6.0), r.size.x, rh)
@@ -3119,7 +3165,7 @@ func _draw_lan_room_side(rx: float) -> void:
 		_btn("lan_map:-1", "‹", Rect2(rx, 222, 52, 36), false, 26)
 		_btn("lan_map:1", "›", Rect2(rx + 236, 222, 52, 36), false, 26)
 		_txt(f_body, "换地图", Vector2(rx + 144, 246), 14, Color(PAPER, 0.75), HORIZONTAL_ALIGNMENT_CENTER)
-		_btn("lan_mode", "模式：%s" % ("自由驾驶" if mode_free else "竞速 3 圈"), Rect2(rx, 264, 176, 36), false, 17)
+		_btn("lan_mode", "模式：%s" % ("自由驾驶" if mode_free else "竞速 %d 圈" % int(room.get("laps", 3))), Rect2(rx, 264, 176, 36), false, 17)
 		if mode_free:
 			_skew(Rect2(rx + 184, 264, 104, 36), Color(1, 1, 1, 0.05))
 			_txt(f_zh, "无道具", Rect2(rx + 184, 264, 104, 36).get_center() + Vector2(4, 6), 15, Color(PAPER, 0.4), HORIZONTAL_ALIGNMENT_CENTER)
@@ -3130,13 +3176,13 @@ func _draw_lan_room_side(rx: float) -> void:
 		_btn("lan_boundary", "禁止出图 " + ("开" if boundary else "关"), Rect2(rx + 148, 306, 140, 34), boundary, 15)
 		_seg("lan_weather", m["weathers"], wi, Rect2(rx, 346, 288, 34))
 	else:
-		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 3 圈"), Vector2(rx + 4, 244), 19, PAPER)
+		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 %d 圈" % int(room.get("laps", 3))), Vector2(rx + 4, 244), 19, PAPER)
 		_txt(f_zh, "天气：%s" % m["weathers"][wi], Vector2(rx + 4, 270), 19, PAPER)
 		var itx := ("道具：开（45 种：导弹、无敌星、瞬移、路障墙…）" if items_on else "道具：关") if not mode_free else "道具：自由驾驶没有道具"
 		_txt_fit(f_zh, itx, Vector2(rx + 4, 296), 17, 288.0, PAPER)
-		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(ChaosTable.EVERY)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
-		_txt(f_body, "禁止出图：" + ("开（10 秒后复位）" if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
-	_txt(f_body, "我的车", Vector2(rx + 144, 370), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
+		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(net.rules().every)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
+		_txt(f_body, "禁止出图：" + ("开（%d 秒后复位）" % int(net.rules().limit) if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
+	_txt(f_body, "我的车", Vector2(rx + 144, 374), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
 	_btn("car:-1", "‹", Rect2(rx, 376, 52, 36), false, 26)
 	_btn("car:1", "›", Rect2(rx + 236, 376, 52, 36), false, 26)
 	_txt(f_num, GameData.cars[Save.car]["name"], Vector2(rx + 144, 402), 24, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
@@ -3258,7 +3304,7 @@ func _draw_lan_wait() -> void:
 				n_ready += 1
 		_txt(f_zh, "等待其他玩家加载地图", box.position + Vector2(28, 46), 28, PAPER)
 		var wm: Dictionary = GameData.MAPS[GameData.map_index(String(net.room.get("map", "")))]
-		_txt(f_body, "%d / %d 已就位 · %s · %s" % [n_ready, net.room.get("players", []).size(), wm["name"], "自由驾驶" if net.room.get("mode", "") == "free" else "竞速 3 圈"], box.position + Vector2(28, 80), 15, Color(PAPER, 0.75))
+		_txt(f_body, "%d / %d 已就位 · %s · %s" % [n_ready, net.room.get("players", []).size(), wm["name"], "自由驾驶" if net.room.get("mode", "") == "free" else "竞速 %d 圈" % int(net.room.get("laps", 3))], box.position + Vector2(28, 80), 15, Color(PAPER, 0.75))
 		_btn("lan_leave", "离开房间", Rect2(box.end.x - 200, box.position.y + 36, 180, 46))
 		lan_banners()
 		return

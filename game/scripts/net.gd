@@ -85,6 +85,7 @@ var notices: Array = []        # 要在界面上提示的文字（反作弊踢�
 var notice_rev := 0            # 房主：notice 的版本号
 var notice_seen := -1          # 客户端：提示过的 notice 版本号（刚加入时把已有的记为看过）
 var self_flagged := false      # 房主自查发现自己的车数据异常（停用本机纪录，v2.13 起关房间，规格13 §4.1）
+const Rules = preload("res://scripts/room_rules.gd")
 var roll_fn: Callable          # 房主抽道具：Items.draw_item（带测试用的 force_next）
 # 房主开挂（规格13 §4）：房主自查 → 关房（_host_cheat_close）；客户端查房主 / 被踢 / 屏蔽表在 HostWatch（host_watch.gd）
 var watch: HostWatch           # 客户端查房主（§4.2）、被房主以反作弊原因踢出（§4.5）
@@ -1038,9 +1039,9 @@ func _relay_info(full: bool) -> Dictionary:
 	var ph := phase()
 	var d := {"phase": ph, "lock": false, "map": String(room.get("map", "")), "mode": String(room.get("mode", "")),
 		"items": bool(room.get("items", false)), "chaos": bool(room.get("chaos", false))}
+	d["laps"] = int(room.get("laps", 3))
 	if full:
 		d["name"] = String(room.get("name", ""))
-		d["laps"] = 3
 		d["max"] = MAX_PLAYERS
 		d["private"] = relay_private
 	return d
@@ -1145,6 +1146,8 @@ func _host_sync_self() -> void:
 		room["players"].append(me)
 	var ch := false
 	for k in ["name", "car", "paint", "plat", "ready", "loaded", "finish_ms", "best_ms", "drift"]:
+		if k == "car" and phase() != "lobby" and rules().car != "":
+			continue
 		if me.get(k) != local[k]:
 			me[k] = local[k]
 			ch = true
@@ -1170,12 +1173,31 @@ func items_on() -> bool:
 func _racing() -> bool:
 	return String(room.get("mode", "")) == "race" and phase() == "race"
 
+func rules() -> Dictionary:
+	return room.get("rules", Rules.DEFAULT)
+
+func host_change_rule(index: int, step: int) -> String:
+	if not is_host() or phase() != "lobby" or abs(step) != 1:
+		return "只能由房主在大厅设置"
+	for peer in peers.values():
+		if not peer.get("rules_v1", false):
+			return "有车手需要更新游戏才能使用高级规则"
+	var error := Rules.change(room, index, step)
+	if error.is_empty():
+		_touch()
+	return error
+
 func host_start() -> bool:
 	if role != Role.HOST or phase() != "lobby":
 		return false
 	race_id += 1
 	room["race"] = race_id
+	var config := rules()
+	if config.sky == 1:
+		room.weather = randi_range(0, 2)
 	for p in room["players"]:
+		if config.car != "":
+			p.car = Rules.assign_car(config.car)
 		p["loaded"] = ""
 		p["finish_ms"] = -1
 		p["best_ms"] = -1
@@ -1403,7 +1425,7 @@ func _notice(text: String) -> void:
 	_touch()
 
 func _summary() -> Dictionary:
-	return {"room": room["room"], "name": room["name"], "host_name": local["name"], "map": room["map"], "mode": room["mode"], "laps": 3,
+	return {"room": room["room"], "name": room["name"], "host_name": local["name"], "map": room["map"], "mode": room["mode"], "laps": int(room.get("laps", 3)),
 		"phase": phase(), "players": room["players"].size(), "max": MAX_PLAYERS, "c": CONTENT, "port": port, "plat": local["plat"], "items": bool(room.get("items", false)), "chaos": bool(room.get("chaos", false))}
 
 func active_racers() -> int:
@@ -1465,6 +1487,8 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 		why = "version"
 	elif room["players"].size() >= MAX_PLAYERS:
 		why = "full"
+	elif (int(room.laps) != 3 or room.has("rules")) and not bool(j.get("rules_v1", false)):
+		why = "rules"
 	elif bool(room.get("boundary_lock", false)) and not bool(j.get("boundary_lock_v1", false)):
 		why = "boundary_lock"
 	var request_key := "%d/%s/%s/%d" % [tok, c, ip, p]
@@ -1488,7 +1512,11 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 		s += 1
 	var hn := Guard.rand_hex64()
 	peers[s] = {"ip": ip, "port": p, "token": tok, "heard": t, "car": {}, "car_t": 0.0, "cn": c, "hn": hn, "key": Guard.session_key(int(room["room"]), c, hn)}
-	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": String(j.get("car", "HeroCar")), "paint": int(j.get("paint", 0)),
+	peers[s]["rules_v1"] = bool(j.get("rules_v1", false))
+	var car_id := String(j.get("car", "HeroCar"))
+	if phase() != "lobby" and rules().car != "":
+		car_id = Rules.assign_car(rules().car)
+	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": car_id, "paint": int(j.get("paint", 0)),
 		"plat": String(j.get("plat", "")), "ready": false, "loaded": "", "ping": 0, "finish_ms": -1, "best_ms": -1, "drift": 0, "rank": 0, "dnf": false, "flag": 0,
 		"spectator": room["mode"] == "race" and phase() != "lobby"})
 	room["players"].sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
@@ -1511,6 +1539,8 @@ func _host_player(j: Dictionary, ip: String, p: int, s: int) -> void:
 	pl["ping"] = int(j.get("ping", pl.get("ping", 0)))
 	var ch := false
 	for k in ["name", "car", "paint", "ready"]:
+		if k == "car" and phase() != "lobby" and rules().car != "":
+			continue
 		if j.has(k):
 			var v = _clean(String(j[k])) if k == "name" else j[k]
 			if k == "paint":
@@ -1541,7 +1571,8 @@ func _finish_bad(s: int, fin: int) -> bool:
 	if track_len <= 0.0 or ac.skip_finish:
 		return false
 	var lmin := track_min if track_min > 0.0 else track_len
-	return fin < 3.0 * lmin / (_top_ms(s) * 1.12) * 1000.0 or ac.recent_dist(s, now()) < 3.0 * track_len - 300.0
+	var laps := float(room.get("laps", 3))
+	return fin < laps * lmin / (_top_ms(s) * 1.12) * 1000.0 or ac.recent_dist(s, now()) < laps * track_len - 300.0
 
 func _host_car(pl: PackedByteArray, s: int) -> void:
 	if bool(_player(s).get("spectator", false)):
@@ -1817,7 +1848,7 @@ func _item_check(s: int, j: Dictionary) -> String:
 				var rp: Vector3 = rec["pos"]
 				if Vector2(rp.x - bp.x, rp.y - bp.y).length() >= 12.0:
 					return "离箱子太远"
-			if now() - float(last_pick.get("%d/%d" % [s, box], -1e9)) < 4.5:
+			if now() - float(last_pick.get("%d/%d" % [s, box], -1e9)) < 4.5 / float(Rules.REFRESH[rules().refresh]):
 				return "这个箱子刚捡过"
 			return ""
 		"use":
@@ -1941,7 +1972,7 @@ func _host_item(s: int, j: Dictionary, raw: PackedByteArray) -> bool:
 			if roll_fn.is_valid():
 				item = String(roll_fn.call(rk, n, s, box))
 			else:
-				item = Items.roll_item(rk, n, randf(), box)
+				item = Items.roll_item(rk, n, randf(), box, rules().weights)
 			var old := String(held_by.get(s, ""))
 			if old != "":
 				log_line("reroll slot=%d 账本里的 %s 作废（give 丢了），换箱子 / 超过 %d 秒重抽 box=%d" % [s, old, int(REGIVE_S), box])
@@ -2120,7 +2151,7 @@ func _chaos_tick(t: float) -> void:
 		_item_rain(t)
 	_bomb_tick(t)
 	n214.box_tick(t)                              # 活体道具箱（规格14 §8.7 98）
-	var every := chaos_every if chaos_every > 0.0 else ChaosTable.EVERY
+	var every := chaos_every if chaos_every > 0.0 else float(rules().every)
 	var lead := chaos_delay_ms / 1000.0 if chaos_delay_ms >= 0 else ChaosTable.ROULETTE
 	if _chaos_next_t <= 0.0:
 		_chaos_next_t = go_time + every
@@ -2413,7 +2444,7 @@ func _item_rain(t: float) -> void:
 		if not _in_race(s) or String(held_by.get(s, "")) != "":
 			continue
 		var rk := clampi(int(p.get("rank", 1)), 1, maxi(1, n))
-		var item := String(roll_fn.call(rk, n, s)) if roll_fn.is_valid() else Items.roll_item(rk, n, randf())
+		var item := String(roll_fn.call(rk, n, s)) if roll_fn.is_valid() else Items.roll_item(rk, n, randf(), -1, rules().weights)
 		held_by[s] = item
 		rain_gave[s] = item
 		_item_seq += 1
@@ -2588,7 +2619,7 @@ func _client_tick(t: float, dt: float) -> void:
 			return
 		if t - last_join >= 0.3:
 			last_join = t
-			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true}, Guard.k0())
+			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true}, Guard.k0())
 		if approval_until > 0.0:
 			if t >= approval_until:
 				_end("等待房主同意超时，可以重新申请")
@@ -2661,6 +2692,8 @@ func _client_join_result(j: Dictionary, from_ip := "") -> void:
 			_end("房主拒绝了你的加入申请")
 		"approval_busy":
 			_end("房主正在处理其他申请，请稍后再试")
+		"rules":
+			_end("房主使用了高级规则，请更新游戏后再加入")
 		"boundary_lock":
 			_end("房主开启了禁止出图，请更新游戏后再加入")
 		"full":
@@ -2735,6 +2768,9 @@ func _client_state(j: Dictionary) -> void:
 	for s in tracks.keys():
 		if not keep.has(s):
 			tracks.erase(s)
+	j["laps"] = clampi(int(j.get("laps", 3)), 1, 10)
+	if j.has("rules"):
+		j.rules = Rules.decode(j.rules)
 	room = j
 
 # ------------------------------------------------------------------ 本地玩家

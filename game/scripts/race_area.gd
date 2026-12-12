@@ -41,7 +41,7 @@ func clear_return_point() -> void:
 func out_left() -> float:
 	return maxf(0.0, out_duration - out_t) if out_active else -1.0
 
-func tick(dt: float, car: Car, w: World, boundary_lock := false, free_map := false) -> String:
+func tick(dt: float, car: Car, w: World, boundary_lock := false, free_map := false, limit_seconds := LOCK_OUT_S) -> String:
 	var cp: Checkpoints = w.track.cp if (w != null and w.track != null) else null
 	if cp == null:
 		car.in_water = false
@@ -87,7 +87,7 @@ func tick(dt: float, car: Car, w: World, boundary_lock := false, free_map := fal
 	out_active = out_m > 0.0 or off_track
 	track_countdown = out_active and boundary_lock and not free_map
 	if out_active:
-		out_duration = LOCK_OUT_S if boundary_lock else OUT_S
+		out_duration = limit_seconds if boundary_lock else OUT_S
 		out_t += dt
 		if out_t >= out_duration:
 			return "out"

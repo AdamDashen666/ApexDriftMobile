@@ -371,7 +371,7 @@ func tick(dt: float, ghost: bool) -> void:
 			continue
 		var bp: Vector3 = b["pos"]
 		if Vector2(p.x - bp.x, p.z - bp.z).length() < BOX_R and absf(p.y - (bp.y - 1.0)) < 3.0:
-			b["t"] = BOX_RESPAWN       # 只在本机消失 5 秒
+			b["t"] = BOX_RESPAWN / float(Net.Rules.REFRESH[net.rules().refresh]) if net != null else BOX_RESPAWN
 			_pick(i)
 	_prev_pos = p
 
@@ -406,28 +406,30 @@ func draw_item(rank: int, n: int, slot := -1, box := -1) -> String:
 		seq_i += 1
 		if ItemTable.find(s).has("id"):
 			return s
-	return roll_item(rank, n, rng.randf(), box)
+	return roll_item(rank, n, rng.randf(), box, net.rules().weights if net != null else {})
 
 # 按名次 r（共 n 人）抽（规格13 §1.1）：f = (r − 1) / max(1, n − 1)，0 = 第一、1 = 最后；权重 = a + b·f（负数按 0）；u 是 [0, 1) 的随机数
-static func roll_item(rank: int, n: int, u: float, box := -1) -> String:
+static func roll_item(rank: int, n: int, u: float, box := -1, weights := {}) -> String:
 	var first_row := box >= 0 and box < 4
 	if first_row:
-		if u < 0.25:
+		var factor := float(weights.get("zipline", 1.0))
+		var chance := factor / (3.0 + factor)
+		if u < chance:
 			return "zipline"
-		u = (u - 0.25) / 0.75
+		u = (u - chance) / (1.0 - chance)
 	var f := float(rank - 1) / maxf(1.0, float(n - 1))
 	var tot := 0.0
 	for e in ItemTable.ITEMS:
 		if first_row and e["id"] == "zipline":
 			continue
 		var w: Array = e["w"]
-		tot += maxf(0.0, float(w[0]) + float(w[1]) * f)
+		tot += maxf(0.0, float(w[0]) + float(w[1]) * f) * float(weights.get(e.id, 1.0))
 	var r := u * tot
 	for e in ItemTable.ITEMS:
 		if first_row and e["id"] == "zipline":
 			continue
 		var w2: Array = e["w"]
-		var x := maxf(0.0, float(w2[0]) + float(w2[1]) * f)
+		var x := maxf(0.0, float(w2[0]) + float(w2[1]) * f) * float(weights.get(e.id, 1.0))
 		if x <= 0.0:
 			continue
 		r -= x

@@ -1474,7 +1474,7 @@ func _chute_tick(now: float, dt: float) -> void:
 		if age > 0.3 and car.linear_velocity.y <= 0.0 and car.grounded < 2:
 			_chute = 1
 			_chute_t = now
-			car.gravity_scale = _f("gravity", 0.12)
+			car.gravity_scale = car.room_gravity * _f("gravity", 0.12)
 			car.cx_sink = _f("max_sink", 3.0)
 			_st("chute")
 		elif car.grounded < 2 and tr != null and not car.locked:
@@ -1488,7 +1488,7 @@ func _chute_tick(now: float, dt: float) -> void:
 		_chute = 2
 		_chute_t = now
 		_chute_pos = car.visual_xf().origin
-		car.gravity_scale = 1.0
+		car.gravity_scale = car.room_gravity
 		car.cx_sink = 0.0
 		return
 	# 下沉最快 max_sink 在 Car 的物理步里限（cx_sink）；这里每帧只改水平速度

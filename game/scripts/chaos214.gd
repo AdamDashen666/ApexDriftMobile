@@ -650,7 +650,7 @@ func begin(eid: String, e: Dictionary) -> void:
 				_view_begin(id)
 		"underwater":
 			if mine:
-				car.gravity_scale = _f("gravity", 0.5)   # 只改这辆车自己的重力倍率
+				car.gravity_scale = car.room_gravity * _f("gravity", 0.5)   # 只改这辆车自己的重力倍率
 				car.cx_sink = _f("max_sink", 5.0)
 				car.cx_top = _f("top", 0.75)
 				car.cx_acc = _f("acc", 0.8)

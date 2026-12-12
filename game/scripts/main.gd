@@ -752,7 +752,7 @@ func _ground_y(p: Vector3, above: float, below: float) -> float:
 # 规格14 §1.7（所有模式都判）：出界 5 秒倒计时 / 越出 hard_m 立即、落水（低于水面 0.5 m 连续 1 秒）、掉落（低于 floor_z 或脚下地形 5 m）→ 复位。
 # 水的阻力一直加（car.in_water）；测试脚本直接控车（external）时不自动复位（测试自己摆车），除非打开 area_force
 func _area_tick(dt: float) -> void:
-	var why: String = area.tick(dt, car, world, net_on() and bool(net.room.get("boundary_lock", false)), free_map())
+	var why: String = area.tick(dt, car, world, net_on() and bool(net.room.get("boundary_lock", false)), free_map(), float(net.rules().limit) if net_on() else 10.0)
 	if why != "" and (not external or area_force):
 		_auto_reset(why)
 
@@ -1167,6 +1167,10 @@ func _on_action(id: String) -> void:
 			cam.snap()
 		"watch_auto":
 			watch_auto = not watch_auto
+		"lan_rules":
+			ui.rule_page = v
+		"rule_more", "rule_less":
+			ui.lan_show(net.host_change_rule(v, 1 if p[0] == "rule_more" else -1))
 		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos", "lan_boundary", "lan_join_approve", "lan_join_refuse":
 			_lan_action(p[0], v)
 		"set_hap":
@@ -1569,10 +1573,20 @@ func net_leave() -> void:
 	net.browse_again()
 	ui.screen = "lan"
 
+func _restore_room_car() -> void:
+	if world != null and loaded_map >= 0 and loaded_map < Save.weather.size() and world.weather_i != int(Save.weather[loaded_map]):
+		world.set_weather(int(Save.weather[loaded_map]))
+		_light_fx()
+	if car == null:
+		return
+	car.room_gravity = 1.0
+	car.gravity_scale = 1.0
+	if car.info.get("id") != GameData.cars[Save.car].id:
+		car.set_car(Save.car, int(Save.paints[Save.car]))
+
 func _net_cleanup() -> void:
+	_restore_room_car()
 	_stop_watch()
-	if cam != null:
-		cam.spectator = null
 	if cam != null:
 		cam.car = car
 	for s in puppets:
@@ -1657,13 +1671,22 @@ func _tick_net(dt: float) -> void:
 			_net_load(mi)
 			net_seen = ph
 			return
+		var w := clampi(int(room.get("weather", 0)), 0, 2)
+		if net.rules().sky == 2 and ph in ["race", "free"]:
+			w = (w + floori(maxf(0.0, Net.now() - net.go_time) / 45.0)) % 3
+		if ph != "results" and world.weather_i != w:
+			world.set_weather(w)
+			_light_fx()
 		if not net_placed:
-			var w := clampi(int(room.get("weather", 0)), 0, 2)
-			if int(Save.weather[mi]) != w:
-				Save.weather[mi] = w
-				world.set_weather(w)
-				_light_fx()
 			goto_menu()
+			var config := net.rules()
+			if config.car != "":
+				var chosen := String(net._player(net.slot).get("car", ""))
+				for i in GameData.cars.size():
+					if GameData.cars[i].id == chosen and car.info.id != chosen:
+						car.set_car(i, int(Save.paints[Save.car]))
+			car.room_gravity = Net.Rules.GRAVITY[config.gravity]
+			car.gravity_scale = car.room_gravity
 			_net_place(net.slot)
 			net_placed = true
 			net.set_loaded(String(room["map"]))
@@ -1761,6 +1784,7 @@ func _net_load(mi: int) -> void:
 	net_loading = false
 
 func _net_enter_room() -> void:
+	_restore_room_car()
 	# 一局结束（房主返回房间）：车回展示位，界面回房间
 	for s in puppets:
 		puppets[s].queue_free()
@@ -1817,7 +1841,7 @@ func _net_begin(race: bool) -> void:
 	if trees != null:
 		trees.restore_all()
 	score.reset()
-	score.laps_total = 3 if race else 0
+	score.laps_total = int(net.room.get("laps", 3)) if race else 0
 	# HUD 按模式显示（联机竞速 = 三圈竞速，自由驾驶 = 自由漂移，同 UE）
 	cur_mode = 2 if race else 0
 	auto_session = false
@@ -1878,7 +1902,7 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 		pz.name_tag = String(want[s].get("name", ""))
 		# 对方带联机幽灵位（第 1 字节 bit0）或幽灵道具位（第 59 字节 bit5）：关掉和他的碰撞
 		var rec: Dictionary = smp["rec"]
-		pz.apply(smp, dt, not local_ghost and (int(rec["flags"]) & Net.F_GHOST) == 0 and (int(rec.get("fx", 0)) & 32) == 0)
+		pz.apply(smp, dt, net.rules().solid and not local_ghost and (int(rec["flags"]) & Net.F_GHOST) == 0 and (int(rec.get("fx", 0)) & 32) == 0)
 
 func _on_bump(strength: float, pos: Vector3) -> void:
 	car.bump_launch(strength, pos)     # 高速互撞起飞（规格 §3）
