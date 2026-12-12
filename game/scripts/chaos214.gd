@@ -699,8 +699,9 @@ func end(immediate: bool) -> void:
 # 全部停掉（clear_all）
 func clear() -> void:
 	end(true)
-	view_reset()
+	# 先结束海啸水花，再根据水花强度刷新全屏叠层。
 	b.clear()
+	view_reset()
 	for e in _icons:
 		var nd: Node3D = (e as Dictionary)["n"]
 		nd.visible = false

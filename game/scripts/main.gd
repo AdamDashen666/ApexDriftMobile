@@ -1307,6 +1307,7 @@ func watch_title() -> String:
 var puppets := {}
 var net_was := false
 var net_placed := false
+var net_ready_frame := 0
 var net_run := false
 var net_done := false
 var net_race := -1
@@ -1704,8 +1705,11 @@ func _tick_net(dt: float) -> void:
 			car.gravity_scale = car.room_gravity
 			_net_place(net.slot)
 			net_placed = true
-			net.set_loaded(String(room["map"]))
+			# 首次绘制赛道、道具及对手时可能编译管线。先让渲染线程处理两帧，再通知房主。
+			net_ready_frame = Engine.get_process_frames() + 2
 			ui.screen = "lanwait"
+		if net.local.loaded == "" and (ph != "loading" or Engine.get_process_frames() >= net_ready_frame):
+			net.set_loaded(String(room["map"]))
 		if net.spectating_round():
 			car.locked = true
 			ui.screen = "lanwait"
@@ -1739,13 +1743,13 @@ func _tick_net(dt: float) -> void:
 		net.set_item_boxes(Items.box_points(world.track))
 	# 本地车上报
 	var ghost := st == St.COUNT or st == St.PAUSE or st == St.MENU or Net.now() < ghost_until or net_done
-	# 道具：竞速且房主开了道具时，从倒计时到冲线
-	var want_items := net.items_on() and net_run and not net_done and (ph == "countdown" or ph == "race")
+	# 道具：竞速且房主开了道具时，加载时预热，倒计时到冲线期间更新
+	var want_items := net.items_on() and net_placed and not net_done and ph in ["loading", "countdown", "race"]
 	if want_items and not items.on:
 		items.start(world.track)
 	elif not want_items and items.on:
 		items.stop()
-	if items.on:
+	if items.on and ph != "loading":
 		items.tick(dt, ghost or st != St.PLAY)
 	if net_placed and ph != "lobby":
 		var fl := 0

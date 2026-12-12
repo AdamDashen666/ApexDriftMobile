@@ -3183,10 +3183,9 @@ func _draw_lan_room_side(rx: float) -> void:
 		_txt_fit(f_zh, itx, Vector2(rx + 4, 296), 17, 288.0, PAPER)
 		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(net.rules().every)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
 		_txt(f_body, "禁止出图：" + ("开（%d 秒后复位）" % int(net.rules().limit) if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
-	_txt(f_body, "我的车", Vector2(rx + 144, 374), 12, Color(PAPER, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
-	_btn("car:-1", "‹", Rect2(rx, 376, 52, 36), false, 26)
-	_btn("car:1", "›", Rect2(rx + 236, 376, 52, 36), false, 26)
-	_txt(f_num, GameData.cars[Save.car]["name"], Vector2(rx + 144, 402), 24, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	_btn("car:-1", "‹", Rect2(rx, 385, 52, 30), false, 24)
+	_btn("car:1", "›", Rect2(rx + 236, 385, 52, 30), false, 24)
+	_txt(f_num, GameData.cars[Save.car]["name"], Vector2(rx + 144, 407), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	var label := ("开始自由驾驶" if mode_free else "开始比赛") if net.is_host() else ("取消准备" if net.local["ready"] else "准备")
 	_btn("lan_start", label, Rect2(rx, 420, 288, 56), net.is_host() or not net.local["ready"], 28)
 	var sub := ("%d 人 · %s" % [net.room.get("players", []).size(), m["name"]]) if net.is_host() else "准备好了告诉房主"

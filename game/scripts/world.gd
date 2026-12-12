@@ -48,6 +48,7 @@ const LEAF_A2C_R := 0.0
 var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
 var _tree_lod_used := 0.0
+var _near_instances := {}  # 只保留上次近景里的静态变换和颜色，按树的序号复用
 var tree_hidden := {}                   # 规格15 §5 撞断了藏起来的树（tree_data 序号 -> true；tree_break.gd 管）：近处低模不画、中格 impostor 里缩成 0
 var _mid_cells := {}                    # 中格 Vector2i -> [MultiMeshInstance3D, 树的序号表]（藏树时找实例）
 var ff_from := 0                        # v2.15 规格15 §7：trees.bin 里远处补种的树从第几棵起（map.json 的 trees_ff_from；没写 = 全是原来的树）
@@ -670,6 +671,7 @@ func _trees(dir: String) -> void:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
 	_imp_rect = rect
 	tree_hidden.clear()
+	_near_instances.clear()
 	_mid_cells.clear()
 	var mids := {}
 	var fars := {}
@@ -798,7 +800,7 @@ func _tree_update(cam: Vector3, force := false) -> void:
 	if tree_data.is_empty() or not cam.is_finite():
 		return
 	var lod := tree_lod * _lod_k()
-	if not force and cam.distance_to(tree_c) < TREE_STEP and is_equal_approx(lod, _tree_lod_used):
+	if not force and cam.distance_squared_to(tree_c) < TREE_STEP * TREE_STEP and is_equal_approx(lod, _tree_lod_used):
 		return
 	tree_c = cam
 	_tree_lod_used = lod
@@ -806,6 +808,9 @@ func _tree_update(cam: Vector3, force := false) -> void:
 	# 树叶用 alpha-to-coverage 的内圈（leaf_a2c_r > 0 时；重选时离镜头 leaf_a2c_r + TREE_STEP 以内，所以镜头到下次重选前 leaf_a2c_r 内一直是它），外圈 alpha scissor
 	var ra := leaf_a2c_r + TREE_STEP if leaf_a2c_r > 0.0 else INF
 	var lists := {}
+	var next_instances := {}
+	var radius_sq := r * r
+	var inner_sq := ra * ra
 	for cx in range(floori((cam.x - r) / TREE_IDX), floori((cam.x + r) / TREE_IDX) + 1):
 		for cz in range(floori((cam.z - r) / TREE_IDX), floori((cam.z + r) / TREE_IDX) + 1):
 			var key := Vector2i(cx, cz)
@@ -816,10 +821,10 @@ func _tree_update(cam: Vector3, force := false) -> void:
 					continue
 				var b: int = t * 8
 				var p := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
-				var d := p.distance_to(cam)
-				if d < r:
+				var d := p.distance_squared_to(cam)
+				if d < radius_sq:
 					# 键 = (树种 × 4 + 象限) × 2 + 外圈
-					var qk := (int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)) * 2 + int(d >= ra)
+					var qk := (int(tree_data[b + 5]) * 4 + int(p.x >= cam.x) + 2 * int(p.z >= cam.z)) * 2 + int(d >= inner_sq)
 					if not lists.has(qk):
 						lists[qk] = []
 					lists[qk].append(t)
@@ -845,11 +850,19 @@ func _tree_update(cam: Vector3, force := false) -> void:
 		if mm.instance_count < l.size():
 			mm.instance_count = maxi(64, nearest_po2(l.size()))
 		for q in l.size():
-			var b: int = l[q] * 8
-			var sc := tree_data[b + 4]
-			mm.set_instance_transform(q, Transform3D(Basis(Vector3.UP, -tree_data[b + 3]).scaled(Vector3(sc, sc, sc)), Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])))
-			mm.set_instance_custom_data(q, _tint(sp, int(tree_data[b + 6]), fposmod(tree_data[b] * 0.37 + tree_data[b + 1] * 0.71, 1.0)))
+			var id: int = l[q]
+			var instance: Variant = _near_instances.get(id)
+			if instance == null:
+				var b := id * 8
+				var basis := Basis(Vector3.UP, -tree_data[b + 3]).scaled(Vector3.ONE * tree_data[b + 4])
+				var origin := Vector3(tree_data[b], tree_data[b + 2], tree_data[b + 1])
+				var tint := _tint(sp, int(tree_data[b + 6]), fposmod(origin.x * 0.37 + origin.z * 0.71, 1.0))
+				instance = [Transform3D(basis, origin), tint]
+			next_instances[id] = instance
+			mm.set_instance_transform(q, instance[0])
+			mm.set_instance_custom_data(q, instance[1])
 		mm.visible_instance_count = l.size()
+	_near_instances = next_instances
 	if imp_mid != null:
 		imp_mid.set_shader_parameter("near_c", cam)
 		imp_mid.set_shader_parameter("near_r", r)

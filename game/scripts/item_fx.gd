@@ -655,7 +655,9 @@ func _bolt_mesh() -> ArrayMesh:
 			st.add_vertex(b - w)
 	return st.commit()
 
-# 预热（Items.start，倒计时里）：每种画面在镜头前很小地画 2 帧，让着色器在载入时编好
+var _warmup_box: MeshInstance3D
+
+# 预热（Items.start，载入时）：每种画面在镜头前很小地画 2 帧，让着色器在载入时编好
 func warmup(box_mesh: Mesh, box_mat: Material) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
@@ -680,6 +682,7 @@ func warmup(box_mesh: Mesh, box_mat: Material) -> void:
 			n2.global_transform = Transform3D(tiny, at)
 			n2.visible = true
 	var bx := MeshInstance3D.new()
+	_warmup_box = bx
 	bx.mesh = box_mesh
 	bx.material_override = box_mat
 	bx.top_level = true
@@ -690,6 +693,10 @@ func warmup(box_mesh: Mesh, box_mat: Material) -> void:
 	spark(at, Vector3.ZERO, Color(0.01, 0.01, 0.01), 0.01, 0.1)
 	for _f in 2:
 		await get_tree().process_frame
+		# 快速退房重进时，上一局的协程不能释放新一局借用的特效。
+		if _warmup_box != bx:
+			return
+	_warmup_box = null
 	for n in used:
 		release(n)
 	for st in _sets:
@@ -700,6 +707,9 @@ func warmup(box_mesh: Mesh, box_mat: Material) -> void:
 	_over.visible = false
 
 func clear() -> void:
+	if is_instance_valid(_warmup_box):
+		_warmup_box.queue_free()
+	_warmup_box = null
 	for k in _pools:
 		for nd in _pools[k]:
 			release(nd)

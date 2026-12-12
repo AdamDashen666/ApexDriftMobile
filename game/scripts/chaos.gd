@@ -2231,6 +2231,7 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			# 冰冻别人：冰块跟着那辆傀儡
 			_apply(c, id, [1])
 			await _frames(m, 3)
+			await _visual_frame(m)
 			var on_fake: bool = c._ice.visible and c._ice.global_position.distance_to(_fake.global_position) < 2.0 and not car.cx_frozen
 			await _shot(m, shots, id)
 			_msg = "1 秒内（全油门满舵）挪了 %.3f m、最高 %.1f km/h，冰块 %s；到时后 1 秒开到 %.0f km/h；冰冻别人时冰块套在那辆傀儡上 %s" % [moved, float(r["vmax"]), ice_on, float(r2["vend"]), on_fake]
@@ -2545,6 +2546,7 @@ static func _case(m, c: Chaos, id: String, shots: String) -> String:
 			var want := 2.5 if id == "giant" else 0.45
 			_apply(c, id, [0, 1])
 			await _frames(m, 3)
+			await _visual_frame(m)
 			var s_self := car.vis.global_transform.basis.x.length()
 			var s_fake := _fake.vis.scale.x
 			var box_ok := _car_box_ok(car)
@@ -2684,6 +2686,11 @@ static func _neutral(m, c: Chaos, strict := true) -> String:
 	return ", ".join(bad)
 
 # ---- 测试小工具
+# 一帧可能补跑多步物理。等 _process 更新车身与特效后再读画面状态。
+static func _visual_frame(m) -> void:
+	await m.get_tree().process_frame
+	await m.get_tree().process_frame
+
 static func _frames(m, n: int) -> void:
 	for i in n:
 		await m.get_tree().physics_frame
