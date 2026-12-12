@@ -1591,7 +1591,7 @@ func net_leave() -> void:
 	ui.screen = "lan"
 
 func _restore_room_car() -> void:
-	if world != null and loaded_map >= 0 and loaded_map < Save.weather.size() and world.weather_i != int(Save.weather[loaded_map]):
+	if world != null and loaded_map >= 0 and loaded_map < Save.weather.size() and (world.blend_sample >= 0 or world.weather_i != int(Save.weather[loaded_map])):
 		world.set_weather(int(Save.weather[loaded_map]))
 		_light_fx()
 	if car == null:
@@ -1689,11 +1689,12 @@ func _tick_net(dt: float) -> void:
 			net_seen = ph
 			return
 		var w := clampi(int(room.get("weather", 0)), 0, 2)
-		if net.rules().sky == 2 and ph in ["race", "free"]:
-			w = (w + floori(maxf(0.0, Net.now() - net.go_time) / 45.0)) % 3
-		if ph != "results" and world.weather_i != w:
-			world.set_weather(w)
-			_light_fx()
+		if ph != "results":
+			var cycle: bool = net.rules().sky == 2 and ph in ["race", "free"]
+			var elapsed := maxf(0.0, Net.now() - net.go_time) if cycle else 0.0
+			if world.room_weather(w, elapsed):
+				_light_fx()
+			fx.wet = world.wx.wet
 		if not net_placed:
 			goto_menu()
 			var config := net.rules()

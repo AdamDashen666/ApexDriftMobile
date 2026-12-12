@@ -1319,7 +1319,56 @@ func moved_props() -> int:
 	return c
 
 # ------------------------------------------------------------------ 天气
+var blend_sample := -1
+var _weather_materials := {}
+
+# 和 Windows 共用 45 秒周期、前后各 4 秒、20 Hz。先用雾遮住天空贴图的切换。
+func room_weather(base: int, elapsed: float) -> bool:
+	var step := floori(elapsed / 45.0)
+	var index := (base + step) % 3
+	var phase := elapsed - step * 45.0
+	var before := phase >= 41.0
+	var blending := before or (step > 0 and phase < 4.0)
+	var changed := weather_i != index or (not blending and blend_sample != -1)
+	if changed:
+		set_weather(index)
+	if not blending:
+		return changed
+	var sample := floori((phase - 41.0 if before else phase + 4.0) * 20.0)
+	if sample == blend_sample:
+		return changed
+	blend_sample = sample
+	var t := smoothstep(0.0, 160.0, float(sample))
+	var first := index if before else (index + 2) % 3
+	var last := (first + 1) % 3
+	var a := GameData.weather(map_id, first)
+	var b := GameData.weather(map_id, last)
+	for key in ["color", "energy", "ambient", "fog", "fog_d", "wet", "snow", "spots", "exposure", "petals"]:
+		wx[key] = lerp(a[key], b[key], t)
+	var p := deg_to_rad(lerpf(a.pitch, b.pitch, t))
+	var y := lerp_angle(deg_to_rad(a.yaw), deg_to_rad(b.yaw), t)
+	sun.look_at_from_position(Vector3.ZERO, Vector3(cos(p) * cos(y), sin(p), cos(p) * sin(y)), Vector3.UP)
+	sun.light_color = wx.color
+	_chaos_env()
+	env.fog_sky_affect = maxf(cx_fog_k, 4.0 * t * (1.0 - t))
+	env.tonemap_exposure = float(wx.exposure) * (1.0 if Gfx.on and Gfx.tone == Gfx.TONE_AGX else 0.8)
+	var emit := lerpf(a.get("emit", 2.2 if a.night else 0.35), b.get("emit", 2.2 if b.night else 0.35), t)
+	mats["Prop"].set_shader_parameter("emit", emit)
+	mats["Far"].set_shader_parameter("haze_col", wx.fog)
+	for key in _weather_materials:
+		for mat in _weather_materials[key]:
+			mat.set_shader_parameter(key, emit if key == &"lights_on" else wx[key])
+	if snow == null and float(wx.snow) > 0.0:
+		_snow()
+	_snow_count()
+	var ra := Gfx.real_look(map_id, first, a)
+	var rb := Gfx.real_look(map_id, last, b)
+	real_fx.blend_rain(ra, rb, t)
+	return changed
+
 func set_weather(idx: int) -> void:
+	blend_sample = -1
+	_weather_materials.clear()
 	weather_i = idx
 	wx = GameData.weather(map_id, idx)
 	var p := deg_to_rad(wx["pitch"])
@@ -1383,6 +1432,10 @@ func _mat_param(param: StringName, v: float) -> void:
 		for u in sm.shader.get_shader_uniform_list():
 			if StringName(String((u as Dictionary).get("name", ""))) == param:
 				sm.set_shader_parameter(param, v)
+				if param in [&"wet", &"snow", &"spots", &"lights_on"]:
+					if not _weather_materials.has(param):
+						_weather_materials[param] = []
+					_weather_materials[param].append(sm)
 				break
 
 # 规格15 写实化（real_fx.gd）：云影、雨丝、暗角、楼窗室内。换天气、换画质、掉帧兜底、换调色时重设（不在 _post 里调：随机效果过渡时每帧调 _post）

@@ -72,6 +72,9 @@ func _rain_count(q: int) -> int:
 		n = int(n * 1.25)
 	return n
 
+func blend_rain(a: Dictionary, b: Dictionary, t: float) -> void:
+	_rain_setup(lerpf(a.rain, b.rain, t), a.rain_wind.lerp(b.rain_wind, t), world.quality)
+
 func _rain_setup(amount: float, wind: Vector2, q: int) -> void:
 	_rain_want = clampf(amount, 0.0, 1.0)
 	if _rain_want <= 0.0:
