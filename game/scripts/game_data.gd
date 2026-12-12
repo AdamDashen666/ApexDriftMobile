@@ -26,6 +26,8 @@ const MAPS := [
 	{"id": "HoshishioBay", "name": "星汐湾", "en": "HOSHISHIO BAY", "region": "日本 · 太平洋港湾城市", "seal": "港", "tag": "霓虹街区、环形匝道上高架、跨海斜拉桥与海底隧道", "km": "6.2", "diff": 3, "accent": Color(1.0, 0.25, 0.64),
 		"weathers": ["星夜霓虹", "雨夜", "蓝调黄昏"], "wdesc": ["晴夜银河与满城灯火", "湿路倒映霓虹，抓地不受影响", "天色深蓝，楼灯初上"], "wicon": ["moon", "rain", "sunset"],
 		"guide": true},   # 规格15 §4：车前路面上画路线引导箭头（route_guide.gd；城市图路口多、不好认路）
+	{"id": "AkaneWind", "name": "赤岬风场", "en": "AKANE WINDWAY", "region": "日本 · 西海岸", "seal": "风", "tag": "飞越海上风电场，在红白护栏之间连续折返", "km": "3.3", "diff": 3, "accent": Color(1.0, 0.4, 0.14),
+		"weathers": ["金色海峡", "雨夜风塔", "海上晴日"], "wdesc": ["落日映照风塔与远山", "桥面映着夜色，抓地不受影响", "晴空下的海上长桥"], "wicon": ["sunset", "moon", "sun"]},
 ]
 
 # 名称, 线性颜色, 金属感, 粗糙度, 色块
@@ -122,7 +124,7 @@ static func weather(map_id: String, idx: int) -> Dictionary:
 					w.merge({"pitch": -14.0, "yaw": -150.0, "color": Color(1.0, 0.62, 0.34), "energy": 1.5, "sky": "MomijiSunset", "fog": Color(0.62, 0.50, 0.46), "fog_d": 0.00010, "exposure": 1.15, "ambient": 1.15, "petals": 0.8, "warm": 0.7}, true)
 				_:
 					w.merge({"pitch": -36.0, "yaw": 30.0, "color": Color(1.0, 0.93, 0.82), "energy": 1.6, "sky": "MomijiClear", "fog": Color(0.56, 0.66, 0.82), "fog_d": 0.00007, "petals": 0.7}, true)
-		"KuroshioCircuit":
+		"KuroshioCircuit", "AkaneWind":
 			match idx:
 				1:
 					w.merge({"pitch": -32.0, "yaw": -45.0, "color": Color(0.45, 0.62, 1.0), "energy": 0.32, "sky": "KuroNight", "sky_gain": 1.0, "ambient": 2.2, "fog": Color(0.05, 0.09, 0.18), "fog_d": 0.0007, "exposure": 1.35, "wet": 0.7, "night": true, "petals": 0.0}, true)

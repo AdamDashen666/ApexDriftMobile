@@ -11,7 +11,7 @@ static func kit_for(id: String) -> int:
 	return clampi(int(value), 0, 1023) if value is int else 0
 
 static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 每辆车的漆色，长度 = 车数（fit_paints 按 cars.json 补齐）；默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
-static var weather: Array = [0, 0, 0, 0, 0, 0]   # 每张图的天气序号，按 GameData.MAPS 的下标，长度 = 地图数（fit_weather 补齐；v2.13 的存档只有 4 张图）
+static var weather: Array = [0, 0, 0, 0, 0, 0, 0]   # 每张图的天气序号，按 GameData.MAPS 的下标，长度 = 地图数（fit_weather 补齐；v2.13 的存档只有 4 张图）
 static var mode := 0
 static var assist := 0
 static var steer_mode := 0       # 0 滑动 1 按键 2 重力感应

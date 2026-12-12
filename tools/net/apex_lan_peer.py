@@ -146,7 +146,7 @@ if not FX_BITS:
     FX_BITS = {1: (4.5, ["nitro"]), 2: (11.5, ["shield"])}
 # 车型极速（km/h），和移动版 cars.json / UE 车表一致（v2.13 车辆平衡，规格13 §5；v2.14 新车 4 辆，规格14 §6）；查不到按 400
 CAR_TOP_KMH = {"HeroCar": 368.0, "Goblin": 375.0, "Agunta": 360.0, "Saetta": 350.0, "Falco": 305.0, "Boreas": 355.0, "Kestrel": 335.0,
-               "Tsubame": 318.0, "Typhon": 371.0, "Sperber": 373.0, "Ogre": 330.0}
+               "Tsubame": 318.0, "Typhon": 371.0, "Sperber": 373.0, "Ogre": 330.0, "Vesper": 364.0}
 VIRTUAL_NIC = ("vethernet", "vmware", "virtualbox", "vboxnet", "hyper-v", "docker", "wsl", "npcap", "loopback", "tap", "tun", "utun",
                "ppp", "ipsec", "zerotier", "tailscale", "clash", "meta", "mihomo", "awdl", "llw", "bridge", "vmnet")
 # 蜂窝数据网卡（iOS pdp_ip、安卓 rmnet / ccmni、电脑 wwan）：不扫、不广播、不当本机地址（运营商内网，扫了没用还费流量）
