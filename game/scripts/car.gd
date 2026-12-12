@@ -432,7 +432,32 @@ static func _left(end_ms: int) -> float:
 # ------------------------------------------------------------------ 外观
 var room_gravity := 1.0
 
+# 四个受力方向单独累计，车轮、碰撞盒和轮胎抓地仍取物理车身。
+const FX_COLLISION := 64
+var _crush := Vector4.ZERO
+var _crush_shift := Vector3.ZERO
+var _last_body_hit := -10.0
+
+func record_impact(at: Vector3, speed_ms: float) -> void:
+	var now := Net.now()
+	if locked or speed_ms < 4.5 or now - _last_body_hit < 0.25 or body_mesh == null:
+		return
+	_last_body_hit = now
+	var point := to_local(at)
+	var side := (0 if point.x > 0 else 1) if absf(point.x) > 2.0 * absf(point.z) else (2 if point.z > 0 else 3)
+	_crush[side] = minf(0.028, _crush[side] + 0.002 * (speed_ms - 2.0))
+	_crush_shift = Vector3(_crush.y - _crush.x, 0, _crush.w - _crush.z) * body_mesh.get_aabb().size * 0.5
+
+func repair_body() -> void:
+	if _crush != Vector4.ZERO and is_instance_valid(body_mesh):
+		body_mesh.scale = Vector3.ONE
+		body_mesh.position = Vector3(0, cx_body_lift, 0)
+	_crush = Vector4.ZERO
+	_crush_shift = Vector3.ZERO
+	_last_body_hit = -10.0
+
 func set_car(i: int, paint: int) -> void:
+	repair_body()
 	info = GameData.cars[i]
 	paint_i = paint
 	for c in vis.get_children():
@@ -560,6 +585,7 @@ func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO, w := Vector3.ZERO) 
 	_cur = _pending_xf
 
 func reset_state() -> void:
+	repair_body()
 	lean.reset()
 	drift_on = false
 	sim_free = false
@@ -835,6 +861,8 @@ func use_shield() -> void:
 # bit3 加速中（超级氮气 / 牵引光束）、bit4 无敌星、bit5 幽灵道具（规格13 §1.1）
 func fx_bits() -> int:
 	var b := (1 if nitro_t > 0.0 else 0) | (2 if shield_t > 0.0 else 0)
+	if _last_body_hit >= 0.0 and Net.now() - _last_body_hit < 0.65:
+		b |= FX_COLLISION
 	if hit_t > 0.0 or _hit_air >= 0.0 or glue_in:
 		b |= 4
 	if mega_t > 0.0 or tow_t > 0.0:
@@ -2526,6 +2554,9 @@ func _process(dt: float) -> void:
 		var roll := clampf(deg_to_rad(path_rate) * speed * 0.0022, -0.045, 0.045)
 		var pit := clampf(-accel_f * 0.0016, -0.02, 0.022)
 		body_mesh.rotation = body_mesh.rotation.lerp(Vector3(-roll, 0, -pit), 1.0 - exp(-7.0 * dt))
+	if _crush != Vector4.ZERO:
+		body_mesh.scale = Vector3(1.0 - _crush.x - _crush.y, 1.0, 1.0 - _crush.z - _crush.w)
+		body_mesh.position += _crush_shift
 	# 贴地阴影片
 	var g := xf.origin
 	if grounded > 0:

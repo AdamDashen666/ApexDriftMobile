@@ -822,6 +822,7 @@ func _on_impact(strength: float, pos: Vector3, is_prop: bool) -> void:
 		if Save.haptics and strength > 0.6 and not testing:
 			Input.vibrate_handheld(12)
 		return
+	car.record_impact(pos, strength)
 	score.wall(strength)
 	sfx.play("SFX_Impact_Heavy" if strength > 6.0 else "SFX_Impact_Graze", clampf(-14.0 + strength * 1.4, -14.0, 0.0))
 	fx.burst(pos, strength)
@@ -1273,7 +1274,7 @@ func _watch(direction := 0) -> void:
 			continue
 		slots.append(slot)
 		var rank := int(player.get("rank", 0))
-		if (rank > 0 and int(watch_ranks.get(slot, 0)) > rank) or (other.fx & 4) != 0:
+		if (rank > 0 and int(watch_ranks.get(slot, 0)) > rank) or (other.fx & (4 | Car.FX_COLLISION)) != 0:
 			action = slot
 		watch_ranks[slot] = rank
 	if slots.is_empty():
@@ -1298,7 +1299,7 @@ func watch_title() -> String:
 	if not is_instance_valid(other):
 		return "等待车手画面"
 	var status := ""
-	var effects := ["氮气", "护盾", "受击", "加速", "无敌星", "幽灵"]
+	var effects := ["氮气", "护盾", "受击", "加速", "无敌星", "幽灵", "碰撞"]
 	for i in effects.size():
 		if (other.fx & (1 << i)) != 0:
 			status += "  " + effects[i]
@@ -1924,6 +1925,7 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 		pz.apply(smp, dt, net.rules().solid and not local_ghost and (int(rec["flags"]) & Net.F_GHOST) == 0 and (int(rec.get("fx", 0)) & 32) == 0)
 
 func _on_bump(strength: float, pos: Vector3) -> void:
+	car.record_impact(pos, strength)
 	car.bump_launch(strength, pos)     # 高速互撞起飞（规格 §3）
 	sfx.play("SFX_Impact_Heavy" if strength > 6.0 else "SFX_Impact_Graze", clampf(-14.0 + strength, -14.0, 0.0))
 	if strength > 4.0:
