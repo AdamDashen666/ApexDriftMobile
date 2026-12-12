@@ -2343,10 +2343,11 @@ func _draw_pause() -> void:
 	for i in items.size():
 		var e := _ease_out((pause_t - 0.03 * i) / 0.32)
 		var r := Rect2(x0 - 24.0 * (1.0 - e), 128 + i * step, 320, step - 8.0)
-		if String(items[i][1]) == "":
+		var locked: bool = items[i][0] == "pause_reset" and not main._can_manually_reset()
+		if locked or String(items[i][1]) == "":
 			_skew(r, Color(1, 1, 1, 0.05))
 			_icon(String(items[i][2]), Vector2(r.position.x + 30, r.get_center().y), Color(PAPER, 0.4), 20.0)
-			_txt(f_zh, "联机中不能重开", Vector2(r.position.x + 58, r.get_center().y + 9), 24, Color(PAPER, 0.4))
+			_txt(f_zh, "滑索 · 复位已锁定" if locked else "联机中不能重开", Vector2(r.position.x + 58, r.get_center().y + 9), 24, Color(PAPER, 0.4))
 			continue
 		var dn := _b(String(items[i][0]), r)
 		var first := i == 0

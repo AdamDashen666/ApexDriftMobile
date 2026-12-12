@@ -21,8 +21,20 @@ static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
 	if area != null:
 		var left := area.out_left()
 		if left >= 0.0:
-			_banner(ui, "%s  %d 秒" % ["偏离赛道" if area.track_countdown else "离开比赛区域", maxi(1, ceili(left))], Vector2(w * 0.5, by), Color(1.0, 0.32, 0.25))
+			var text := "%s  %d 秒后复位" % ["偏离赛道" if area.track_countdown else "离开比赛区域", maxi(1, ceili(left))]
+			var target := area.return_ground if area.return_ground.is_finite() else area.road_center
+			if target.is_finite():
+				var car: Car = main.get("car")
+				var diff := target - car.global_position
+				var angle := rad_to_deg(wrapf(atan2(diff.z, diff.x) - car.heading(), -PI, PI))
+				var side := "后方" if absf(angle) > 135 else ("前方" if absf(angle) < 30 else ("右侧" if angle > 0 else "左侧"))
+				text += " · 返回%s %d 米" % [side, roundi(diff.length())]
+			_banner(ui, text, Vector2(w * 0.5, by), Color(1.0, 0.32, 0.25))
 			by += BANNER_STEP
+	var locked: bool = not main._can_manually_reset()
+	if locked:
+		_banner(ui, "滑索 · 手动复位已锁定", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
+		by += BANNER_STEP
 	var sc: Score = main.get("score")
 	if sc == null or not sc.race.on or sc.finished:
 		return
@@ -31,12 +43,12 @@ static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
 	if now - rg.early_ms < NOTE_MS:
 		var hidden_next := rg.next > 0 and rg.cp.ghide[rg.next] == 1
 		_banner(ui, "还没到折返点，这圈不算" if hidden_next else "还有检查点没过，这圈不算", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
-	elif rg.miss:
+	elif rg.miss and not locked:
 		_banner(ui, "错过检查点 · 复位回到检查点前", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	else:
 		# 规格15 §4：有路线引导的图上离中线 60 m 以上超过 3 秒
 		var rgd: RouteGuide = main.get("route_guide")
-		if rgd != null and rgd.off_t > 3.0:
+		if rgd != null and rgd.off_t > 3.0 and not locked and not area.out_active:
 			_banner(ui, "偏离赛道 · 复位回到赛道", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	var cam: Camera3D = main.get("cam")
 	if cam != null and rg.pos.is_finite():

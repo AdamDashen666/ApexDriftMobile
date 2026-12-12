@@ -597,6 +597,15 @@ func _reset_props() -> void:
 func _can_manually_reset() -> bool:
 	return not car.it_zip and not (net_on() and net.local_zipline_exit_pending)
 
+func _safe_return_s() -> float:
+	if area.return_s < 0 or (score.race.on and score.race.miss):
+		return -1.0
+	var occupied: Array[Vector3] = []
+	for other in puppets.values():
+		if is_instance_valid(other) and other.visible:
+			occupied.append(other.global_position)
+	return area.safe_road(occupied)
+
 func reset_car() -> void:
 	var now := Time.get_ticks_msec() * 0.001
 	if car.auto != null:
@@ -621,12 +630,20 @@ func reset_car() -> void:
 		var y: float = h.position.y if not h.is_empty() else p.y
 		car.teleport(Vector3(p.x, y + 0.1, p.z), car.heading())
 	elif score.race.on:
-		_race_reset()
+		_race_reset(_safe_return_s())
+	elif area.return_s >= 0:
+		_place_on_road(_safe_return_s())
 	else:
 		_track_point_place()
+	area.reset()
 	cam.snap()
 
 # 非竞速模式：放回最近的赛道点（中线附近、朝向沿赛道；最近点按规格14 §1.11 带高度找）
+func _place_on_road(s: float) -> void:
+	var tr := world.track
+	car.teleport(tr.point(s, 0.0) + Vector3.UP * 0.1, tr.yaw_s(s))
+	car.hint = tr.nearest(car.global_position, -1)
+
 func _track_point_place() -> void:
 	world.track.query(car.global_position, car.hint)
 	var tr := world.track
@@ -768,11 +785,9 @@ func _auto_reset(why: String) -> void:
 		car.teleport(area.return_ground, area.return_heading)
 	elif area.return_s >= 0.0:
 		if score.race.on:
-			_race_reset(area.return_s)
+			_race_reset(_safe_return_s())
 		else:
-			var tr := world.track
-			car.teleport(tr.point(area.return_s, 0.0) + Vector3.UP * 0.1, tr.yaw_s(area.return_s))
-			car.hint = tr.nearest(car.global_position, -1)
+			_place_on_road(_safe_return_s())
 	elif free_map():
 		# 没有可用的落脚点时回发车位。
 		if net_on():
