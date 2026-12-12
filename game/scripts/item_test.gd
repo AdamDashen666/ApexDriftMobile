@@ -712,6 +712,11 @@ static func _restore(m) -> String:
 	items.test_recs = {}
 	_inputs(car, 0.0, 0.0, 0.0, false)
 	await _frames(m, 6)
+	# 着色器预热按画面帧计时。慢帧时，6 个物理步可能挤在同一个画面帧里。
+	for frame in 2:
+		if items.fx._warmup_box == null:
+			break
+		await m.get_tree().process_frame
 	var bad: Array = []
 	if car.it_top != 1.0 or car.it_acc != 1.0 or car.it_look != Vector3.ONE:
 		bad.append("倍率 %.2f / %.2f / %s" % [car.it_top, car.it_acc, str(car.it_look)])

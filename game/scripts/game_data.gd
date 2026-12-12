@@ -102,11 +102,11 @@ static func load_all() -> void:
 	atlas = _json("res://assets/flora/atlas.json")
 	sky_info = _json("res://assets/sky/sky.json")
 
-static func map_index(id: String) -> int:
+static func map_index(id: String, fallback := 0) -> int:
 	for i in MAPS.size():
 		if MAPS[i]["id"] == id:
 			return i
-	return 0
+	return fallback
 
 static func weather(map_id: String, idx: int) -> Dictionary:
 	# pitch/yaw：太阳光行进方向（度）。snow：降雪量 0–1（world 的雪花；UE Petals 在银岭峠就是降雪量）；

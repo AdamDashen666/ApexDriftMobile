@@ -12,6 +12,7 @@ const COWS := 6
 const BALLS := 8                  # 每辆车的气囊白球
 
 var x: Items214
+var _warmup_generation := 0
 var _pools := {}                  # 类型 -> [节点…]（meta "busy"）
 var _fx: Array = []               # 一次性的：{k, n, t0, life, ...}
 var _sets: Array = []             # 每个槽：{mirror, mmat, ant, alight}
@@ -452,6 +453,7 @@ static func _box(st: SurfaceTool, c: Vector3, s: Vector3, col: Color) -> void:
 
 # 预热（Items.start → Items214.start）：每种画面在镜头前很小地画 2 帧，第一次出现时不编着色器
 func warmup() -> void:
+	var generation := _warmup_generation
 	var vp := get_viewport()
 	var cam := vp.get_camera_3d() if vp != null else null
 	if cam == null:
@@ -480,6 +482,9 @@ func warmup() -> void:
 	_bag_mm.visible_instance_count = 1
 	for _f in 2:
 		await get_tree().process_frame
+		# 快速换局后，这批节点可能已由下一局重新借出。
+		if generation != _warmup_generation:
+			return
 	for n in used:
 		release(n)
 	for st in _sets:
@@ -488,6 +493,7 @@ func warmup() -> void:
 	_bag_mm.visible_instance_count = 0
 
 func clear() -> void:
+	_warmup_generation += 1
 	for k in _pools:
 		for nd in _pools[k]:
 			release(nd)

@@ -29,10 +29,19 @@ func begin(game) -> void:
 	map_id = game.world.map_id
 	teleports = game.car.teleports
 	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
-	var data: Variant = Save.ghosts.get(map_id)
-	if not data is PackedFloat32Array or not valid(data, float(Save.best.get(key, 0.0))):
+	var entry: Variant = Save.ghosts.get(map_id)
+	# 旧存档只写了采样数组，在本局成绩更新前记下它对应的车型。
+	if entry is PackedFloat32Array and valid(entry, float(Save.best.get(key, 0.0))):
+		entry = {"car": Save.best_meta.get(key, {}).get("car", ""), "samples": entry}
+		Save.ghosts[map_id] = entry
+	if not entry is Dictionary or not entry.get("car") is String:
 		return
-	var car_id := String(Save.best_meta.get(key, {}).get("car", ""))
+	var data: Variant = entry.get("samples")
+	if not data is PackedFloat32Array or data.size() < STRIDE or not valid(data, data[-STRIDE]):
+		return
+	if not Referee.record_ok(key, data[-STRIDE], entry):
+		return
+	var car_id: String = entry.car
 	for info in GameData.cars:
 		if info.id != car_id:
 			continue
@@ -48,6 +57,18 @@ func begin(game) -> void:
 			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		model.hide()
 		break
+
+func save_candidate(car_id: String) -> bool:
+	if candidate.size() < STRIDE or not valid(candidate, candidate[-STRIDE]):
+		return false
+	if not reference.is_empty() and reference[-STRIDE] <= candidate[-STRIDE]:
+		return false
+	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
+	if not Referee.record_ok(key, candidate[-STRIDE], {"car": car_id}):
+		return false
+	Save.ghosts[map_id] = {"car": car_id, "samples": candidate}
+	reference = candidate
+	return true
 
 static func valid(data: PackedFloat32Array, duration: float) -> bool:
 	if data.size() < STRIDE * 2 or data.size() % STRIDE != 0 or data.size() > STRIDE * MAX_SAMPLES:

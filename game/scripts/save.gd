@@ -123,6 +123,7 @@ static func load_cfg() -> void:
 	if salt != "" and not best.is_empty() and String(c.get_value("g", "best_sig", "")) != Guard.sign_best(salt, best, best_meta):
 		best = {}
 		best_meta = {}
+		ghosts.clear()
 		Guard.save_reset = true
 		print("[GUARD] ", Guard.SAVE_RESET_TEXT)
 	check_records()

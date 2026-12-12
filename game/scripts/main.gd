@@ -570,11 +570,9 @@ func _commit_records(finished: bool) -> int:
 	var lap := best_race_lap()
 	if cur_mode == 2 and lap > 0.1 and Save.record(GameData.rec_key(mi, GameData.LAP_KEY), lap, true, false):
 		flags |= REC_LAP
-		if lap_ghost.map_id == world.map_id and lap_ghost.valid(lap_ghost.candidate, lap):
-			Save.ghosts[world.map_id] = lap_ghost.candidate
-		else:
-			Save.ghosts.erase(world.map_id)
-	if flags != 0 or score.peak > 0.0:
+	# 复位圈可能比可回放的圈更快，按完整轨迹单独比较并保存。
+	var new_ghost := cur_mode == 2 and lap_ghost.map_id == world.map_id and lap_ghost.save_candidate(car.info.id)
+	if new_ghost or flags != 0 or score.peak > 0.0:
 		Save.store()
 	return flags
 
@@ -1630,6 +1628,7 @@ func net_leave() -> void:
 func _restore_room_car() -> void:
 	if world != null and loaded_map >= 0 and loaded_map < Save.weather.size() and (world.blend_sample >= 0 or world.weather_i != int(Save.weather[loaded_map])):
 		world.set_weather(int(Save.weather[loaded_map]))
+		lights_on = bool(world.wx.night)
 		_light_fx()
 	if car == null:
 		return
@@ -1637,10 +1636,10 @@ func _restore_room_car() -> void:
 	car.gravity_scale = 1.0
 	if car.info.get("id") != GameData.cars[Save.car].id:
 		car.set_car(Save.car, int(Save.paints[Save.car]))
+	_apply_lights()
 
 func _net_cleanup() -> void:
 	replay.close(self)
-	_restore_room_car()
 	_stop_watch()
 	if cam != null:
 		cam.car = car
@@ -1657,6 +1656,7 @@ func _net_cleanup() -> void:
 	Engine.time_scale = 1.0
 	Guard.lap_reset()
 	_chaos_clear()
+	_restore_room_car()
 
 var _guard_told := false
 
@@ -1693,8 +1693,10 @@ func _tick_net(dt: float) -> void:
 		net.browse_again()
 		return
 	if not net.active():
-		if puppets.size() > 0:
+		if net_was or puppets.size() > 0:
 			_net_cleanup()
+			goto_menu()
+			ui.screen = "lan"
 		return
 	if not net_was:
 		net_was = true
@@ -1721,8 +1723,12 @@ func _tick_net(dt: float) -> void:
 		if net_seen != "lobby" and net_seen != "":
 			_net_enter_room()
 	elif not net_loading:
-		var mi := GameData.map_index(String(room["map"]))
-		if mi != loaded_map or String(GameData.MAPS[mi]["id"]) != String(room["map"]):
+		var mi := GameData.map_index(String(room.get("map", "")), -1)
+		if mi < 0:
+			net_leave()
+			ui.lan_show("当前版本没有房间所用的地图，请更新游戏")
+			return
+		if mi != loaded_map:
 			_net_load(mi)
 			net_seen = ph
 			return
@@ -1730,7 +1736,11 @@ func _tick_net(dt: float) -> void:
 		if ph != "results":
 			var cycle: bool = net.rules().sky == 2 and ph in ["race", "free"]
 			var elapsed := maxf(0.0, Net.now() - net.go_time) if cycle else 0.0
+			var previous := world.weather_i
 			if world.room_weather(w, elapsed):
+				# 渐变结束也会刷新特效，只有切换天气档位时才重设手动车灯。
+				if previous != world.weather_i:
+					lights_on = bool(world.wx.night)
 				_light_fx()
 			fx.wet = world.wx.wet
 		if not net_placed:
@@ -1742,6 +1752,7 @@ func _tick_net(dt: float) -> void:
 					if GameData.cars[i].id == chosen and car.info.id != chosen:
 						car.set_car(i, int(Save.paints[Save.car]))
 						car.apply_kit(Save.kit_for(GameData.cars[Save.car].id))
+			_apply_lights()
 			car.room_gravity = Net.Rules.GRAVITY[config.gravity]
 			car.gravity_scale = car.room_gravity
 			_net_place(net.slot)
@@ -1797,7 +1808,7 @@ func _tick_net(dt: float) -> void:
 		var fl := 0
 		if ghost:
 			fl |= Net.F_GHOST
-		if world.wx["night"]:
+		if car.head_l != null and car.head_l.visible:
 			fl |= Net.F_LIGHTS
 		if car.in_brake > 0.1 or car.in_hand:
 			fl |= Net.F_BRAKE
@@ -1833,6 +1844,8 @@ func _tick_net(dt: float) -> void:
 
 func _net_load(mi: int) -> void:
 	net_loading = true
+	var room_id := int(net.room.get("room", -1))
+	var race_id := net.race_id
 	net.set_loaded("")
 	for s in puppets:
 		puppets[s].queue_free()
@@ -1840,17 +1853,19 @@ func _net_load(mi: int) -> void:
 	ui.begin_loading(mi)
 	await get_tree().process_frame
 	await get_tree().process_frame
+	net_loading = false
+	if not net.active() or net.phase() == "lobby" or net.race_id != race_id or int(net.room.get("room", -1)) != room_id:
+		return
 	Save.map = mi
 	load_map(mi)
-	net_loading = false
 
 func _net_enter_room() -> void:
-	_restore_room_car()
 	# 一局结束（房主返回房间）：车回展示位，界面回房间
 	for s in puppets:
 		puppets[s].queue_free()
 	puppets.clear()
 	items.stop()
+	_restore_room_car()
 	net_placed = false
 	net_run = false
 	net_done = false
