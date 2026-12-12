@@ -4,6 +4,7 @@ extends Camera3D
 
 var car: Car
 var spectator: Puppet
+var watch_mode := 0
 var mode := 0                # 0 动态追车 1 近追车 2 引擎盖 3 保险杠
 var orbit := false
 var orbit_yaw := 2.5
@@ -118,7 +119,7 @@ func _process(dt: float) -> void:
 	var dist := 5.1 + 1.0 * spd
 	var height := 1.72 + 0.20 * spd
 	var look_h := 0.95
-	if mode == 1:
+	if mode == 1 and not watching:
 		# 近追车（UE CloseChase：臂长 440 cm，比动态追车近约 1.2 米、低一点）
 		dist = 3.9 + 0.8 * spd
 		height = 1.48 + 0.14 * spd
@@ -135,6 +136,18 @@ func _process(dt: float) -> void:
 	height *= _ls
 	look_h *= _ls
 	var base := Vector3(pos.x, _y, pos.z)
+	if watching and watch_mode == 1:
+		var hd: Array = spectator.info["hood"]
+		var mount := Vector3(float(hd[0]) - 0.9, float(hd[1]) + 0.12, 0.0)
+		global_transform = Transform3D(xf.basis * Basis(Vector3.UP, -PI * 0.5), xf * mount)
+		fov = _with_add(lerpf(66.0, 82.0, spd))
+		return
+	if watching and watch_mode == 2:
+		var angle := _yaw + Time.get_ticks_msec() * 0.00043
+		global_position = _above_ground(base - Vector3(cos(angle), 0, sin(angle)) * 10.5 + Vector3.UP * 4.45)
+		look_at(base + Vector3.UP * 0.95, Vector3.UP)
+		fov = 42.0
+		return
 	if not watching and look_back and not (director and car.auto != null):
 		# 按住后视：不管哪个机位，镜头放到车前面朝后看（UE 是追车臂转 180°）
 		var fwd := Vector3(cos(hy), 0, sin(hy))

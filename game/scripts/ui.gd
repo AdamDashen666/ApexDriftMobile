@@ -3235,10 +3235,19 @@ func _draw_lan_wait() -> void:
 	var w := size.x
 	var h := size.y
 	var ph := net.phase()
-	if net.spectating_round() and ph != "results":
-		cb.rect(Rect2(w * 0.5 - 210, safe_t + 16, 420, 54), Color(INK, 0.8))
-		_txt(f_zh, "观战中 · 下一局可以参赛", Vector2(w * 0.5, safe_t + 49), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
-		_btn("lan_leave", "离开房间", Rect2(safe_l + 24, h - safe_b - 62, 175, 46))
+	if (net.spectating_round() or main.net_done) and ph != "results":
+		var panel := Rect2(w * 0.5 - 350, safe_t + 16, 700, 78)
+		cb.rect(panel, Color(INK, 0.8))
+		_txt_fit(f_zh, main.watch_title(), panel.position + Vector2(22, 32), 22, 656, PAPER)
+		_txt(f_zh, "观战中 · 下一局可以参赛" if net.spectating_round() else "已冲线 · 等待结算", panel.position + Vector2(22, 61), 16, Color(PAPER, 0.76))
+		var y := h - safe_b - 66
+		var x := safe_l + 20.0
+		var step := minf(172, (w - safe_l - safe_r - 40) / 5.0)
+		var labels := ["离开房间", "上一辆", "下一辆", ["追车", "引擎盖", "环绕"][main.cam.watch_mode], "自动跟拍 " + ("开" if main.watch_auto else "关")]
+		var actions := ["lan_leave", "watch_prev", "watch_next", "watch_camera", "watch_auto"]
+		for i in actions.size():
+			_btn(actions[i], labels[i], Rect2(x + step * i, y, step - 10, 48), i == 4 and main.watch_auto, 17)
+		lan_banners()
 		return
 	if ph == "loading":
 		var box := Rect2(w * 0.5 - 380, h - 160 - safe_b, 760, 120)

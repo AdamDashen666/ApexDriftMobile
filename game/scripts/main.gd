@@ -1160,6 +1160,13 @@ func _on_action(id: String) -> void:
 			Save.vol_master = 1.0 if v == 1 else 0.0
 			apply_audio()
 			Save.store()
+		"watch_prev", "watch_next":
+			_watch(-1 if id == "watch_prev" else 1)
+		"watch_camera":
+			cam.watch_mode = (cam.watch_mode + 1) % 3
+			cam.snap()
+		"watch_auto":
+			watch_auto = not watch_auto
 		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos", "lan_boundary", "lan_join_approve", "lan_join_refuse":
 			_lan_action(p[0], v)
 		"set_hap":
@@ -1221,6 +1228,63 @@ func _restore_defaults(tab: int) -> void:
 
 # ------------------------------------------------------------------ 局域网联机（协议见 UE 工程 Tools/net/LAN_PROTOCOL.md，和 Windows / Mac 互通）
 var net: Net
+var watch_slot := -1
+var watch_auto := true
+var watch_switch_at := 0.0
+var watch_ranks := {}
+
+func _stop_watch() -> void:
+	if cam != null:
+		if is_instance_valid(cam.spectator):
+			cam.snap()
+		cam.spectator = null
+		cam.watch_mode = 0
+	watch_slot = -1
+	watch_auto = true
+	watch_switch_at = 0.0
+	watch_ranks.clear()
+
+func _watch(direction := 0) -> void:
+	var slots: Array[int] = []
+	var action := -1
+	for player in net.room.get("players", []):
+		var slot := int(player["slot"])
+		var other: Puppet = puppets.get(slot)
+		if not is_instance_valid(other) or not other.visible or player.get("spectator", false) or int(player.get("finish_ms", -1)) >= 0:
+			continue
+		slots.append(slot)
+		var rank := int(player.get("rank", 0))
+		if (rank > 0 and int(watch_ranks.get(slot, 0)) > rank) or (other.fx & 4) != 0:
+			action = slot
+		watch_ranks[slot] = rank
+	if slots.is_empty():
+		_stop_watch()
+		return
+	slots.sort()
+	var current := slots.find(watch_slot)
+	var target := slots[0] if current == -1 else watch_slot
+	if direction != 0 and current != -1:
+		watch_auto = false
+		target = slots[posmod(current + direction, slots.size())]
+	elif watch_auto and Net.now() >= watch_switch_at and action >= 0:
+		target = action
+	if cam.spectator != puppets[target]:
+		watch_switch_at = Net.now() + 3.0
+		cam.spectator = puppets[target]
+		cam.snap()
+	watch_slot = target
+
+func watch_title() -> String:
+	var other: Puppet = puppets.get(watch_slot)
+	if not is_instance_valid(other):
+		return "等待车手画面"
+	var status := ""
+	var effects := ["氮气", "护盾", "受击", "加速", "无敌星", "幽灵"]
+	for i in effects.size():
+		if (other.fx & (1 << i)) != 0:
+			status += "  " + effects[i]
+	return "%s   第 %d 名   %.0f km/h%s" % [other.name_tag, int(watch_ranks.get(watch_slot, 0)), other.vel.length() * 3.6, status]
+
 var puppets := {}
 var net_was := false
 var net_placed := false
@@ -1506,6 +1570,7 @@ func net_leave() -> void:
 	ui.screen = "lan"
 
 func _net_cleanup() -> void:
+	_stop_watch()
 	if cam != null:
 		cam.spectator = null
 	if cam != null:
@@ -1569,9 +1634,8 @@ func _tick_net(dt: float) -> void:
 	_net_profile()
 	var ph := net.phase()
 	var room: Dictionary = net.room
-	if not net.spectating_round() and cam != null and is_instance_valid(cam.spectator):
-		cam.spectator = null
-		cam.snap()
+	if watch_slot >= 0 and (ph in ["results", "lobby", "loading"] or not (net.spectating_round() or net_done)):
+		_stop_watch()
 	while not net.effects_in.is_empty():
 		_chaos_announce(net.effects_in.pop_front())
 	# 结算 / 回大厅 / 换局加载：所有效果立刻结束
@@ -1609,10 +1673,8 @@ func _tick_net(dt: float) -> void:
 			ui.screen = "lanwait"
 			net_seen = ph
 			_update_puppets(dt, true, true)
-			var host_car: Puppet = puppets.get(0)
-			if cam != null and cam.spectator != host_car:
-				cam.spectator = host_car
-				cam.snap()
+			if ph != "results":
+				_watch()
 			return
 		match ph:
 			"countdown", "race":
@@ -1682,6 +1744,8 @@ func _tick_net(dt: float) -> void:
 			"dist": dist, "skid": car.skid, "fx": car.fx_bits()})
 	# 幽灵道具（第 59 字节 bit5）期间、瞬移 / 时光弹刚换了位置：本机不和任何人的车碰撞（不发联机幽灵位）
 	_update_puppets(dt, ph != "lobby" and net_placed, ghost or car.ghost_t > 0.0 or Net.now() < items.no_bump_until)
+	if net_done and ph == "race":
+		_watch()
 
 func _net_load(mi: int) -> void:
 	net_loading = true
@@ -1790,7 +1854,7 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 	var want := {}
 	if show:
 		for p in net.room.get("players", []):
-			if int(p["slot"]) != net.slot and String(p.get("loaded", "")) == String(net.room.get("map", "")):
+			if not p.get("spectator", false) and int(p["slot"]) != net.slot and String(p.get("loaded", "")) == String(net.room.get("map", "")):
 				want[int(p["slot"])] = p
 	for s in puppets.keys():
 		if not want.has(s):
