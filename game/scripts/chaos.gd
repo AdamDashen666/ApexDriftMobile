@@ -657,6 +657,8 @@ func _start(id: String, e: Dictionary) -> void:
 			_cw.begin(id, e)
 		"ufo", "bomb", "tether", "item_rain", "cannon", "parachute", "sideways", "inferno":
 			_cw.begin(id, e)
+		"loose_wheels":
+			_look_begin(id)
 		"police", "hover", "monster", "paper", "decoys":
 			_cw.begin(id, e)
 			_look_begin(id)
@@ -1308,10 +1310,27 @@ static func dark_paint(paint: int) -> Color:
 	var c: Color = GameData.PAINTS[clampi(paint, 0, GameData.PAINTS.size() - 1)][1]
 	return Color(c.r * 0.28, c.g * 0.28, c.b * 0.28).linear_to_srgb()
 
+# 直接从车型原始位置计算，防止重复叠加。车轮接地点仍由物理系统维护。
+static func _spread_wheels(pivots: Array, info: Dictionary, spread: float) -> void:
+	for i in pivots.size():
+		var z: float = info.wheels[i][2]
+		(pivots[i] as Node3D).position.z = z + signf(z) * spread
+
+func _loose_wheels(spread: float) -> void:
+	if car != null and (mine or spread == 0.0):
+		_spread_wheels(car.wheel_pivots, car.info, spread)
+	var pups := _pups()
+	for slot in pups:
+		if to.has(slot) or spread == 0.0:
+			var puppet: Puppet = pups[slot]
+			_spread_wheels(puppet.pivots, puppet.info, spread)
+
 func _look_end() -> void:
 	if _look_id == "":
 		return
 	var id := _look_id
+	if id == "loose_wheels":
+		_loose_wheels(0.0)
 	_look_id = ""
 	_fx_slot = NONE
 	if _ice != null:
@@ -1445,6 +1464,11 @@ func _process(dt: float) -> void:
 	if _warm > 0:
 		_warm_step()
 	_view_frame(dt)
+	if _look_id == "loose_wheels":
+		var left := float(cur_end - Time.get_ticks_msec()) * 0.001
+		var age := cur_dur - left
+		var fade := clampf(minf(age, left) * 2.0, 0.0, 1.0)
+		_loose_wheels(fade * (1.45 + 0.25 * sin(age * 5.0)))
 	_sync_puppets()
 	if _cw != null:
 		_cw.frame(dt)
@@ -1715,7 +1739,7 @@ static func _names_build() -> void:
 # 冲击波 / 磁铁拿它当中心，乾坤大挪移 / 连体绳用一条假的对方车辆记录。
 # 每个效果一行 “[CHAOS] id PASS|FAIL 说明”，再测烫手山芋的内部效果 / 轮盘 / 去重 / 同时只有一个效果 / 真实时间到期 / 中途 clear_all / 反作弊约束，最后一行汇总。
 # 失败数在 Chaos.test_fails（main 据此定退出码）。截图那一遍是软件渲染、物理比真实时间慢：只跑下面这些画面 / 外观类效果，结果只看图不算数
-const SHOT_IDS := ["rocket", "ice", "drunk", "freeze", "ghost_all", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow",
+const SHOT_IDS := ["false_finish", "loose_wheels", "sneeze", "fake_hang", "rocket", "ice", "drunk", "freeze", "ghost_all", "flip", "mirror", "fog", "night", "tunnel", "fisheye", "topdown", "quake", "gray", "invisible", "giant", "tiny", "rainbow",
 	"boost_pads", "traffic", "narrow", "tornado", "black_hole", "meteor", "police", "ufo", "bomb", "monster", "hover", "decoys", "inferno", "sidecam", "seasick", "ink", "blizzard", "paper",
 	"tilt", "underwater", "sweepers", "red_light", "copter", "backwards", "bumper_cars", "car_swap", "tv_cam", "orbit_cam", "pixel", "dolly_zoom", "slipstream", "static_shock",
 	"box_leader", "leader_ghost", "overtake", "lava_floor", "tsunami", "ducks"]
@@ -1804,7 +1828,18 @@ static func run_test(m) -> void:
 			continue
 		_fake_near(m)
 		var err := ""
-		if Chaos214.IDS.has(id):
+		if d.cat == "prank":
+			await _place(m, c, 60.0)
+			_apply(c, id, [0, 1])
+			await _sec(m, 0.7)
+			_msg = "整蛊赛本车与远端外观"
+			if c.hud_state().id != id or not c.mine:
+				err = "效果未生效"
+			if id == "loose_wheels" and (absf(car.wheel_pivots[0].position.z) < 1.5 or absf(_fake.pivots[0].position.z) < 1.5):
+				err = "车轮没有离车"
+			if shots != "":
+				await m._cap(shots, id, 2)
+		elif Chaos214.IDS.has(id):
 			err = await ChaosTest214.case(m, c, id, shots)
 		elif NEW_IDS.has(id):
 			err = await ChaosTest2.case(m, c, id, shots)
@@ -1812,6 +1847,8 @@ static func run_test(m) -> void:
 			err = await _case(m, c, id, shots)
 		if err == "":
 			err = await _restore(m, c)
+		if id == "loose_wheels" and (not is_equal_approx(car.wheel_pivots[0].position.z, car.info.wheels[0][2]) or not is_equal_approx(_fake.pivots[0].position.z, _fake.info.wheels[0][2])):
+			err = "离车轮胎未还原"
 		var ok := err == ""
 		ntot += 1
 		if ok:
@@ -1953,7 +1990,7 @@ static func run_test(m) -> void:
 	c.clear_all()
 	_inputs(car, 0.0, 0.0, 0.0, false)
 	test_fails = ntot - npass
-	print("[CHAOS] 汇总：%d / %d 项通过（表 + 赛道摆放 ×2 + 100 个效果 + 内部效果 ×2 + 6 项）— CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
+	print("[CHAOS] 汇总：%d / %d 项通过（表 + 赛道摆放 ×2 + 104 个效果 + 内部效果 ×2 + 6 项）— CHAOSTEST %s fails=%d" % [npass, ntot, "PASS" if test_fails == 0 else "FAIL", test_fails])
 
 static func _extra(id: String, ok: bool, msg: String) -> void:
 	print("[CHAOS] %s %s %s" % [id, "PASS" if ok else "FAIL", msg])

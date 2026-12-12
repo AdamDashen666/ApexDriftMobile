@@ -22,8 +22,8 @@ def main():
     if len(ids) != len(set(ids)):
         sys.exit("效果 id 有重复")
     pub = [e for e in fx if not e.get("internal")]
-    if len(pub) != 100 or len(fx) != 103:
-        sys.exit(f"必须正好 100 个可抽的效果 + 3 个内部效果（现在 {len(pub)} + {len(fx) - len(pub)}）")
+    if len(pub) != 104 or len(fx) != 107:
+        sys.exit(f"必须正好 104 个可抽的效果 + 3 个内部效果（现在 {len(pub)} + {len(fx) - len(pub)}）")
     for e in fx:
         if e["target"] not in TARGETS or e["dur"] < 0 or e["dur"] > 30:
             sys.exit(f"效果 {e['id']} 的目标或时长不对")

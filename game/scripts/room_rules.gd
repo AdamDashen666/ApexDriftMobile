@@ -5,7 +5,8 @@ const REFRESH := [0.5, 1.0, 2.0, 5.0]
 const GRAVITY := [0.16, 0.5, 1.0, 2.0]
 const LIMIT := [3, 5, 10, 15]
 const FACTORS := [0.0, 0.5, 1.0, 2.0, 5.0]
-const DEFAULT := {"refresh": 1, "gravity": 2, "every": 30, "solid": true, "car": "", "limit": 10, "sky": 0, "weights": {}}
+const PRANK_PRESET := 100
+const DEFAULT := {"prank": false, "refresh": 1, "gravity": 2, "every": 30, "solid": true, "car": "", "limit": 10, "sky": 0, "weights": {}}
 
 static func cars() -> Array:
 	GameData.load_all()
@@ -34,6 +35,8 @@ static func decode(raw: Variant) -> Dictionary:
 		r.limit = 10
 	if raw.get("car") in cars():
 		r.car = raw.car
+	if raw.get("prank") is bool:
+		r.prank = raw.prank
 	if raw.get("solid") is bool:
 		r.solid = raw.solid
 	if raw.get("weights") is Dictionary:
@@ -56,17 +59,20 @@ static func change(room: Dictionary, index: int, step: int) -> String:
 			r.car = ids[wrapi(ids.find(r.car) + step, 0, ids.size())]
 		6: r.limit = LIMIT[wrapi(LIMIT.find(r.limit) + step, 0, LIMIT.size())]
 		7: r.sky = wrapi(int(r.sky) + step, 0, 3)
-		8, 9, 10:
+		8, 9, 10, PRANK_PRESET:
 			if room.map == "TrainingPark":
 				return "请先选择竞速地图"
 			room.mode = "race"
 			room.laps = 3
 			room.items = index != 8
-			room.chaos = index == 10
+			room.chaos = index == 10 or index == PRANK_PRESET
 			r = DEFAULT.duplicate(true)
 			if room.items:
 				r.refresh = 2
-			if room.chaos:
+			if index == PRANK_PRESET:
+				r.prank = true
+				r.every = 9
+			elif room.chaos:
 				r.every = 10
 				r.gravity = 1
 				r.sky = 2

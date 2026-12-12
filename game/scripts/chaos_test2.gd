@@ -60,7 +60,7 @@ static func table_check() -> String:
 			internal.append(String(e["id"]))
 		else:
 			pub.append(String(e["id"]))
-	if internal != ["bomb_pass", "bomb_boom", "box_tag"] or pub.size() != 100 or ChaosTable.INTERNAL != internal:
+	if internal != ["bomb_pass", "bomb_boom", "box_tag"] or pub.size() != 104 or ChaosTable.INTERNAL != internal:
 		return "内部效果 / 可抽的个数不对：%s / %d" % [str(internal), pub.size()]
 	if pub.slice(50, 80) != Chaos.NEW_IDS:
 		return "51–80 的顺序和 Chaos.NEW_IDS 不一样"
@@ -82,7 +82,7 @@ static func table_check() -> String:
 		keys_bad.append("box_tag internal")
 	if not keys_bad.is_empty():
 		return "新键不对：%s" % str(keys_bad)
-	_msg("103 项（100 个效果 + 内部效果 bomb_pass / bomb_boom / box_tag）和 tools/net/chaos_effects.json 逐项一样（内容版本 %s，表版本 %d；Net.CONTENT 现在 %s，合并时改）；race_only 15 个、items_only item_rain / box_leader、min_players 2 共 8 个" % [
+	_msg("107 项（104 个效果 + 内部效果 bomb_pass / bomb_boom / box_tag）和 tools/net/chaos_effects.json 逐项一样（内容版本 %s，表版本 %d；Net.CONTENT 现在 %s，合并时改）；race_only 15 个、items_only item_rain / box_leader、min_players 2 共 8 个" % [
 		ChaosTable.CONTENT, ChaosTable.VERSION, Net.CONTENT])
 	return ""
 

@@ -1180,6 +1180,8 @@ func host_change_rule(index: int, step: int) -> String:
 	if not is_host() or phase() != "lobby" or abs(step) != 1:
 		return "只能由房主在大厅设置"
 	for peer in peers.values():
+		if index == Rules.PRANK_PRESET and not peer.get("prank_v1", false):
+			return "有车手需要更新游戏才能使用整蛊赛"
 		if not peer.get("rules_v1", false):
 			return "有车手需要更新游戏才能使用高级规则"
 	var error := Rules.change(room, index, step)
@@ -1487,6 +1489,8 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 		why = "version"
 	elif room["players"].size() >= MAX_PLAYERS:
 		why = "full"
+	elif rules().prank and not bool(j.get("prank_v1", false)):
+		why = "rules"
 	elif (int(room.laps) != 3 or room.has("rules")) and not bool(j.get("rules_v1", false)):
 		why = "rules"
 	elif bool(room.get("boundary_lock", false)) and not bool(j.get("boundary_lock_v1", false)):
@@ -1512,6 +1516,7 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 		s += 1
 	var hn := Guard.rand_hex64()
 	peers[s] = {"ip": ip, "port": p, "token": tok, "heard": t, "car": {}, "car_t": 0.0, "cn": c, "hn": hn, "key": Guard.session_key(int(room["room"]), c, hn)}
+	peers[s]["prank_v1"] = bool(j.get("prank_v1", false))
 	peers[s]["rules_v1"] = bool(j.get("rules_v1", false))
 	var car_id := String(j.get("car", "HeroCar"))
 	if phase() != "lobby" and rules().car != "":
@@ -2191,6 +2196,11 @@ func _chaos_pref(racers: Array) -> int:
 func _chaos_usable(e: Dictionary, racers: Array, by_lap: Dictionary, free_mode: bool) -> bool:
 	if bool(e.get("internal", false)):
 		return false
+	if rules().prank:
+		if e.cat != "prank" and e.id not in ["paper", "magnet", "tp_fwd", "car_swap"]:
+			return false
+	elif e.cat == "prank":
+		return false
 	if free_mode and (String(e.get("cat", "")) == "position" or bool(e.get("race_only", false))):
 		return false
 	if bool(e.get("items_only", false)) and not items_on():
@@ -2286,7 +2296,7 @@ func _chaos_fire(act: float, t: float) -> void:
 		log_line("effect %s 没有能用的目标，这次不出" % String(e["id"]))
 		return
 	_chaos_recent.append(e["id"])
-	while _chaos_recent.size() > ChaosTable.NO_REPEAT:
+	while _chaos_recent.size() > (3 if rules().prank else ChaosTable.NO_REPEAT):
 		_chaos_recent.pop_front()
 	var j := {"n": _chaos_n, "race": race_id, "id": e["id"], "to": tg["to"], "dur": e["dur"], "delay": maxi(0, roundi((act - t) * 1000.0)),
 		"seed": randi() & 0x7FFFFFFF}
@@ -2621,7 +2631,7 @@ func _client_tick(t: float, dt: float) -> void:
 			return
 		if t - last_join >= 0.3:
 			last_join = t
-			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true}, Guard.k0())
+			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true, "prank_v1": true}, Guard.k0())
 		if approval_until > 0.0:
 			if t >= approval_until:
 				_end("等待房主同意超时，可以重新申请")

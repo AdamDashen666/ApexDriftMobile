@@ -108,6 +108,10 @@
   {"id": "box_leader", "name": "活体道具箱", "target": "leader", "dur": 20, "cat": "chase", "race_only": true, "items_only": true, "min_players": 2, "p": {"tag_r": 6, "dy": 3, "check_s": 0.1, "cd_s": 3, "tag_mul": 0.92, "box_m": 3.2}, "relax": {}},
   {"id": "leader_ghost", "name": "追影", "target": "all", "dur": 20, "cat": "chase", "race_only": true, "min_players": 2, "p": {"delay_s": 3, "sample": 0.05, "touch_r": 3.2, "dy": 2.5, "add": 10, "cap_top": 1.2, "cooldown": 2.5, "alpha": 0.35}, "relax": {"speed": 1.25}},
   {"id": "overtake", "name": "超车抢速", "target": "all", "dur": 20, "cat": "chase", "race_only": true, "min_players": 2, "p": {"close_m": 18, "max_dp": 60, "gain": 10, "cap_top": 1.2, "loss_mul": 0.82, "cooldown": 3}, "relax": {"speed": 1.25}},
+  {"id": "false_finish", "name": "假终点", "target": "all", "dur": 4, "cat": "prank", "p": {}, "relax": {}},
+  {"id": "loose_wheels", "name": "离车轮胎", "target": "all", "dur": 7, "cat": "prank", "p": {}, "relax": {}},
+  {"id": "sneeze", "name": "打喷嚏", "target": "all", "dur": 3, "cat": "prank", "p": {}, "relax": {}},
+  {"id": "fake_hang", "name": "假死机", "target": "all", "dur": 3, "cat": "prank", "p": {}, "relax": {}},
   {"id": "bomb_pass", "name": "炸弹传递", "target": "one", "dur": 0, "cat": "chase", "internal": true, "p": {}, "relax": {}},
   {"id": "bomb_boom", "name": "炸弹爆炸", "target": "one", "dur": 0, "cat": "chase", "internal": true, "p": {"vy": 14, "side": 6, "speed_mul": 0.3, "yaw": 2.5, "no_throttle": 1.5}, "relax": {"air": true}},
   {"id": "box_tag", "name": "摸到道具箱", "target": "one", "dur": 0, "cat": "chase", "internal": true, "p": {}, "relax": {}}

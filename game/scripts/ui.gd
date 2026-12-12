@@ -1516,7 +1516,32 @@ func _icon(k: String, c: Vector2, col: Color, sz := 18.0) -> void:
 # roll_stop 停在选中的 pick 上、roll_left 离生效几秒）；banner 生效后 2.5 秒的横幅；note 短提示（换成新的才弹一次 callout）
 var _chaos_note := ""
 
+func _draw_prank(hs: Dictionary, w: float, h: float) -> void:
+	var t := float(hs.dur) - float(hs.left)
+	var x := w * 0.5
+	var y := h * 0.34
+	var gold := Color(1, 0.8, 0.3)
+	match hs.id:
+		"false_finish":
+			_skew(Rect2(x-190, y-35, 380, 70), Color(INK, 0.88))
+			for i in 38:
+				cb.rect(Rect2(x-190+10*i, y-45+10*(i%2), 10, 10), PAPER)
+			_txt(f_zh, "FINISH" if t < 2.0 else "假终点！继续冲刺", Vector2(x, y+12), 32, gold, HORIZONTAL_ALIGNMENT_CENTER)
+		"fake_hang":
+			cb.rect(Rect2(0, 0, w, h), Color(INK, 0.52))
+			_skew(Rect2(x-165, y-38, 330, 76), Color(INK, 0.94))
+			_txt(f_zh, "APEX DRIFT   未响应" if t < 2.4 else "恢复成功！", Vector2(x, y+4), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+			cb.rect(Rect2(x-140, y+20, 168 if t < 2.4 else 280, 4), gold)
+		"sneeze":
+			var pulse := maxf(0.0, 1.0 - absf(fmod(t, 1.5)-0.85)*5.0)
+			var lid := h * 0.44 * pulse
+			cb.rect(Rect2(0, 0, w, lid), Color(INK, 0.96))
+			cb.rect(Rect2(0, h-lid, w, lid), Color(INK, 0.96))
+			_txt(f_zh, "阿嚏！" if pulse > 0.0 else "啊……", Vector2(x+pulse*25, y), 26+int(20*pulse), gold, HORIZONTAL_ALIGNMENT_CENTER)
+
 func _draw_chaos(hs: Dictionary, w: float, h: float) -> void:
+	if hs.get("self", false):
+		_draw_prank(hs, w, h)
 	var line := String(hs.get("line", ""))
 	if line != "":
 		var lc := Color(1, 0.62, 0.2) if bool(hs.get("self", false)) else Color(PAPER, 0.92)
@@ -1535,7 +1560,7 @@ func _draw_chaos(hs: Dictionary, w: float, h: float) -> void:
 		_txt(f_zh, nm, Vector2(w * 0.5, cy + 28), 34, Color(1, 0.8, 0.3) if stop else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	else:
 		var bn := String(hs.get("banner", ""))
-		if bn != "":
+		if bn != "" and hs.id not in ["fake_hang", "false_finish", "sneeze"]:
 			var a := clampf(float(hs.get("banner_left", 0.0)) / 0.4, 0.0, 1.0)
 			var bw := f_zh.get_string_size(bn, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
 			var br := Rect2(w * 0.5 - bw * 0.5 - 34, cy - 30, bw + 68, 60)
@@ -2940,11 +2965,11 @@ func _draw_room_rules(x: float, width: float) -> void:
 	if rule_page == 0:
 		var model := "不限" if r.car == "" else ("随机" if r.car == "random" else _car_name(r.car))
 		labels = ["竞速   %d 圈" % int(net.room.get("laps", 3)), "箱子刷新   %s×" % str(Net.Rules.REFRESH[r.refresh]),
-			"随机效果   %d 秒" % r.every, "车辆碰撞   " + ("开" if r.solid else "关"),
+			("整蛊赛   %d 秒" if r.prank else "随机效果   %d 秒") % r.every, "车辆碰撞   " + ("开" if r.solid else "关"),
 			"重力   " + ["月球", "低", "正常", "超重力"][r.gravity], "车型   " + model,
 			"出界时限   %d 秒" % r.limit, "天气   " + ["固定", "随机", "动态"][r.sky]]
 		if net.is_host():
-			labels.append_array(["预设 · 正常竞速", "预设 · 道具大战", "预设 · 混乱模式"])
+			labels.append_array(["预设 · 正常竞速", "预设 · 道具大战", "预设 · 混乱模式", "预设 · 整蛊赛"])
 	else:
 		var first := (rule_page - 1) * RULES_PER_PAGE
 		offset = 11 + first
@@ -2955,7 +2980,7 @@ func _draw_room_rules(x: float, width: float) -> void:
 	for i in labels.size():
 		var cell := Rect2(x + i % 2 * half, 155 + floori(i / 2.0) * 63, half - 12, 51)
 		if rule_page == 0 and i >= 8:
-			_btn("rule_more:%d" % i, labels[i], cell, false, 17)
+			_btn("rule_more:%d" % (Net.Rules.PRANK_PRESET if i == 11 else i), labels[i], cell, false, 17)
 			continue
 		cb.rect(cell, Color(1, 1, 1, 0.06))
 		if net.is_host():
