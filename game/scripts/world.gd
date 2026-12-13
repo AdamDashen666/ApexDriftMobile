@@ -47,6 +47,7 @@ var tree_lod := 60.0                    # 低模距离（米，载入时乘 dist
 const LEAF_A2C_R := 0.0
 var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
+var _baked_materials: Array[ShaderMaterial] = []
 var _tree_lod_used := 0.0
 var _near_instances := {}  # 只保留上次近景里的静态变换和颜色，按树的序号复用
 var tree_hidden := {}                   # 规格15 §5 撞断了藏起来的树（tree_data 序号 -> true；tree_break.gd 管）：近处低模不画、中格 impostor 里缩成 0
@@ -145,6 +146,16 @@ func load_map(id: String) -> void:
 	_ice(ice_faces)
 	_terrain(dir)
 	_trees(dir)
+	var light_path := dir + "light.png"
+	if ResourceLoader.exists(light_path):
+		var light_map: Texture2D = load(light_path)
+		for key in ["Road", "Pad", "Street", "Pavers", "Port", "Water"]:
+			_baked_materials.append(mats[key])
+		for mat in _baked_materials:
+			mat.set_shader_parameter("light_map", light_map)
+			mat.set_shader_parameter("baked", Gfx.real and quality >= 1)
+	else:
+		_baked_materials.clear()
 	_clutter(dir)
 	_props()
 	_obs_vis()
@@ -372,6 +383,7 @@ func _terrain(dir: String) -> void:
 		lmats.append(Mats.make("terrain", Mats.TERRAIN, {"ground": gtex, "detail": gr, "hmap": texs[k], "org": Vector2(hg_x0, hg_z0), "cell": cm, "fstep": float(fs[k]),
 			"csize": sizes[k], "fmax": Vector2(hg_nx - 1, hg_ny - 1), "skirt": 1.0 + 0.32 * cm,
 			"gbox": Vector4(float(gb[0]), float(gb[1]), 1.0 / float(gb[2]), 1.0 / float(gb[2])), "detail_k": float(meta.get("terrain_detail", 0.85))}))
+	_baked_materials.append_array(lmats)
 	mats["Terrain"] = lmats[0]
 	# 三层（HLOD，visibility_parent）：250 m 小块出 5 m / 10 m 两级；2×2 小块合成 500 m 的中块（25 m 网格），4×4 合成 1000 m 的大块（50 m 网格）。
 	# 大块中心离镜头 ≥ 大块距离时画大块；近了画它的中块（中块中心 ≥ 中块距离时）；再近画小块。远处一块一次 draw，比全用 250 m 块少一半多
@@ -1532,7 +1544,7 @@ func _fplus_env() -> void:
 		env.ssao_ao_channel_affect = 0.0
 	env.ssr_enabled = on and fp_load < 2
 	if env.ssr_enabled:
-		env.ssr_max_steps = 56
+		env.ssr_max_steps = 32 if fp_load > 0 else 56
 		env.ssr_fade_in = 0.12
 		env.ssr_fade_out = 2.5
 		env.ssr_depth_tolerance = 0.35
@@ -1794,10 +1806,12 @@ func follow(pos: Vector3) -> void:
 
 func set_quality(q: int) -> void:
 	quality = q
+	for mat in _baked_materials:
+		mat.set_shader_parameter("baked", Gfx.real and q >= 1)
 	var lite := cheap and Gfx.hq(q)
 	if Desk.active or q >= 3:
 		# Mac：两级阴影（近处细、远处也有）、4096 阴影图、柔和阴影；近处树也投影。手机的极致档也这样，阴影画到 110 米（v2.15）
-		# 掉帧兜底（lite）：单级正交阴影、2048 阴影图、阴影最远距离 ×0.6、树不投影、不泛光（_post）
+		# 掉帧兜底（lite）：单级正交阴影、2048 阴影图、阴影最远距离 ×0.6、只保留近树投影、不泛光（_post）
 		var hq := Gfx.hq(q)
 		var two := hq and not lite
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if two else DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -1805,7 +1819,7 @@ func set_quality(q: int) -> void:
 		sun.directional_shadow_blend_splits = two
 		var far: float = float([50.0, 120.0, 180.0, 240.0][clampi(q, 0, 3)]) if Desk.active else 110.0
 		sun.directional_shadow_max_distance = far * (0.6 if lite else 1.0)
-		RenderingServer.directional_shadow_atlas_set_size(4096 if two else 2048, true)
+		RenderingServer.directional_shadow_atlas_set_size(4096 if two and lod_k >= 1.0 else 2048, true)
 		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if hq else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	else:
 		# 手机流畅 / 均衡 / 精致：单级正交阴影、2048 阴影图、最柔和的那档最便宜（project.godot 的手机默认；从极致换回来时还原）
@@ -1816,7 +1830,7 @@ func set_quality(q: int) -> void:
 		sun.directional_shadow_max_distance = [34.0, 46.0, 70.0][clampi(q, 0, 2)]
 	for g in grass_nodes:
 		g.visible = q >= 1
-	var tree_shadow := (q >= 1 if Desk.active else q >= 2) and not lite
+	var tree_shadow := q >= 1 if Desk.active else q >= 2
 	_tree_shadow = tree_shadow     # 之后才建的近处低模也照这个设
 	for tnode in tree_lod0:
 		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1826,9 +1840,7 @@ func set_quality(q: int) -> void:
 		_post()
 		_real()
 
-# Mac 掉帧兜底（perf.gd 的 cheap：关完抗锯齿还掉帧、降分辨率之前；main._perf_step 调）：
-# 两级阴影、4096 阴影图、树投影、泛光都和分辨率无关，先换便宜的——正交阴影、阴影图 2048、树不投影、关泛光、阴影最远距离 ×0.6。
-# 只在 Mac 且好画质档（Desk.hq）生效；关掉按当前画质原样恢复（同一套 set_quality）。cheap 开着时再调 set_quality 也照样便宜
+# 高画质持续掉帧时，保留近处的树影，把两级阴影改为短距正交。
 func cheap_shadows(on: bool) -> void:
 	if cheap == on:
 		return
@@ -1915,10 +1927,12 @@ func adjust_base() -> bool:
 # 掉帧兜底（规格14 §4.2 G8，perf.trim > 0；main._perf_step 调）：先缩树的低模距离（×0.76，默认 60 m → 约 46 m；_tree_update 按 _lod_k() 重选，中格 impostor 的 near_r 跟着）、
 # 地表散布半径，手机夜里关泛光，分辨率不动；trim 回 0 全部还原。每个节点第一次缩时把原值记在 meta 里
 func lod_trim(level: int) -> void:
-	var k := 0.76 if level > 0 else 1.0
+	var k := (0.55 if cheap else 0.76) if level > 0 else 1.0
 	if is_equal_approx(k, lod_k):
 		return
 	lod_k = k
+	if Gfx.hq(quality) and not cheap:
+		RenderingServer.directional_shadow_atlas_set_size(2048 if level > 0 else 4096, true)
 	for t in tree_lod0:
 		if not t.has_meta(&"lod_end"):
 			t.set_meta(&"lod_end", t.visibility_range_end)

@@ -52,9 +52,9 @@ void fragment() {
 }
 """
 
-const CHASE := [9.0, 8.0, 12.0, 3.0, 10.0, 10.0]     # 各图追车机位：自动漂移第几秒（和 --shots 的第一张一样）
+const CHASE := [9.0, 8.0, 12.0, 3.0, 10.0, 10.0, 9.0]     # 各图追车机位：自动漂移第几秒（和 --shots 的第一张一样）
 # v2.15 --gfxlite（CI 软件 Vulkan）每张图只拍一种天气：挑有写实化内容的（星汐湾拍雨夜：雨丝、湿路水花、楼窗室内）
-const LITE_W := [0, 0, 0, 0, 0, 1]
+const LITE_W := [0, 0, 0, 0, 0, 1, 0]
 static var fails := 0
 static var ab_v214 := not OS.get_cmdline_user_args().has("--gfxab=v213")
 
@@ -143,6 +143,9 @@ static func _vista(w: World) -> Array:
 # 路外草地机位：离中线 46 m、地面比较平的地方，离地 1.3 m，看前面 25 m 的路
 static func _field(w: World) -> Array:
 	var tr := w.track
+	if w.map_id == "AkaneWind":
+		# 海上桥没有草地，从桥外看护栏、车道与海面。
+		return [tr.point(180.0, 22.0) + Vector3.UP * 5.0, tr.point(204.0, 0.0), 204.0]
 	var wat: Variant = w.meta.get("water", null)
 	var best := 1.0e9
 	var res: Array = []
@@ -195,7 +198,7 @@ static func _field(w: World) -> Array:
 
 static func _load(m, mi: int, on: bool) -> World:
 	set_mode(on)
-	Save.car = [0, 5, 4, 1, 7, 8][mi]
+	Save.car = [0, 5, 4, 1, 7, 8, 11][mi]
 	m.loaded_map = -1
 	m.load_map(mi)
 	m.car.set_car(Save.car, int(Save.paints[Save.car]))
@@ -262,10 +265,10 @@ static func shots(m, dir: String) -> void:
 	var tone0 := Gfx.tone
 	# --gfxlite（CI 的软件 Vulkan，慢）：只出第一种天气的追车和路外草地两个机位
 	var lite := OS.get_cmdline_user_args().has("--gfxlite")
-	var names := ["fuji", "momiji", "kuro", "park", "ginrei", "hoshi"]
-	# --gfxmaps=0,4,5：只拍这几张图（v2.15 默认六张；--gfxab=v213 默认四张老图：两张新图没有 v2.13 的图可比）
+	var names := ["fuji", "momiji", "kuro", "park", "ginrei", "hoshi", "akane"]
+	# --gfxmaps=0,4,5：只拍这几张图（默认七张；--gfxab=v213 默认四张老图：两张新图没有 v2.13 的图可比）
 	# 三元式里的数组字面量是无类型 Array，赋给 Array[int] 会在运行时报错，所以分开写
-	var sel: Array[int] = [0, 1, 2, 3, 4, 5]
+	var sel: Array[int] = [0, 1, 2, 3, 4, 5, 6]
 	if not ab_v214:
 		sel = [0, 1, 2, 3]
 	for a in OS.get_cmdline_user_args():
@@ -344,7 +347,10 @@ static func _check_real(m, w: World, mi: int, wi: int, on: bool) -> void:
 	var rl := Gfx.real_look(w.map_id, wi, w.wx)
 	var cloud_want := on and float(rl["cloud"]) > 0.0 and w.quality >= 1
 	var rain_want := on and float(rl["rain"]) > 0.0
+	var road: ShaderMaterial = w.mats["Road"]
 	var ok := rf != null and rf._cloud_on == cloud_want
+	ok = ok and road.get_shader_parameter("light_map") is Texture2D
+	ok = ok and bool(road.get_shader_parameter("baked")) == (on and w.quality >= 1)
 	ok = ok and ((rf.rain != null and rf.rain.visible) == rain_want)
 	ok = ok and ((rf._vig != null and rf._vig.visible) == on)
 	ok = ok and ((m.fx.spray_k > 0.0) == on)
@@ -400,7 +406,7 @@ static func _unit() -> void:
 			if not GameData.sky_info.has(sky) or not Gfx.SKY_AVG.has(sky) or minf(fb.r, minf(fb.g, fb.b)) < 0.005:
 				bad.append("%s/%d 天空 %s 雾色 %s" % [id, wi, sky, str(fb)])
 			var glow: bool = w["night"] and w.get("glow", true)
-			var want_glow: bool = (id == "KuroshioCircuit" and wi == 1) or (id == "TrainingPark" and wi == 2) or (id == "HoshishioBay" and wi < 2)
+			var want_glow: bool = (id in ["KuroshioCircuit", "AkaneWind"] and wi == 1) or (id == "TrainingPark" and wi == 2) or (id == "HoshishioBay" and wi < 2)
 			var want_snow := 1.0 if id == "GinreiPass" and wi == 2 else 0.0
 			if glow != want_glow or not is_equal_approx(float(w["snow"]), want_snow) or float(lk["hf"]) > 0.0 and (id == "GinreiPass" or id == "HoshishioBay"):
 				bad.append("%s/%d 泛光 %s 降雪 %.1f 高度雾 %.3f" % [id, wi, glow, float(w["snow"]), float(lk["hf"])])
@@ -429,6 +435,9 @@ static func _check_env(m, w: World, mi: int, wi: int) -> void:
 # 地表散布：有东西、离路够远、不在水下 / 平台上、重新生成结果一样
 static func _check_scatter(w: World) -> void:
 	var sc := w.scatter
+	if w.map_id == "AkaneWind":
+		_ck(sc == null or sc.instance_count()[0] == 0, "海上赛道不铺草")
+		return
 	if sc == null:
 		_ck(false, "%s 没有建散布" % w.map_id)
 		return

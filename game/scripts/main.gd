@@ -250,9 +250,8 @@ func _on_drift_boost(lv: int) -> void:
 func _perf_step() -> void:
 	if world != null:
 		world.sun.shadow_enabled = perf.step < 3
-		# Mac 掉帧：关抗锯齿之后、降分辨率之前先换便宜阴影（perf.cheap；world.cheap_shadows 由画面那边提供，还没有时跳过）
-		if world.has_method("cheap_shadows"):
-			world.call("cheap_shadows", perf.cheap)
+		world.cheap_shadows(perf.cheap)
+		fx.amount = 0.50 if perf.step > 0 else (0.75 if perf.trim > 0 else 1.0)
 		# 规格14 §4.2 G8：掉帧先减负（树的低模距离、散布半径、手机夜里的泛光；MSAA 在 perf.apply 里），分辨率不动
 		world.lod_trim(perf.trim)
 		# v2.15 极致档 Forward+：减负先关 SSIL / 体积雾，兜底档再关反射 / 遮蔽
@@ -292,7 +291,6 @@ func load_map(i: int) -> void:
 	world.load_map(GameData.MAPS[i]["id"])
 	world.set_weather(int(Save.weather[i]))
 	world.set_quality(Save.quality)
-	_perf_step()
 	loaded_map = i
 	score.map_id = String(GameData.MAPS[i]["id"])
 	lights_on = bool(world.wx["night"])
@@ -310,10 +308,12 @@ func load_map(i: int) -> void:
 	ui.set_map(world.track, world.meta)
 	ui.accent = GameData.MAPS[i]["accent"]
 	_light_fx()
+	_perf_step()
 	fx.clear()
 	place_at_start()
 
 func _light_fx() -> void:
+	perf.enter_map(world.map_id, world.weather_i)
 	var n: bool = world.wx["night"]
 	fx.set_light(Color(0.40, 0.42, 0.48) if n else Color(0.90, 0.91, 0.94).lerp(world.wx["color"], 0.4))
 	# v2.15 R5b 水花 / 雪粉 / 扬尘（fx.gd）：天气湿度、这张图的地面、画质档（Gfx.real = false 不喷）
@@ -850,6 +850,7 @@ func _on_impact(strength: float, pos: Vector3, is_prop: bool) -> void:
 		Input.vibrate_handheld(int(clampf(15.0 + strength * 5.0, 15.0, 70.0)))
 
 func _process(_dt: float) -> void:
+	perf.racing = st == St.PLAY
 	if world != null and car != null:
 		world.follow(car.visual_xf().origin)
 		# 下一个门的三维标记（竞速中才有，规格14 §1.13）
@@ -903,6 +904,8 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		# 安卓回到前台时渲染 Surface 可能是新建的，刷新率申请要重新投；刘海位置也可能变了
 		Droid.request_max_refresh(true)
+		if perf != null:
+			perf.reset_samples()
 		if ui != null:
 			ui._safe()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
@@ -1985,7 +1988,11 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 
 		pz.smoke_wait -= dt
 		if (int(rec.flags) & Net.F_SMOKE) and pz.smoke_wait <= 0.0 and fx.amount > 0.0:
-			pz.smoke_wait = 0.07
+			var dist_sq := cam.global_position.distance_squared_to(pz.global_position)
+			if dist_sq > 160.0 * 160.0 or cam.is_position_behind(pz.global_position):
+				pz.smoke_wait = 0.2
+				continue
+			pz.smoke_wait = (0.15 if dist_sq > 50.0 * 50.0 else 0.07) / fx.amount
 			fx.puff(pz.global_transform * Vector3(-1.5, 0.12, 0), pz.vel * 0.15, 0.85, 1.2, 0.36, Car.KIT_COLORS[pz.kit >> 8])
 
 func _on_bump(strength: float, pos: Vector3) -> void:
@@ -2918,17 +2925,52 @@ func _autotest() -> void:
 	perf.fps = 118.0
 	perf._decide()
 	_ck(perf.target == 120.0 and sc60 > 0.6, "恢复高刷：目标 %.0f 比例 %.2f" % [perf.target, sc60])
-	# v2.15 极致档（规格15 §7）：手机锁 60 帧、两级阴影 + 4096、全天泛光、4 倍 MSAA、散布 64 米；换回精致全部还原。
+	# v2.15 极致档（规格15 §7）：手机跟随刷新率、两级阴影、全天泛光、4 倍 MSAA、散布 64 米；换回精致全部还原。
 	# 测试跑的是无头 / Mobile 渲染器：不提供 Forward+、不开它的效果；覆盖文件的写 / 删用测试路径（不碰真正的 user://apex_render.cfg）
 	var q_keep := Save.quality
 	_on_action("set_q:3")
-	var q3 := [Save.quality == 3, world.quality == 3, perf.quality == 3, Engine.max_fps == 60, perf.target <= 60.0,
+	var q3 := [Save.quality == 3, world.quality == 3, perf.quality == 3, Engine.max_fps == 0, perf.target == perf.native,
 		world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, world.env.glow_enabled, perf.msaa() == Viewport.MSAA_4X,
-		Gfx.scatter_radius(3) == 64.0, not world.env.ssao_enabled, not world.env.ssr_enabled, not Gfx.fplus_ok(), Ui._q_desc().begins_with("极致锁 60 帧")]
+		Gfx.scatter_radius(3) == 64.0, not world.env.ssao_enabled, not world.env.ssr_enabled, not Gfx.fplus_ok(), Ui._q_desc().begins_with("极致 · 跟随刷新率")]
 	_on_action("set_q:2")
 	var q2 := [Engine.max_fps == 0, world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_ORTHOGONAL, is_equal_approx(world.sun.directional_shadow_max_distance, 70.0),
 		perf.msaa() == Viewport.MSAA_4X]
 	_ck(not q3.has(false) and not q2.has(false), "极致画质（手机）：%s；换回精致 %s" % [str(q3), str(q2)])
+	# 模拟 120 Hz 设备长时间过载，再恢复。检查渲染状态和实际视口，不只看比例。
+	perf.setup(3)
+	perf.native = 120.0
+	perf.target = 120.0
+	perf.lo = 0.55
+	perf.hi = 1.0
+	for i in 80:
+		perf.fps = 42.0
+		perf.low_fps = 31.0
+		perf._decide()
+	_ck(perf.step == 3 and perf.cheap and not world.sun.shadow_enabled, "持续过载进入最后兜底档")
+	for i in 240:
+		perf.fps = 120.0
+		perf.low_fps = 119.0
+		perf._decide()
+	_ck(perf.step == 0 and not perf.cheap and perf.trim == 0 and is_equal_approx(perf.scale, 1.0)
+		and is_equal_approx(perf.lo, 0.55) and world.sun.shadow_enabled and vp3.msaa_3d == Viewport.MSAA_4X,
+		"极致恢复原下限、满分辨率、阴影和 4 倍抗锯齿")
+	perf.gpu_ms = 3.0
+	perf.cpu_ms = 12.0
+	perf.fps = 77.0
+	for i in 40:
+		perf._decide()
+	_ck(perf.trim == 1 and perf.cheap and perf.step == 0 and perf.scale == 1.0, "CPU 瓶颈保留分辨率")
+	perf.hot = true
+	perf.fps = 120.0
+	for i in 60:
+		perf._decide()
+	_ck(perf.cheap and perf.trim == 1, "过热期间暂缓回升")
+	perf.hot = false
+	perf.fps = 60.0
+	perf._observe_refresh(60.0)
+	var at_60 := perf.target == 60.0
+	perf._observe_refresh(120.0)
+	_ck(at_60 and perf.target == 120.0 and Engine.max_fps == 0, "系统从 60 Hz 切回 120 Hz 时立即恢复预算")
 	var tp := "user://t_render.cfg"
 	Gfx.want_fplus(true, tp)
 	var rc := ConfigFile.new()

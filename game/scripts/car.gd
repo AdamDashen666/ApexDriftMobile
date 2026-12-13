@@ -521,11 +521,25 @@ func set_car(i: int, paint: int) -> void:
 		q.size = Vector2(5.6, 3.1)
 		blob.mesh = q
 		var m := ShaderMaterial.new()
-		m.shader = Mats._shader("blob", "shader_type spatial;\nrender_mode unshaded, depth_draw_never, shadows_disabled, blend_mix;\nvoid fragment(){ vec2 q=(UV-0.5)*2.0; q.x*=0.92; float d=length(max(abs(q)-vec2(0.52,0.36),0.0)/vec2(0.48,0.62)); ALBEDO=vec3(0.0); ALPHA=0.62*(1.0-smoothstep(0.0,1.0,d)); }")
+		m.shader = Mats._shader("blob", """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, shadows_disabled, blend_mix;
+uniform vec4 axles;
+void fragment() {
+	vec2 p = (UV - 0.5) * vec2(5.6, 3.1);
+	float body = length(max(abs(p) - vec2(1.43, 0.50), vec2(0.0)) / vec2(1.30, 1.00));
+	vec2 wheel = p.x > 0.0 ? axles.xy : axles.zw;
+	float tire = length((abs(p) - wheel) / vec2(0.52, 0.31));
+	ALBEDO = vec3(0.0);
+	ALPHA = 0.62 * (1.0 - smoothstep(0.0, 1.0, body)) + 0.35 * (1.0 - smoothstep(0.05, 1.0, tire));
+}
+""")
 		blob.material_override = m
 		blob.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		blob.top_level = true
 		add_child(blob)
+	var axles := Vector4(absf(_wl[0].x), absf(_wl[0].z), absf(_wl[2].x), absf(_wl[2].z))
+	(blob.material_override as ShaderMaterial).set_shader_parameter("axles", axles)
 	if head_l == null:
 		head_l = SpotLight3D.new()
 		head_l.spot_range = 95.0

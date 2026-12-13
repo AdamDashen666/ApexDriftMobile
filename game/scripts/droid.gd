@@ -106,6 +106,17 @@ static func request_max_refresh(force := false) -> void:
 	print("[APEX] android 申请 %.0fHz %s，当前 %.1fHz" % [max_hz, "成功" if ok else "失败", DisplayServer.screen_get_refresh_rate()])
 
 
+# Android 10 起的热状态。没有接口或系统返回异常时仍按帧时间调度。
+static func thermal_status() -> int:
+	if sdk < 29 or not _has(_act, "getSystemService"):
+		return -1
+	var power = _act.getSystemService("power")
+	if not _ok() or not _has(power, "getCurrentThermalStatus"):
+		return -1
+	var status = power.getCurrentThermalStatus()
+	return int(status) if _ok() and status is int else -1
+
+
 # 看最近一次 Java 调用有没有抛异常（并清掉），正常返回 true
 static func _ok() -> bool:
 	var ex = JavaClassWrapper.get_exception()

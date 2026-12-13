@@ -72,10 +72,41 @@ static func _shader(name: String, code: String) -> Shader:
 static func tex(name: String) -> Texture2D:
 	return load("res://assets/tex/" + name)
 
+# 俯视照度图（scripts/bake_light.py）。遮蔽随距离接替实时树影；湿路把观察射线
+# 镜像后与灯带高度相交，再采一次照度，避免全屏抓图。隧道不接收地上霓虹。
+const BAKED := """
+uniform sampler2D light_map : filter_linear_mipmap, repeat_disable;
+uniform bool baked = false;
+vec2 light_uv(vec2 xz) {
+	return vec2(0.5) + xz * (0.5 / vec2(textureSize(light_map, 0)));
+}
+float sky_access(float occlusion, float dist) {
+	return 1.0 - occlusion * mix(0.24, 0.72, smoothstep(20.0, 70.0, dist));
+}
+"""
+
+const WET_LIGHT := BAKED + """
+uniform float lights_on = 0.0;
+vec3 street_light(vec3 p, vec3 eye, vec3 tint, float water, float noise) {
+	float power = smoothstep(0.4, 2.2, lights_on) * smoothstep(-2.0, 1.0, p.y);
+	if (power <= 0.0) { return vec3(0.0); }
+	vec3 light = tint * 0.032;
+	if (water > 0.0) {
+		vec3 ray = p - eye;
+		vec2 slope = ray.xz / max(-ray.y, 0.9);
+		vec2 reflected = p.xz + slope * (6.0 + 1.6 * (noise - 0.5));
+		vec3 lamp = textureLod(light_map, light_uv(reflected), 0.0).rgb;
+		float fade = 1.0 - smoothstep(18.0, 65.0, length(ray));
+		light += lamp * lamp * (0.55 + 0.60 * noise) * water * fade;
+	}
+	return light * power;
+}
+"""
+
 const ROAD := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
-""" + CLOUD + """
+""" + CLOUD + WET_LIGHT + """
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
 uniform float wet = 0.0;
@@ -125,6 +156,11 @@ void fragment() {
 	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
 	SPECULAR = mix(SPECULAR, 0.65, ice);
 	ALBEDO *= cloud_mul(cs);
+	if (baked) {
+		vec4 local = texture(light_map, light_uv(wp.xz));
+		ALBEDO *= sky_access(local.a, length(VERTEX));
+		EMISSION += street_light(wp, CAMERA_POSITION_WORLD, local.rgb, ww * (0.38 + 0.62 * pud), d);
+	}
 	if (spots > 0.0) {
 		// 光斑图存的是（照度 / 参考照度）^(1/2.2)：平方近似回到照度，当作灯照在路面上的漫反射（反照率 × 照度）
 		float lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).r;
@@ -160,7 +196,7 @@ void fragment() {
 const TERRAIN := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
-""" + CLOUD + """
+""" + CLOUD + BAKED + """
 uniform sampler2D ground : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform sampler2D hmap : filter_nearest, repeat_disable;
@@ -242,6 +278,9 @@ void fragment() {
 	float d = texture(detail, wp.xz * 0.23).r;
 	float f = clamp(1.0 - length(VERTEX) / 140.0, 0.0, 1.0);
 	ALBEDO = g * gain * mix(1.0, 0.25 + d * 1.5, (f * 0.85 + 0.1) * (detail_k / 0.85)) * cloud_mul(cs);
+	if (baked) {
+		ALBEDO *= sky_access(texture(light_map, light_uv(wp.xz)).a, length(VERTEX));
+	}
 	ROUGHNESS = 1.0;
 	if (lava > 0.0) {
 		// 地板是岩浆（规格14 §8.7 82）：越野地面先变成暗色的冷却壳，再从裂纹里透出橙红的光（约 3.6 m 一块，慢慢明暗起伏）。
@@ -261,10 +300,11 @@ void fragment() {
 const PAD := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
-""" + CLOUD + """
+""" + CLOUD + BAKED + """
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
 uniform float ice = 0.0;     // 随机效果“冰面”
+uniform float lights_on = 0.0;
 varying float cs;
 void vertex() { cs = cloud_shade((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz); }
 void fragment() {
@@ -277,6 +317,11 @@ void fragment() {
 	float px = fwidth(UV.x) * 10.0 + fwidth(UV.y) * 10.0;
 	float seam = clamp(1.3 - min(q.x, q.y) / (0.012 + px * 0.6), 0.0, 1.0) * clamp(0.03 / max(px, 0.03), 0.0, 1.0);
 	ALBEDO = c * (1.0 - 0.45 * seam) * cloud_mul(cs);
+	if (baked) {
+		vec4 local = texture(light_map, light_uv(UV * 10.0));
+		ALBEDO *= sky_access(local.a, length(VERTEX));
+		EMISSION = local.rgb * smoothstep(0.4, 2.2, lights_on) * 0.12;
+	}
 	ROUGHNESS = 0.86;
 	SPECULAR = 0.3;
 	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
@@ -346,6 +391,8 @@ void fragment() { ALBEDO = max(pow(COLOR.rgb, vec3(2.2)), vec3(0.058)) * (0.62 +
 const WATER := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
+""" + BAKED + """
+uniform float lights_on = 0.0;
 uniform vec3 deep = vec3(0.012, 0.055, 0.085);
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
@@ -360,7 +407,11 @@ void fragment() {
 	vec3 n = normalize(vec3(-g.x * 0.16 * f, 1.0, -g.y * 0.16 * f));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	ALBEDO = deep;
-	ROUGHNESS = mix(0.06, 0.22, clamp(dist / 900.0, 0.0, 1.0));
+	if (baked && lights_on > 0.4) {
+		vec2 projected = q + g * 2.0 + (q - CAMERA_POSITION_WORLD.xz) * (7.0 / max(CAMERA_POSITION_WORLD.y - wp.y, 1.0));
+		EMISSION = textureLod(light_map, light_uv(projected), 1.0).rgb * smoothstep(0.4, 2.2, lights_on) * 0.36;
+	}
+	ROUGHNESS = mix(0.055, 0.18, clamp(dist / 900.0, 0.0, 1.0));
 	SPECULAR = 0.6;
 }
 """
@@ -639,6 +690,7 @@ void fragment() {
 const PAVED := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
+""" + WET_LIGHT + """
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
 uniform sampler2D spot_tex : hint_default_black, filter_linear_mipmap, repeat_disable;
@@ -688,6 +740,11 @@ void fragment() {
 	NORMAL_MAP_DEPTH = 0.6 * (1.0 - pud) * (1.0 - 0.85 * ice);
 	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
 	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
+	if (baked) {
+		vec4 local = texture(light_map, light_uv(wp.xz));
+		ALBEDO *= sky_access(local.a, length(VERTEX));
+		EMISSION += street_light(wp, CAMERA_POSITION_WORLD, local.rgb, ww * (0.38 + 0.62 * pud), d);
+	}
 	if (spots > 0.0) {
 		float lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).r;
 		EMISSION += ALBEDO * spot_col * (lx * lx * 7.0 * spots);
@@ -1041,7 +1098,11 @@ void sky() {
 	float u = fract(0.5 + (az - sun_az) / 6.2831853);
 	float v = acos(clamp(EYEDIR.y, -1.0, 1.0)) / 3.14159265;
 	if (AT_CUBEMAP_PASS) {
-		COLOR = lo_at(vec2(fract(u + 0.25), v)) * gain;
+		vec3 reflection = lo_at(vec2(fract(u + 0.25), v)) * gain;
+		// 让漆面与水面反射的地平线也带有天空里的雾色和夕照。
+		float belt = 1.0 - smoothstep(0.0, 0.19, abs(EYEDIR.y));
+		float sunset = warm * pow(max(0.0, cos(az - sun_az)), 4.0);
+		COLOR = mix(reflection, horizon, belt * haze_k * 0.28) + vec3(0.45, 0.20, 0.06) * belt * sunset;
 	} else {
 		vec3 c = textureLod(hi, vec2(u, min(v / 0.56, 0.995)), 0.0).rgb;
 		c = pow(c, vec3(2.2)) * k * gain;
@@ -1106,13 +1167,16 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 		d["Tex_toppaint"] = m2
 	return d
 
-# 车漆清漆（规格14 §4.2 G2）：清漆层很光滑（引擎把 clearcoat_roughness 0–1 映射到实际粗糙度 0.001–0.1，0.35 ≈ 0.036），
-# 清楚地反射天空辐射度图；底层粗糙度提到 0.35–0.45（金属漆的颗粒感），亮面交给清漆。只多一点车身像素上的计算，不加采样器
+# 车漆清漆（规格14 §4.2 G2）：清漆层很光滑（引擎把 clearcoat_roughness 0–1 映射到实际粗糙度 0.001–0.1，0.29 ≈ 0.030），
+# 清楚地反射天空辐射度图；底层粗糙度提到 0.28–0.43（金属漆的颗粒感），亮面交给清漆。只多一点车身像素上的计算，不加采样器
 static func coat(m: StandardMaterial3D, rough: float) -> void:
 	m.clearcoat_enabled = true
 	m.clearcoat = 1.0
-	m.clearcoat_roughness = 0.35
-	m.roughness = clampf(rough + 0.13, 0.35, 0.45)
+	m.clearcoat_roughness = 0.29
+	m.roughness = clampf(rough + 0.08, 0.28, 0.43)
+	m.rim_enabled = true
+	m.rim = 0.22
+	m.rim_tint = 0.18
 
 static func std(c: Color, metal: float, rough: float, spec: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()

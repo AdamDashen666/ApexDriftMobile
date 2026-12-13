@@ -377,8 +377,11 @@ jobs:
         if: env.PERF_RUN != 'true'
         run: |
           set -o pipefail
+          # 与导出工程相同的最低系统和架构。保留 Godot 的链接参数。
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -fblocks -Os -c scripts/ios_display.m -o build/ios_display.o
           xcodebuild build -project build/ios/ApexDrift.xcodeproj -scheme ApexDrift -configuration Release \
             -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath build/device \
+            "OTHER_LDFLAGS=\$(inherited) $PWD/build/ios_display.o" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
             > "$OUT/logs/ios-device-build.log" 2>&1 || { grep -E "error:|FAILED" "$OUT/logs/ios-device-build.log" | head -30; exit 1; }
           APP=$(find build/device/Build/Products -maxdepth 2 -name "*.app" | head -1)

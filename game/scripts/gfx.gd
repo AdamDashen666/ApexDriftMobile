@@ -108,6 +108,15 @@ static func look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictionary:
 					l.merge({"ap": 0.35, "sat": 0.95, "con": 0.99, "agx_sat": 1.0, "agx_con": 1.25}, true)
 				_:   # 晴空雪原：满眼白雪，饱和度比别的晴天低一点（UE 1.04），不然雪发蓝
 					l.merge({"sat": 1.04, "agx_sat": 1.10}, true)
+		"AkaneWind":
+			# 海上大桥的低太阳和远处风机，保留海天线的冷暖反差。
+			match idx:
+				0:
+					l.merge({"ap": 0.58, "sun": 0.29, "agx_sat": 1.12, "agx_con": 1.36}, true)
+				1:
+					l.merge({"ap": 0.38, "agx_sat": 1.10, "agx_con": 1.32}, true)
+				2:
+					l.merge({"ap": 0.54, "sun": 0.12, "agx_sat": 1.11}, true)
 		"HoshishioBay":
 			match idx:
 				1:   # 雨夜（夜里开泛光，_post）：雨雾浓，空气透视少一点
@@ -184,6 +193,9 @@ static func real_look(map_id: String, idx: int, wx: Dictionary = {}) -> Dictiona
 		"KuroshioCircuit":
 			if i != 1:    # 午夜霓虹没有云影
 				c = [[0.30, 0.35, 1300.0, 6.0, 2.0], [], [0.45, 0.30, 1100.0, 8.0, 3.0]][clampi(i, 0, 2)]
+		"AkaneWind":
+			if i != 1:
+				c = [0.38, 0.36, 850.0, 14.0, -5.0]
 		"HoshishioBay":
 			if i == 1:    # 雨夜
 				l["rain"] = 1.0

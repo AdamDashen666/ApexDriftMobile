@@ -27,6 +27,7 @@ var s_col := PackedColorArray()       # 颜色（烟是白的，全交给 lit；
 var s_kind := PackedByteArray()       # 0 烟（淡出慢）1 水花类（淡入快、淡出更线性）
 var _buf := PackedFloat32Array()
 var s_head := 0
+var _active_slots := 0
 var emit_acc := 0.0
 var k_head := 0
 var last: Array[Vector3] = [Vector3.INF, Vector3.INF, Vector3.INF, Vector3.INF]
@@ -99,6 +100,11 @@ func _ready() -> void:
 	add_child(mk)
 
 func clear() -> void:
+	_active_slots = 0
+	s_head = 0
+	alive = 0
+	emit_acc = 0.0
+	smoke.visible_instance_count = 0
 	for i in SMOKE_N:
 		s_age[i] = 99.0
 	for i in SKID_N:
@@ -113,6 +119,7 @@ func puff(pos: Vector3, vel: Vector3, size: float, life: float, a: float, color 
 func _emit(pos: Vector3, vel: Vector3, size: float, end: float, life: float, a: float, drag: float, grav: float, col: Color, kind: int) -> void:
 	var i := s_head
 	s_head = (s_head + 1) % SMOKE_N
+	_active_slots = mini(_active_slots + 1, SMOKE_N)
 	s_pos[i] = pos
 	s_vel[i] = vel
 	s_age[i] = 0.0
@@ -141,7 +148,7 @@ func _process(dt: float) -> void:
 	var xf := car.visual_xf()
 	# ---- 生成烟
 	if car.skid > 0.12 and car.grounded >= 2 and amount > 0.0:
-		emit_acc += dt * (16.0 + 44.0 * car.skid) * amount
+		emit_acc += minf(dt, 0.1) * (16.0 + 44.0 * car.skid) * amount
 		while emit_acc >= 1.0:
 			emit_acc -= 1.0
 			var side := 1.0 if rng.randf() < 0.5 else -1.0
@@ -156,9 +163,14 @@ func _process(dt: float) -> void:
 		_spray(dt, vel, xf)
 	# ---- 更新烟和水花，活着的挤到缓冲前面，整块交给渲染器
 	var n := 0
-	for i in SMOKE_N:
+	# 从最早可能存活的位置开始；清空后和直道上不遍历整池。
+	var start := (s_head - _active_slots + SMOKE_N) % SMOKE_N
+	for offset in _active_slots:
+		var i := (start + offset) % SMOKE_N
 		var ag := s_age[i] + dt
 		if ag >= s_life[i]:
+			if n == 0:
+				_active_slots -= 1
 			s_age[i] = 99.0
 			continue
 		s_age[i] = ag

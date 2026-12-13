@@ -2163,11 +2163,11 @@ func _draw_update_banner(r: Rect2) -> void:
 const SET_TABS := [["画面", "GRAPHICS", "display"], ["操控", "DRIVING", "wheel"], ["声音", "AUDIO", "speaker"], ["按键", "CONTROLS", "keyboard"]]
 
 # 画质说明里的放大方式：Desk.upscaler_name() 是 "MetalFX"（Apple 芯片的空间超分）或 "双线性"
-# 画质那一行的说明。v2.15 极致档：手机锁 60 帧；能换 Forward+ 的设备说明重启后换 / 已经在用（gfx.gd）
+# 画质那一行的说明。v2.15 极致档：手机跟随系统刷新率；能换 Forward+ 的设备说明重启后换 / 已经在用（gfx.gd）
 static func _q_desc() -> String:
 	if Save.quality >= 3:
 		var fp := "Forward+：反射、遮蔽、软阴影" if Gfx.fplus() else ("重启后换 Forward+ 渲染" if Gfx.fplus_ok() else "两级阴影、全天泛光、看得更远")
-		return ("极致 · " + fp) if Desk.active else ("极致锁 60 帧 · " + fp)
+		return ("极致 · " + fp) if Desk.active else ("极致 · 跟随刷新率 · " + fp)
 	return ("均衡起 %s、4 倍抗锯齿；掉帧自动降分辨率" % _upscale_text()) if Desk.active else "流畅最省电；动态分辨率会自动保住帧率"
 
 static func _upscale_text() -> String:

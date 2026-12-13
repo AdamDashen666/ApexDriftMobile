@@ -904,6 +904,9 @@ static func case(m, c: Chaos, id: String, shots: String) -> String:
 			Chaos._fake_near(m)
 			Chaos._apply(c, id, [0, 1])
 			await Chaos._frames(m, 3)
+			# 连续物理步之间可能没有绘制。等车的 _process 至少更新一次外观。
+			await m.get_tree().process_frame
+			await m.get_tree().process_frame
 			var zs := car.vis.global_transform.basis.z.length()
 			var xs := car.vis.global_transform.basis.x.length()
 			var fz := Chaos._fake.vis.scale.z
