@@ -31,6 +31,7 @@ func run() -> void:
 	check_tuning_laps()
 	check_race_results()
 	check_ghost_visuals()
+	check_delayed_close()
 	check_room_garage()
 	check_weather()
 	await check_loading()
@@ -41,6 +42,31 @@ func run() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(Save.path))
 	print("ROOM PASS" if failures == 0 else "ROOM FAIL %d" % failures)
 	quit(0 if failures == 0 else 1)
+
+func check_delayed_close() -> void:
+	# 新请求已发出，旧房间的 CLOSED 仍在中转队列里。
+	var n := Net.new()
+	n.relay = RelayLink.new()
+	n.via_relay = true
+	n.role = Net.Role.CLIENT
+	n.relay_code = "ABCD"
+	n.slot = -1
+	n._relay_event("closed", {"why": "kicked"}, 1.0)
+	n._relay_event("joined", {"code": "ABCD"}, 1.1)
+	n._relay_tick(1.8)
+	check(n.joining() and n.end_reason.is_empty(), "旧房间的迟到通知不能移出重新加入的客机")
+	n._relay_event("closed", {"why": "kicked"}, 2.0)
+	n._relay_tick(2.6)
+	check(not n.joining() and n.end_reason.contains("移出"), "当前房间的移出通知依然生效")
+	n.take_end_reason()
+	n.via_relay = true
+	n.role = Net.Role.HOST
+	n._relay_event("closed", {"why": "host_cheat"}, 3.0)
+	check(n.is_host() and n.end_reason.is_empty(), "申请建房时忽略上局迟到的关房通知")
+	n.relay_code = "BCDE"
+	n._relay_event("closed", {"why": "host_cheat"}, 3.2)
+	check(not n.is_host() and n.end_reason.contains("举报"), "房间建立后当前关房通知生效")
+	n.free()
 
 func check_ghosts() -> void:
 	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)

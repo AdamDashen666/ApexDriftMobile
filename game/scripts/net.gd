@@ -964,6 +964,10 @@ func _relay_event(k: String, d: Dictionary, t: float) -> void:
 			var cwhy := String(d.get("why", ""))
 			last_relay_closed = cwhy
 			log_line("relay closed why=%s" % cwhy)
+			# 同一连接复用时，OPENED / JOINED 之前的 CLOSED 属于上一间房。
+			# 客机的 relay_code 是申请时填写的，收到 JOINED 才有 host_ip。
+			if (role == Role.CLIENT and host_ip.is_empty()) or (role == Role.HOST and relay_code.is_empty()):
+				return
 			if via_relay and cwhy == "host_cheat" and role != Role.NONE:
 				# 中转按多数玩家的举报关了房间（规格13 §4.4）
 				if role == Role.CLIENT:
@@ -989,6 +993,7 @@ func _relay_opened(code: String) -> void:
 	_relay_room_sync()
 
 func _relay_joined(code: String, t: float) -> void:
+	_relay_closed_t = 0.0
 	relay_code = code
 	host_ip = RELAY_IP
 	host_port = 0
