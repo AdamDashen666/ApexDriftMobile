@@ -7,6 +7,12 @@ var model: Node3D
 var reference := PackedFloat32Array()
 var recording := PackedFloat32Array()
 var candidate := PackedFloat32Array()
+var pending_laps := {}
+var _timed_model := ""
+var _slot := 0
+var _assist := 0
+var _manual := false
+var _points := []
 var teleports := 0
 var cursor := 0
 var has_delta := false
@@ -34,6 +40,8 @@ func clear() -> void:
 	reference = PackedFloat32Array()
 	recording = PackedFloat32Array()
 	candidate = PackedFloat32Array()
+	pending_laps.clear()
+	_timed_model = ""
 	_clean_lap = true
 	_saved_duration = INF
 	_model_id = ""
@@ -47,6 +55,7 @@ func begin(game) -> void:
 	var track: Track = game.world.track
 	if track == null or track.cp == null or track.cp.k < 2:
 		return
+	_begin_timed_lap(game.car)
 	_spline_m = track.length
 	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
 	var entry: Variant = Save.ghosts.get(map_id)
@@ -153,17 +162,41 @@ func sample(car: Car, sec: float, meters: float) -> void:
 	var d := maxf(0.0 if recording.is_empty() else recording[-STRIDE+1], meters)
 	recording.append_array(PackedFloat32Array([sec,d,p.x,p.y,p.z,q.x,q.y,q.z,q.w]))
 
+# 只有一整圈使用了同一套驾驶设置才能比较。上一圈的有效成绩保留到结算。
+func _begin_timed_lap(car: Car) -> void:
+	_timed_model = car.info.id
+	_slot = Save.tuning_slot(_timed_model)
+	_assist = car.assist
+	_manual = car.manual
+	_points = Save.tune_for(car.info, _slot)
+
+func _same_setup(car: Car) -> bool:
+	return _timed_model == car.info.id and _slot == Save.tuning_slot(_timed_model) and _assist == car.assist and _manual == car.manual
+
+func _record_tuning_lap(car: Car, sec: float) -> void:
+	if not _same_setup(car) or _assist != Save.assist or _manual != Save.manual or _points != Save.tune_for(car.info, _slot):
+		return
+	var key := Save.tuning_lap_key(map_id, _timed_model, _slot)
+	var best := Save.tuning_lap_for(map_id, car.info, _slot)
+	if pending_laps.has(key) and pending_laps[key].points == _points:
+		best = pending_laps[key].seconds
+	if best <= 0.0 or sec < best:
+		pending_laps[key] = {"points": _points, "seconds": sec}
+
 func lap(car: Car, sec: float, length: float, more_laps: bool) -> void:
-	if _clean_lap and car.teleports == teleports and recording.size() >= 2 * STRIDE and (candidate.is_empty() or sec < candidate[-STRIDE]):
+	if _clean_lap and car.teleports == teleports and recording.size() >= 2 * STRIDE:
 		sample(car, sec, length)
 		var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
 		if valid(recording, sec) and absf(recording[-STRIDE+1] - length) <= 1.0 and Referee.record_ok(key, sec, {"car": car.info.id}):
-			candidate = recording
-			# 当局完整快圈立即可追，落盘仍走结算原有的成绩校验。
-			if more_laps and sec < _saved_duration:
-				_set_reference(car.get_parent(), car.info, candidate)
+			_record_tuning_lap(car, sec)
+			if candidate.is_empty() or sec < candidate[-STRIDE]:
+				candidate = recording
+				# 当局完整快圈立即可追，落盘仍走结算原有的成绩校验。
+				if more_laps and sec < _saved_duration:
+					_set_reference(car.get_parent(), car.info, candidate)
 	recording = PackedFloat32Array()
 	if more_laps:
+		_begin_timed_lap(car)
 		sample(car, 0.0, 0.0)
 	teleports = car.teleports
 	_clean_lap = true
@@ -188,6 +221,8 @@ static func time_at(data: PackedFloat32Array, meters: float) -> float:
 	return lerpf(data[before], data[after], inverse_lerp(data[before+1], data[after+1], meters))
 
 func tick(car: Car, sec: float, meters: float, started := true, on_route := true) -> void:
+	if not _same_setup(car):
+		_timed_model = ""
 	if car.teleports != teleports:
 		teleports = car.teleports
 		_clean_lap = false

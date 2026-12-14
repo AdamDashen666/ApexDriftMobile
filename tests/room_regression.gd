@@ -19,6 +19,8 @@ func run() -> void:
 	root.add_child(game)
 	for frame in 18:
 		await process_frame
+	# 无界面用例在同一帧连续触发按钮，不向虚拟音频驱动排队播放点击声。
+	game.sfx.enabled = false
 	Save.persist = true
 	Save.map = GameData.map_index(MAP)
 	Save.weather[Save.map] = 0
@@ -26,6 +28,7 @@ func run() -> void:
 	game.load_map(Save.map)
 	check_ghosts()
 	check_ghost_tracks()
+	check_tuning_laps()
 	check_room_garage()
 	check_weather()
 	await check_loading()
@@ -91,12 +94,15 @@ func check_ghosts() -> void:
 		game._commit_records(true)
 		game.goto_menu()
 		Save.ghosts = {}
+		Save.tuning_laps = {}
 		Save.load_cfg()
 		var trace: Dictionary = Save.ghosts[MAP]
 		var original: bool = seconds in [151.0, 140.0]
 		check(trace.car == GameData.cars[0 if original else 1].id, "幽灵车型应跟随完整轨迹")
 		check(ghost.valid(trace.samples, 151.0 if original else 145.0), "保留最快完整轨迹")
 		check(Save.best[key] == (151.0 if seconds == 151.0 else 140.0), "最快成绩单独保存")
+		var expected := 0.0 if seconds == 140.0 else float(seconds)
+		check(Save.tuning_lap_for(MAP, GameData.cars[Save.car], 0) == expected, "仅按本车有效圈记录，复位圈排除，慢于跨车最快圈也可写入")
 		if seconds == 151.0:
 			# 模拟只有采样数组的旧存档，下一局换车并用复位圈刷新成绩。
 			Save.ghosts[MAP] = trace.samples
@@ -157,6 +163,67 @@ func check_ghost_tracks() -> void:
 		var mid := cp.s_to_prog(cp.gs[0] + track.length * 0.5, 1)
 		check(ghost.valid(updated, duration) and absf(ghost.time_at(updated, mid) - (duration + 0.4) * 0.5) < 0.25,
 			id + " 旧档按世界坐标恢复弯道里程")
+
+func check_tuning_laps() -> void:
+	var factory: Dictionary = GameData.cars[0]
+	var ghost = game.lap_ghost
+	Save.car = 0
+	game.car.set_car(0, 0)
+	var drafts := Save.tuning_set_for(factory)
+	drafts[1].points = [-4,4,0,0,0,0]
+	check(Save.save_tuning_set(factory, drafts, 1), "启用方案 B")
+	game.car.set_car(0, 0)
+	game.start_race(false)
+	game.score.race_check(game.world.track, game.car, false)
+	ghost.tick(game.car, 0.0, 0.0)
+	ghost.tick(game.car, 1.0, 2.0)
+	game.car.manual = not Save.manual
+	ghost.tick(game.car, 20.0, 250.0)
+	game.car.manual = Save.manual
+	game._on_race_lap(150.0, 1)
+	check(ghost.pending_laps.is_empty(), "临时改变驾驶设置的圈不计入方案")
+	for lap in [2, 3]:
+		ghost.tick(game.car, 1.0, 2.0)
+		ghost.tick(game.car, 20.0, 250.0)
+		game._on_race_lap(160.0 if lap == 2 else 155.0, lap)
+	var key := Save.tuning_lap_key(MAP, factory.id, 1)
+	check(ghost.pending_laps.get(key, {}).get("seconds") == 155.0, "同局连续刷新方案成绩，即使首圈幽灵更快")
+	game.auto_session = true
+	game._commit_records(false)
+	game.auto_session = false
+	check(Save.tuning_lap_for(MAP, factory, 1) == 0.0, "自动驾驶不记录实测")
+	game.net_placed = true
+	game._commit_records(false)
+	game.net_placed = false
+	check(Save.tuning_lap_for(MAP, factory, 1) == 0.0, "联机退房不记录实测")
+	var cfg_path := Save.path
+	Save.path = "user://missing-dir/lap.cfg"
+	game._commit_records(false)
+	Save.path = cfg_path
+	check(Save.tuning_lap_for(MAP, factory, 1) == 0.0 and game.ui.toast.contains("保存失败"), "成绩写盘失败回退和提示")
+	game._commit_records(false)
+	game.goto_menu()
+	Save.tuning_laps.clear()
+	Save.load_cfg()
+	check(Save.tuning_lap_for(MAP, factory, 1) == 155.0 and Save.tuning_lap_for(MAP, factory, 0) == 149.0, "重试保存后保留两套成绩")
+	check(Save.tuning_lap_for(MAP, GameData.cars[1], 1) == 0 and Save.tuning_lap_for("FujiSakura", factory, 1) == 0, "车型与赛道隔离")
+	Save.manual = not Save.manual
+	check(Save.tuning_lap_for(MAP, factory, 1) == 0, "变速箱隔离")
+	Save.manual = not Save.manual
+	Save.assist += 1
+	check(Save.tuning_lap_for(MAP, factory, 1) == 0, "辅助档位隔离")
+	Save.assist -= 1
+	drafts[1].kit = 341
+	check(Save.save_tuning_set(factory, drafts, 1) and Save.tuning_lap_for(MAP, factory, 1) == 155.0, "外观改变保留实测")
+	drafts[1].points = [-5,5,0,0,0,0]
+	check(Save.save_tuning_set(factory, drafts, 1) and Save.tuning_lap_for(MAP, factory, 1) == 0.0, "改配点后旧成绩不适用")
+	drafts[1].points = [-4,4,0,0,0,0]
+	check(Save.save_tuning_set(factory, drafts, 1) and Save.tuning_lap_for(MAP, factory, 1) == 155.0, "恢复配点可查看原成绩")
+	var saved: Dictionary = Save.tuning_laps[key]
+	for invalid in [NAN, 0.0, -1, 2, INF, 99999.0, "125.0", []]:
+		Save.tuning_laps[key] = {"points": saved.points, "seconds": invalid}
+		check(Save.tuning_lap_for(MAP, factory, 1) == 0.0, "忽略损坏圈速 %s" % [invalid])
+	Save.tuning_laps[key] = saved
 
 func open_room(map_id: String) -> void:
 	var net: Net = game.net

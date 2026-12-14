@@ -391,13 +391,13 @@ func start_race(auto: bool) -> void:
 	score.reset()
 	score.laps_total = 3 if cur_mode == 2 else 0
 	race_best = 0.0
+	car.assist = Save.assist
+	car.manual = Save.manual
 	lap_ghost.clear()
 	if solo_race():
 		lap_ghost.begin(self)
 	# 新的一局：本机裁判的分、“本次成绩无效”清零
 	referee.new_session()
-	car.assist = Save.assist
-	car.manual = Save.manual
 	training.clear()
 	if free_map() and not auto and not net_on():
 		training.begin(car)
@@ -584,9 +584,12 @@ func _commit_records(finished: bool) -> int:
 	if cur_mode == 2 and lap > 0.1 and Save.record(GameData.rec_key(mi, GameData.LAP_KEY), lap, true, false):
 		flags |= REC_LAP
 	# 复位圈可能比可回放的圈更快，按完整轨迹单独比较并保存。
-	var new_ghost := cur_mode == 2 and lap_ghost.map_id == world.map_id and lap_ghost.save_candidate(car.info.id)
-	if new_ghost or flags != 0 or score.peak > 0.0 or training.changed:
-		Save.store()
+	var local_lap: bool = cur_mode == 2 and not net_placed and lap_ghost.map_id == world.map_id and world.map_id == GameData.MAPS[mi].id
+	var new_ghost := local_lap and lap_ghost.save_candidate(car.info.id)
+	var laps := lap_ghost.pending_laps if local_lap else {}
+	if new_ghost or flags != 0 or score.peak > 0.0 or training.changed or not laps.is_empty():
+		if not Save.store_with_tuning_laps(laps):
+			ui.show_toast("本局成绩保存失败，请检查存储空间")
 	return flags
 
 # 这一局竞速的最快圈：有 Score.race_lap 信号（race-godot 的检查点计圈）就用它报的圈，没有就用 score.best_lap
@@ -1161,7 +1164,7 @@ func _on_action(id: String) -> void:
 			car.apply_kit(Save.kit_for(car.info.id))
 			ui.screen = "menu"
 			ui.nav_focus("tuning")
-		"tune_minus", "tune_plus", "tune_kit", "tune_compare", "tune_stock", "tune_undo", "tune_slot", "tune_preset":
+		"tune_minus", "tune_plus", "tune_kit", "tune_compare", "tune_stock", "tune_undo", "tune_slot", "tune_preset", "tune_map":
 			ui.edit_tuning(p[0], v)
 		"paint":
 			Save.paints[Save.car] = v
@@ -3255,10 +3258,13 @@ func _autotest() -> void:
 	old_cfg.load(Save.path)
 	old_cfg.erase_section_key("g", "active_tunes")
 	old_cfg.erase_section_key("g", "training")
+	old_cfg.erase_section_key("g", "tuning_laps")
 	old_cfg.set_value("g", "tunes", {tuned_factory.id: drafts[0].points})
 	old_cfg.set_value("g", "kits", {tuned_factory.id: 4})
 	old_cfg.save(Save.path)
+	Save.tuning_laps = {"stale": 0.0}
 	Save.load_cfg()
+	_ck(Save.tuning_laps.is_empty(), "旧档无方案圈速，不从全图纪录推断")
 	_ck(Save.tuning_slot(tuned_factory.id) == 0 and Save.tune_for(tuned_factory) == drafts[0].points
 		and Save.kit_for(tuned_factory.id) == 4 and Save.tune_for(tuned_factory, 1) == CarTune.STOCK, "旧单组存档自动归入 A")
 	Save.active_tunes[tuned_factory.id] = 9

@@ -11,6 +11,7 @@ static var kits := {}
 static var tunes := {}
 static var active_tunes := {}
 static var training := {}
+static var tuning_laps := {}
 
 static func tuning_slot(id: String) -> int:
 	var s: Variant = active_tunes.get(id)
@@ -51,6 +52,28 @@ static func training_for(factory: Dictionary, slot: int, handling: int, gearbox:
 
 static func set_training(factory: Dictionary, slot: int, handling: int, gearbox: bool, pair: Vector2) -> void:
 	training[_training_key(factory.id, slot, handling, gearbox)] = {"points": tune_for(factory, slot), "best": pair}
+
+static func tuning_lap_key(map_id: String, id: String, slot: int) -> String:
+	return map_id + "/" + _training_key(id, slot, assist, manual)
+
+static func tuning_lap_for(map_id: String, factory: Dictionary, slot: int) -> float:
+	var lap: Variant = tuning_laps.get(tuning_lap_key(map_id, factory.id, slot))
+	if not lap is Dictionary or not lap.get("points") is Array or lap.points != tune_for(factory, slot):
+		return 0.0
+	var seconds: Variant = lap.get("seconds")
+	if not Referee.record_ok(map_id + "_" + GameData.LAP_KEY, seconds, {"car": factory.id}) or seconds <= 15.0:
+		return 0.0
+	return float(seconds)
+
+static func store_with_tuning_laps(laps: Dictionary) -> bool:
+	if laps.is_empty():
+		return store()
+	var previous := tuning_laps
+	tuning_laps = tuning_laps.merged(laps, true)
+	if store():
+		return true
+	tuning_laps = previous
+	return false
 
 static func save_tune(factory: Dictionary, points: Array, kit: int) -> bool:
 	var slot := tuning_slot(factory.id)
@@ -149,6 +172,8 @@ static func load_cfg() -> void:
 	active_tunes = selected if selected is Dictionary else {}
 	var measurements: Variant = c.get_value("g", "training", {})
 	training = measurements if measurements is Dictionary else {}
+	var laps: Variant = c.get_value("g", "tuning_laps", {})
+	tuning_laps = laps if laps is Dictionary else {}
 	var p: Variant = c.get_value("g", "paints", [])
 	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
 		paints = (p as Array).duplicate()
@@ -201,6 +226,7 @@ static func load_cfg() -> void:
 		best = {}
 		best_meta = {}
 		ghosts.clear()
+		tuning_laps.clear()
 		Guard.save_reset = true
 		print("[GUARD] ", Guard.SAVE_RESET_TEXT)
 	check_records()
@@ -229,6 +255,7 @@ static func store() -> bool:
 	c.set_value("g", "tunes", tunes)
 	c.set_value("g", "active_tunes", active_tunes)
 	c.set_value("g", "training", training)
+	c.set_value("g", "tuning_laps", tuning_laps)
 	c.set_value("g", "weather", weather)
 	c.set_value("g", "mode", mode)
 	c.set_value("s", "assist", assist)

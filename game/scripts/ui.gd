@@ -685,6 +685,9 @@ func _nav_input(ev: InputEvent) -> bool:
 					_nav_page(-1 if code == KEY_Q else 1)
 					return true
 			KEY_Z, KEY_C:
+				if screen == "tuning" and not k.echo:
+					action.emit("tune_map:%d" % (-1 if code == KEY_Z else 1))
+					return true
 				if (screen == "menu" and not quit_modal or screen == "lan" and lan_modal == "") and not k.echo:
 					action.emit("car:%d" % (-1 if code == KEY_Z else 1))
 					return true
@@ -751,9 +754,9 @@ func _nav_tick(rdt: float) -> void:
 			_nav_rep = 0.14
 			_nav_dir(dir)
 	var tgi := 1 if trig > 0.6 else (-1 if trig < -0.6 else 0)
-	if tgi != _trig_prev and tgi != 0 and (screen == "menu" or (screen == "lan" and lan_modal == "")) and not quit_modal:
+	if tgi != _trig_prev and tgi != 0 and (screen in ["menu", "tuning"] or (screen == "lan" and lan_modal == "")) and not quit_modal:
 		nav_on = true
-		action.emit("car:%d" % tgi)
+		action.emit(("tune_map:%d" if screen == "tuning" else "car:%d") % tgi)
 	_trig_prev = tgi
 
 # ---- 改键（只在 Mac 的设置“按键”页）
@@ -2005,6 +2008,8 @@ func _icon_seg(id: String, names: Array, icons: Array, descs: Array, sel: int, r
 var tune_saved := []
 var tune_drafts := []
 var tune_results: Array[Vector2] = []
+var tune_map := 0
+var tune_laps: Array[float] = []
 var tune_slot := 0
 var tune_active := 0
 var tune_factory := false
@@ -2014,9 +2019,7 @@ func open_tuning() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	tune_saved = Save.tuning_set_for(factory)
 	tune_drafts = tune_saved.duplicate(true)
-	tune_results.clear()
-	for i in CarTune.SLOTS.size():
-		tune_results.append(Save.training_for(factory, i, Save.assist, Save.manual))
+	_load_tuning_results(Save.map)
 	tune_active = Save.tuning_slot(factory.id)
 	tune_slot = tune_active
 	tune_factory = false
@@ -2024,7 +2027,21 @@ func open_tuning() -> void:
 	screen = "tuning"
 	nav_focus("tune_minus:0")
 
+func _load_tuning_results(map_index: int) -> void:
+	tune_map = posmod(map_index, GameData.MAPS.size())
+	var factory: Dictionary = GameData.cars[Save.car]
+	var map_id: String = GameData.MAPS[tune_map].id
+	tune_results.clear()
+	tune_laps.clear()
+	for i in CarTune.SLOTS.size():
+		if map_id == "TrainingPark":
+			tune_results.append(Save.training_for(factory, i, Save.assist, Save.manual))
+		tune_laps.append(0.0 if map_id == "TrainingPark" else Save.tuning_lap_for(map_id, factory, i))
+
 func edit_tuning(cmd: String, index: int) -> void:
+	if cmd == "tune_map":
+		_load_tuning_results(tune_map + index)
+		return
 	tune_error = ""
 	var draft: Dictionary = tune_drafts[tune_slot]
 	match cmd:
@@ -2064,6 +2081,36 @@ func save_tuning(factory: Dictionary) -> bool:
 		return false
 	return true
 
+func _draw_tuning_results(x: float, y: float, width: float) -> void:
+	var track: Dictionary = GameData.MAPS[tune_map]
+	var park: bool = track.id == "TrainingPark"
+	var title := "游乐场 · 零百加速 / 百零制动" if park else String(track.name) + " · 最快圈"
+	var label_width := width * 0.31
+	_btn("tune_map:-1", "‹", Rect2(x, y - 18, 44, 36), false, 24)
+	_btn("tune_map:1", "›", Rect2(x + label_width - 44, y - 18, 44, 36), false, 24)
+	_txt_fit(f_body, title, Vector2(x + label_width * 0.5, y + 6), 16, label_width - 102, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	var best_cs := 0
+	for i in CarTune.SLOTS.size():
+		if tune_laps[i] <= 0.0 or tune_saved[i].points != tune_drafts[i].points:
+			continue
+		var cs := floori(tune_laps[i] * 100.0)
+		if best_cs == 0 or cs < best_cs:
+			best_cs = cs
+	for i in CarTune.SLOTS.size():
+		var value := "未实测"
+		if tune_saved[i].points != tune_drafts[i].points:
+			value = "配点已改"
+		elif park:
+			var pair := tune_results[i]
+			var accel := "%.2f s" % pair.x if pair.x > 0.0 else "--"
+			var brake := "%.1f m" % pair.y if pair.y > 0.0 else "--"
+			value = accel + "   /   " + brake
+		elif tune_laps[i] > 0.0:
+			var gap := floori(tune_laps[i] * 100.0) - best_cs
+			value = Score.fmt_lap(tune_laps[i]) + ("   最快" if gap == 0 else "   +%.2f s" % (gap * 0.01))
+		var result := "%s    %s" % [CarTune.SLOTS[i], value]
+		_txt_fit(f_body, result, Vector2(x + width * (0.33 + 0.225 * i), y + 7), 17, width * 0.218, accent if tune_slot == i else PAPER)
+
 func _draw_tuning() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	var before: Array = CarTune.STOCK if tune_factory else tune_saved[tune_active].points
@@ -2092,7 +2139,7 @@ func _draw_tuning() -> void:
 	_txt(f_zh, "可用点数    %d" % left, Vector2(right, y + 34), 25, accent, HORIZONTAL_ALIGNMENT_RIGHT)
 	var tip := "减 1 点可加到另一项，单项最多调 10 点，极速上限 376 km/h。百分比以原厂为 100%。"
 	if _last_pad or Desk.active:
-		tip = ("LB / RB" if _last_pad else "Q / E") + " 切换方案。" + tip
+		tip = ("LB / RB 切换方案，LT / RT 查看赛道实测。" if _last_pad else "Q / E 切换方案，Z / C 查看赛道实测。") + tip
 	_txt_fit(f_body, tip if tune_error == "" else tune_error, Vector2(x, y + 74), 17, width, faded if tune_error == "" else Color(1, 0.55, 0.4))
 	_txt(f_zh, "性能", Vector2(x, y + 111), 19, PAPER)
 	_txt(f_zh, "原厂" if tune_factory else "调校前 %s" % CarTune.SLOTS[tune_active], Vector2(edge - 373, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
@@ -2100,7 +2147,7 @@ func _draw_tuning() -> void:
 	_txt(f_zh, "点数", Vector2(edge - 85, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_zh, "外观改装", Vector2(kit_x, y + 111), 19, PAPER)
 	for i in CarTune.LABELS.size():
-		var cy := y + 153 + i * 60
+		var cy := y + 150 + i * 58
 		var diff := int(tune_draft[i]) - int(before[i])
 		var col := accent
 		if diff != 0:
@@ -2128,14 +2175,7 @@ func _draw_tuning() -> void:
 		var label := "%s     %s   ›" % [Car.KIT_LABELS[i], Car.KIT_OPTIONS[i][style]]
 		_btn("tune_kit:%d" % i, label, Rect2(kit_x, y + 130 + i * 60, kit_w, 46), false, 19)
 	_btn("tune_compare", "对比当前方案" if tune_factory else "对比原厂", Rect2(kit_x, y + 430, kit_w, 46), false, 19)
-	var measured_y := y + 501
-	_txt_fit(f_body, "游乐场最佳   零百加速 / 百零制动", Vector2(x, measured_y), 16, width * 0.31, faded)
-	for i in CarTune.SLOTS.size():
-		var pair := tune_results[i] if tune_saved[i].points == tune_drafts[i].points else Vector2.ZERO
-		var accel := "%.2f s" % pair.x if pair.x > 0.0 else "--"
-		var brake := "%.1f m" % pair.y if pair.y > 0.0 else "--"
-		var result := "%s    %s   /   %s" % [CarTune.SLOTS[i], accel, brake]
-		_txt_fit(f_body, result, Vector2(x + width * (0.32 + 0.23 * i), measured_y), 17, width * 0.22, accent if tune_slot == i else PAPER)
+	_draw_tuning_results(x, y + 490, width)
 	var step := (edge - x - 90.0) / 6.0
 	var fs := mini(20, int((step - 18) / 4.0))
 	_btn("tune_back", "取消返回", Rect2(x, y + 516, step - 12, 50), false, fs)
