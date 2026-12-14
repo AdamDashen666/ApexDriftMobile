@@ -1152,6 +1152,27 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 	t.emission = Color(1.0, 0.05, 0.03)
 	t.emission_energy_multiplier = 0.5
 	d["Tail"] = t
+	if car_id == "M4Void":
+		d["Accent"] = std(Color(0.005, 0.69, 0.91), 0.26, 0.21, 0.5)
+		d["Rim"] = std(Color(0.038, 0.042, 0.051), 0.74, 0.22, 0.5)
+		d.Rim.set_meta(&"stock_color", d.Rim.albedo_color)
+		d["Caliper"] = std(Color(0.075, 0.081, 0.10), 0.33, 0.3, 0.5)
+		d["Cabin"] = std(Color(0.032, 0.03, 0.035), 0.0, 0.58, 0.4)
+		d["Letter"] = d.Dark
+		d["Grille"] = std(Color(0.042, 0.048, 0.057), 0.5, 0.28, 0.5)
+		d["Liner"] = std(Color(0.009, 0.009, 0.01), 0.0, 0.86, 0.20)
+		d.Liner.cull_mode = BaseMaterial3D.CULL_DISABLED
+		d["Exhaust"] = std(Color(0.22, 0.23, 0.25), 0.91, 0.27, 0.5)
+		d["Running"] = h.duplicate()
+		d.Running.emission = Color(1.0, 0.70, 0.10)
+		d.Running.albedo_color = d.Running.emission
+		d["Ambient"] = h.duplicate()
+		d.Ambient.emission = Color(0.75, 0.58, 1.0)
+		d.Ambient.albedo_color = d.Ambient.emission
+		d.Ambient.emission_energy_multiplier = 0.5
+		d["Glass"] = car_glass(Color(0.009, 0.015, 0.025), 0.43)
+		d["Lens"] = car_glass(Color(0.02, 0.022, 0.025), 0.16)
+		d["RearLens"] = car_glass(Color(0.16, 0.004, 0.003), 0.38)
 	for s in ["bake", "notbake", "chassis", "motor", "top", "wheels", "trim", "mech", "detail", "wheel"]:   # 车模 manifest 里 Tex_xxx 槽的贴图（build_misc.py 导出）
 		var f := "res://assets/tex/car_%s_%s.jpg" % [car_id.to_lower(), s]
 		if ResourceLoader.exists(f):
@@ -1166,6 +1187,13 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 			coat(m2, m2.roughness)
 		d["Tex_toppaint"] = m2
 	return d
+
+static func car_glass(tint: Color, opacity: float) -> StandardMaterial3D:
+	var glass := std(tint, 0.0, 0.025, 0.65)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.albedo_color.a = opacity
+	glass.set_meta(&"base_opacity", opacity)
+	return glass
 
 # 车漆清漆（规格14 §4.2 G2）：清漆层很光滑（引擎把 clearcoat_roughness 0–1 映射到实际粗糙度 0.001–0.1，0.29 ≈ 0.030），
 # 清楚地反射天空辐射度图；底层粗糙度提到 0.28–0.43（金属漆的颗粒感），亮面交给清漆。只多一点车身像素上的计算，不加采样器

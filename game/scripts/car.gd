@@ -468,7 +468,8 @@ var kit_lift := 0.0
 
 static func style_body(body: MeshInstance3D, car_id: String, materials: Dictionary, code: int) -> void:
 	var rim := code & 3
-	materials.Rim.albedo_color = [Color(0.16, 0.165, 0.175), Color(0.84, 0.86, 0.9), Color(0.75, 0.44, 0.19), Color(0.045, 0.045, 0.05)][rim]
+	var stock: Color = materials.Rim.get_meta(&"stock_color", Color(0.16, 0.165, 0.175))
+	materials.Rim.albedo_color = [stock, Color(0.84, 0.86, 0.9), Color(0.75, 0.44, 0.19), Color(0.045, 0.045, 0.05)][rim]
 	for key in ["Tex_wheels", "Tex_wheel"]:
 		if materials.has(key):
 			materials[key].albedo_color = Color.WHITE if rim == 0 else materials.Rim.albedo_color
@@ -602,6 +603,14 @@ static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Diction
 		if w % 2 == 0:
 			mi.rotation.y = PI
 		spin.add_child(mi)
+		# 卡钳随转向和悬挂运动，车轮的滚动单独作用在 spin 上。
+		var clamp_name: String = ["CaliperF_L", "CaliperF_R", "CaliperR_L", "CaliperR_R"][w]
+		if src.has(clamp_name):
+			var caliper := MeshInstance3D.new()
+			caliper.name = clamp_name
+			caliper.mesh = src[clamp_name]
+			apply_mats(caliper, m)
+			pivot.add_child(caliper)
 		pivots.append(pivot)
 		spins.append(spin)
 	return {"body": body, "pivots": pivots, "wheels": spins}
@@ -1122,11 +1131,11 @@ static func fade_visuals(meshes: Array, materials: Dictionary, fade: float) -> v
 		(mesh as MeshInstance3D).transparency = fade
 	if Gfx.fplus():
 		return
-	var mode := BaseMaterial3D.TRANSPARENCY_ALPHA if fade > 0.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
 	for key in materials:
 		var material: StandardMaterial3D = materials[key]
-		material.transparency = mode
-		material.albedo_color.a = 1.0 - fade
+		var opacity: float = material.get_meta(&"base_opacity", 1.0) * (1.0 - fade)
+		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if opacity < 1.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
+		material.albedo_color.a = opacity
 
 func cx_alpha(a: float) -> void:
 	_alpha_cx = a

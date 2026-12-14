@@ -290,14 +290,17 @@ func check_fade(root_node: Node3D, materials: Dictionary, expected: float) -> vo
 	for part in meshes:
 		check(is_equal_approx(part.transparency, expected), "车身、轮胎和尾翼透明度一致")
 	if not Gfx.fplus():
-		for item in materials.values():
-			var mode := BaseMaterial3D.TRANSPARENCY_ALPHA if expected > 0.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
-			check(item.transparency == mode and is_equal_approx(item.albedo_color.a, 1.0 - expected), "移动材质透明度")
+		var glass := {"Glass": 0.43, "Lens": 0.16, "RearLens": 0.38} if materials.has("Lens") else {}
+		for key in materials:
+			var item: StandardMaterial3D = materials[key]
+			var opacity: float = glass.get(key, 1.0) * (1.0 - expected)
+			var mode := BaseMaterial3D.TRANSPARENCY_ALPHA if opacity < 1.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
+			check(item.transparency == mode and is_equal_approx(item.albedo_color.a, opacity), "移动材质透明度 " + str(key))
 
 func check_wing(body: MeshInstance3D, car_id: String, code: int) -> void:
 	var stock := body.get_node_or_null("GTWing") as MeshInstance3D
 	var upgraded := (code & 12) != 0
-	check((stock != null) == (car_id == "HeroCar"), car_id + " 原厂尾翼部件")
+	check((stock != null) == (car_id in ["HeroCar", "M4Void"]), car_id + " 原厂尾翼部件")
 	if stock != null:
 		check(stock.visible != upgraded and stock.mesh != null, "原厂尾翼与改装翼互斥")
 		for surface in stock.mesh.get_surface_count():
@@ -329,6 +332,12 @@ func check_ghost_visuals() -> void:
 		info = GameData.cars[index]
 		puppet.set_car(info.id, 2, 341)
 		check_wing(puppet.body_mesh, info.id, 341)
+		if info.id == "M4Void":
+			check(info.exhaust.size() == 4 and puppet.mats.has("RearLens"), "四排气与透光灯罩")
+			for w in 4:
+				var part: String = ["CaliperF_L", "CaliperF_R", "CaliperR_L", "CaliperR_R"][w]
+				var caliper := puppet.pivots[w].get_node_or_null(part) as MeshInstance3D
+				check(caliper != null and caliper.mesh != null and caliper.get_surface_override_material(0) == puppet.mats.Caliper, "卡钳固定到各自的转向枢轴")
 		var short_width: float = puppet.body_mesh.get_node("Aero").get_aabb().size.z
 		puppet.it_alpha = 0.65
 		puppet.cx_look(1.0, false, 0.5)
