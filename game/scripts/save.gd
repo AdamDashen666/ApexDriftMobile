@@ -9,27 +9,60 @@ static var car := 0
 # 按车型 ID 保存。每项占两位，低位起依次为轮毂、尾翼、车高、氮气和胎烟。
 static var kits := {}
 static var tunes := {}
+static var active_tunes := {}
 
-static func tune_for(factory: Dictionary) -> Array:
-	var points: Variant = tunes.get(factory.id, CarTune.STOCK)
+static func tuning_slot(id: String) -> int:
+	var s: Variant = active_tunes.get(id)
+	return s if s is int and s >= 0 and s < CarTune.SLOTS.size() else 0
+
+# 方案 A 沿用原车型键，旧档没有选中项时直接读 A。
+static func _tune_key(id: String, slot: int) -> String:
+	if slot == -1:
+		slot = tuning_slot(id)
+	return id + "@" + CarTune.SLOTS[slot] if slot > 0 and slot < CarTune.SLOTS.size() else id
+
+static func tune_for(factory: Dictionary, slot := -1) -> Array:
+	var points: Variant = tunes.get(_tune_key(factory.id, slot), CarTune.STOCK)
 	return points.duplicate() if CarTune.valid(points, factory.top) else CarTune.STOCK.duplicate()
 
+static func kit_for(id: String, slot := -1) -> int:
+	var value: Variant = kits.get(_tune_key(id, slot), 0)
+	return clampi(int(value), 0, 1023) if value is int else 0
+
+static func tuning_set_for(factory: Dictionary) -> Array:
+	var drafts := []
+	for i in CarTune.SLOTS.size():
+		drafts.append({"points": tune_for(factory, i), "kit": kit_for(factory.id, i)})
+	return drafts
+
 static func save_tune(factory: Dictionary, points: Array, kit: int) -> bool:
-	if not CarTune.valid(points, factory.top) or kit < 0 or kit > 1023:
+	var slot := tuning_slot(factory.id)
+	var drafts := tuning_set_for(factory)
+	drafts[slot] = {"points": points, "kit": kit}
+	return save_tuning_set(factory, drafts, slot)
+
+static func save_tuning_set(factory: Dictionary, drafts: Array, active: int) -> bool:
+	if drafts.size() != CarTune.SLOTS.size() or active < 0 or active >= drafts.size():
 		return false
-	var previous := tune_for(factory)
-	var previous_kit := kit_for(factory.id)
-	tunes[factory.id] = points.duplicate()
-	kits[factory.id] = kit
+	for draft in drafts:
+		if not draft is Dictionary or not CarTune.valid(draft.get("points"), factory.top):
+			return false
+		if not draft.get("kit") is int or draft.kit < 0 or draft.kit > 1023:
+			return false
+	var old_tunes := tunes.duplicate()
+	var old_kits := kits.duplicate()
+	var old_active := active_tunes.duplicate()
+	for i in drafts.size():
+		var key := _tune_key(factory.id, i)
+		tunes[key] = drafts[i].points.duplicate()
+		kits[key] = drafts[i].kit
+	active_tunes[factory.id] = active
 	if store():
 		return true
-	tunes[factory.id] = previous
-	kits[factory.id] = previous_kit
+	tunes = old_tunes
+	kits = old_kits
+	active_tunes = old_active
 	return false
-
-static func kit_for(id: String) -> int:
-	var value: Variant = kits.get(id, 0)
-	return clampi(int(value), 0, 1023) if value is int else 0
 
 static var paints: Array = [0, 5, 3, 2, 3, 6, 0]   # 每辆车的漆色，长度 = 车数（fit_paints 按 cars.json 补齐）；默认 = 车表的默认漆（GameData.default_paints，和 UE 一致）
 static var weather: Array = [0, 0, 0, 0, 0, 0, 0]   # 每张图的天气序号，按 GameData.MAPS 的下标，长度 = 地图数（fit_weather 补齐；v2.13 的存档只有 4 张图）
@@ -95,6 +128,8 @@ static func load_cfg() -> void:
 	kits = saved_kits if saved_kits is Dictionary else {}
 	var saved_tunes: Variant = c.get_value("g", "tunes", {})
 	tunes = saved_tunes if saved_tunes is Dictionary else {}
+	var selected: Variant = c.get_value("g", "active_tunes", {})
+	active_tunes = selected if selected is Dictionary else {}
 	var p: Variant = c.get_value("g", "paints", [])
 	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
 		paints = (p as Array).duplicate()
@@ -173,6 +208,7 @@ static func store() -> bool:
 	c.set_value("g", "paints", paints)
 	c.set_value("g", "kits", kits)
 	c.set_value("g", "tunes", tunes)
+	c.set_value("g", "active_tunes", active_tunes)
 	c.set_value("g", "weather", weather)
 	c.set_value("g", "mode", mode)
 	c.set_value("s", "assist", assist)
@@ -204,7 +240,20 @@ static func store() -> bool:
 	c.set_value("g", "best_sig", Guard.sign_best(salt, best, best_meta))
 	c.set_value("n", "name", net_name)
 	c.set_value("n", "recent", recent_hosts)
-	return c.save(path) == OK
+	# 同一目录写完再替换，写盘失败时保留上次可读的存档。
+	var pending := path + ".tmp"
+	var file := FileAccess.open(pending, FileAccess.WRITE)
+	if file == null:
+		return false
+	var data := c.encode_to_text().to_utf8_buffer()
+	var written := file.store_buffer(data)
+	file.flush()
+	var complete := written and file.get_error() == OK and file.get_length() == data.size()
+	file.close()
+	if complete and DirAccess.rename_absolute(pending, path) == OK:
+		return true
+	DirAccess.remove_absolute(pending)
+	return false
 
 # 加入房间成功：记下房主地址（最多 8 个，新的在前）
 static func add_recent_host(ip: String) -> void:

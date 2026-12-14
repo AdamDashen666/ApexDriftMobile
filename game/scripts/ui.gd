@@ -639,6 +639,8 @@ func _nav_page(dir: int) -> void:
 	match screen:
 		"menu":
 			action.emit("map_step:%d" % dir)
+		"tuning":
+			action.emit("tune_slot:%d" % posmod(tune_slot + dir, CarTune.SLOTS.size()))
 		"settings":
 			var n := 4 if Desk.active else 3
 			action.emit("set_tab:%d" % posmod(set_tab + dir, n))
@@ -674,8 +676,8 @@ func _nav_input(ev: InputEvent) -> bool:
 				_nav_activate()
 				return true
 			KEY_Q, KEY_E:
-				if screen == "menu" and not quit_modal and not k.echo:
-					action.emit("map_step:%d" % (-1 if code == KEY_Q else 1))
+				if screen in ["menu", "tuning"] and not quit_modal and not k.echo:
+					_nav_page(-1 if code == KEY_Q else 1)
 					return true
 			KEY_Z, KEY_C:
 				if (screen == "menu" and not quit_modal or screen == "lan" and lan_modal == "") and not k.echo:
@@ -1961,17 +1963,19 @@ func _icon_seg(id: String, names: Array, icons: Array, descs: Array, sel: int, r
 			_txt_fit(f_body, desc, Vector2(tx, q.get_center().y + 17.0), 10, q.end.x - tx - 6.0, Color(INK, 0.7) if on else Color(PAPER, 0.55))
 
 # 独立调校页。修改只落到草稿，保存成功后才套到车上。
-var tune_before: Array = []
-var tune_draft: Array = []
-var tune_kit := 0
+var tune_saved := []
+var tune_drafts := []
+var tune_slot := 0
+var tune_active := 0
 var tune_factory := false
 var tune_error := ""
 
 func open_tuning() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
-	tune_before = Save.tune_for(factory)
-	tune_draft = tune_before.duplicate()
-	tune_kit = Save.kit_for(factory.id)
+	tune_saved = Save.tuning_set_for(factory)
+	tune_drafts = tune_saved.duplicate(true)
+	tune_active = Save.tuning_slot(factory.id)
+	tune_slot = tune_active
 	tune_factory = false
 	tune_error = ""
 	screen = "tuning"
@@ -1979,30 +1983,49 @@ func open_tuning() -> void:
 
 func edit_tuning(cmd: String, index: int) -> void:
 	tune_error = ""
+	var draft: Dictionary = tune_drafts[tune_slot]
 	match cmd:
+		"tune_slot":
+			if index >= 0 and index < tune_drafts.size():
+				tune_slot = index
+		"tune_preset":
+			draft.points = CarTune.preset(index, GameData.cars[Save.car].top)
 		"tune_undo":
-			tune_draft = tune_before.duplicate()
-			tune_kit = Save.kit_for(GameData.cars[Save.car].id)
+			tune_drafts[tune_slot] = tune_saved[tune_slot].duplicate(true)
 		"tune_stock":
-			tune_draft = CarTune.STOCK.duplicate()
-			tune_kit = 0
+			draft.points = CarTune.STOCK.duplicate()
+			draft.kit = 0
 		"tune_compare":
 			tune_factory = not tune_factory
 		"tune_kit":
 			var shift := index * 2
-			var style := ((tune_kit >> shift) + 1) % 4
-			tune_kit = (tune_kit & ~(3 << shift)) | (style << shift)
+			var style := ((int(draft.kit) >> shift) + 1) % 4
+			draft.kit = (int(draft.kit) & ~(3 << shift)) | (style << shift)
 		"tune_minus", "tune_plus":
 			var step := 1 if cmd == "tune_plus" else -1
-			if not CarTune.adjust(tune_draft, index, step, GameData.cars[Save.car].top):
+			if not CarTune.adjust(draft.points, index, step, GameData.cars[Save.car].top):
 				if step < 0:
 					tune_error = "这项已到下限"
 				else:
-					tune_error = "先降低另一项，再加点" if CarTune.available(tune_draft) == 0 else "这项已到上限"
+					tune_error = "先降低另一项，再加点" if CarTune.available(draft.points) == 0 else "这项已到上限"
+
+func save_tuning(factory: Dictionary) -> bool:
+	for i in tune_drafts.size():
+		var left := CarTune.available(tune_drafts[i].points)
+		if left != 0:
+			tune_slot = i
+			tune_error = "方案 %s 还有 %d 点待分配，分配完或撤销本组后再保存" % [CarTune.SLOTS[i], left]
+			return false
+	if not Save.save_tuning_set(factory, tune_drafts, tune_slot):
+		tune_error = "保存失败，请重试"
+		return false
+	return true
 
 func _draw_tuning() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
-	var before := CarTune.STOCK if tune_factory else tune_before
+	var before: Array = CarTune.STOCK if tune_factory else tune_saved[tune_active].points
+	var tune_draft: Array = tune_drafts[tune_slot].points
+	var tune_kit: int = tune_drafts[tune_slot].kit
 	var left := CarTune.available(tune_draft)
 	var width := minf(1230.0, size.x - safe_l - safe_r - 32.0)
 	var x := safe_l + (size.x - safe_l - safe_r - width) * 0.5
@@ -2014,11 +2037,23 @@ func _draw_tuning() -> void:
 	var faded := Color(PAPER, 0.70)
 	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.94))
 	_title(x, y + 36, "车辆调校", factory.name)
+	var ready_to_save := true
+	var slot_step := minf(126, width * 0.13)
+	for i in CarTune.SLOTS.size():
+		var label := ("当前 " if i == tune_active else "方案 ") + String(CarTune.SLOTS[i])
+		if tune_saved[i] != tune_drafts[i]:
+			label += " *"
+		if CarTune.available(tune_drafts[i].points) != 0:
+			ready_to_save = false
+		_btn("tune_slot:%d" % i, label, Rect2(x + width * 0.39 + slot_step * i, y - 1, slot_step - 12, 43), i == tune_slot, 18)
 	_txt(f_zh, "可用点数    %d" % left, Vector2(right, y + 34), 25, accent, HORIZONTAL_ALIGNMENT_RIGHT)
-	_txt(f_body, "每减 1 点可加到任意一项。单项最多调 10 点，极速上限 376 km/h。百分比以原厂为 100%。", Vector2(x, y + 74), 17, faded)
+	var tip := "减 1 点可加到另一项，单项最多调 10 点，极速上限 376 km/h。百分比以原厂为 100%。"
+	if _last_pad or Desk.active:
+		tip = ("LB / RB" if _last_pad else "Q / E") + " 切换方案。" + tip
+	_txt_fit(f_body, tip if tune_error == "" else tune_error, Vector2(x, y + 74), 17, width, faded if tune_error == "" else Color(1, 0.55, 0.4))
 	_txt(f_zh, "性能", Vector2(x, y + 111), 19, PAPER)
-	_txt(f_zh, "原厂" if tune_factory else "调校前", Vector2(edge - 373, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
-	_txt(f_zh, "调校后", Vector2(edge - 245, y + 111), 17, accent, HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, "原厂" if tune_factory else "调校前 %s" % CarTune.SLOTS[tune_active], Vector2(edge - 373, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, "调校后 %s" % CarTune.SLOTS[tune_slot], Vector2(edge - 245, y + 111), 17, accent, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_zh, "点数", Vector2(edge - 85, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_zh, "外观改装", Vector2(kit_x, y + 111), 19, PAPER)
 	for i in CarTune.LABELS.size():
@@ -2049,12 +2084,16 @@ func _draw_tuning() -> void:
 		var style := (tune_kit >> (i * 2)) & 3
 		var label := "%s     %s   ›" % [Car.KIT_LABELS[i], Car.KIT_OPTIONS[i][style]]
 		_btn("tune_kit:%d" % i, label, Rect2(kit_x, y + 130 + i * 60, kit_w, 46), false, 19)
-	_btn("tune_compare", "对比已保存方案" if tune_factory else "对比原厂", Rect2(kit_x, y + 430, kit_w, 46), false, 19)
-	_btn("tune_back", "取消返回", Rect2(x, y + 516, 150, 50), false, 20)
-	_btn("tune_undo", "撤销修改", Rect2(x + 176, y + 516, 150, 50), false, 20)
-	_btn("tune_stock", "恢复原厂", Rect2(x + 352, y + 516, 150, 50), false, 20)
-	_txt_fit(f_body, tune_error, Vector2(edge, y + 548), 18, edge - x - 530, Color(1, 0.55, 0.4), HORIZONTAL_ALIGNMENT_RIGHT)
-	_btn("tune_save", "保存调校", Rect2(kit_x, y + 512, kit_w, 58), left == 0, 24)
+	_btn("tune_compare", "对比当前方案" if tune_factory else "对比原厂", Rect2(kit_x, y + 430, kit_w, 46), false, 19)
+	var step := (edge - x - 90.0) / 6.0
+	var fs := mini(20, int((step - 18) / 4.0))
+	_btn("tune_back", "取消返回", Rect2(x, y + 516, step - 12, 50), false, fs)
+	_btn("tune_undo", "撤销本组", Rect2(x + step, y + 516, step - 12, 50), false, fs)
+	_btn("tune_stock", "恢复原厂", Rect2(x + 2 * step, y + 516, step - 12, 50), false, fs)
+	_txt(f_body, "快速配点", Vector2(x + 3 * step + 41, y + 547), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
+	for i in CarTune.PRESET_NAMES.size():
+		_btn("tune_preset:%d" % i, CarTune.PRESET_NAMES[i], Rect2(edge - step * (3 - i) + 12, y + 516, step - 12, 50), false, 20)
+	_btn("tune_save", "全部保存 · 启用 %s" % CarTune.SLOTS[tune_slot], Rect2(kit_x, y + 512, kit_w, 58), ready_to_save, 23)
 
 func _draw_menu() -> void:
 	var w := size.x

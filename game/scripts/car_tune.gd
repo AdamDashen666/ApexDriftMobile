@@ -5,6 +5,13 @@ enum { SPEED, ACCEL, GRIP, DRIFT, STEERING, BRAKE }
 const LABELS := ["极速", "加速", "抓地", "漂移", "转向", "制动"]
 const STEPS := [1.0, 1.0, 1.0, 1.5, 2.0, 2.0]
 const STOCK := [0, 0, 0, 0, 0, 0]
+const SLOTS := ["A", "B", "C"]
+const PRESET_NAMES := ["直线", "弯道", "漂移"]
+const PRESETS := [
+	[6, 4, -2, -4, -2, -2],
+	[-5, -2, 5, -4, 3, 3],
+	[-4, 2, -5, 6, 3, -2],
+]
 
 var top: float
 var accel: float
@@ -16,6 +23,16 @@ var brake: float
 static func limit(stat: int, factory_top: float) -> int:
 	# 最高挡红线约 376.8 km/h。
 	return clampi(floori(376.0 - factory_top), 0, 10) if stat == SPEED else 10
+
+static func preset(style: int, factory_top: float) -> Array:
+	if style < 0 or style >= PRESETS.size():
+		return STOCK.duplicate()
+	var points: Array = PRESETS[style].duplicate()
+	# 直线方案离红线不足 6 km/h 时，把剩下的点给加速。
+	if style == 0:
+		points[SPEED] = mini(points[SPEED], limit(SPEED, factory_top))
+		points[ACCEL] = 10 - points[SPEED]
+	return points
 
 static func available(points: Array) -> int:
 	var left := 0

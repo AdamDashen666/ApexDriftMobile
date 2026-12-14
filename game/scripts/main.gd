@@ -1138,18 +1138,14 @@ func _on_action(id: String) -> void:
 			ui.screen = "menu"
 			ui.nav_focus("tuning")
 		"tune_save":
-			if CarTune.available(ui.tune_draft) != 0:
-				ui.tune_error = "请先分配完剩余点数"
+			if not ui.save_tuning(car.info):
 				return
-			if not Save.save_tune(car.info, ui.tune_draft, ui.tune_kit):
-				ui.tune_error = "保存失败，请重试"
-				return
-			car.performance = CarTune.new(car.info, ui.tune_draft)
+			car.performance = CarTune.new(car.info, Save.tune_for(car.info))
 			auto_cache.clear()
-			car.apply_kit(ui.tune_kit)
+			car.apply_kit(Save.kit_for(car.info.id))
 			ui.screen = "menu"
 			ui.nav_focus("tuning")
-		"tune_minus", "tune_plus", "tune_kit", "tune_compare", "tune_stock", "tune_undo":
+		"tune_minus", "tune_plus", "tune_kit", "tune_compare", "tune_stock", "tune_undo", "tune_slot", "tune_preset":
 			ui.edit_tuning(p[0], v)
 		"paint":
 			Save.paints[Save.car] = v
@@ -2634,15 +2630,26 @@ func _test_tune_drive() -> void:
 func _test_tune_menu() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	var base_top := float(factory.top)
+	var presets_ok := true
+	for model in GameData.cars:
+		for style in CarTune.PRESETS.size():
+			var points := CarTune.preset(style, model.top)
+			presets_ok = presets_ok and CarTune.valid(points, model.top) and CarTune.new(model, points).top <= 376.0
+	_ck(presets_ok, "全车型直线、弯道、漂移预设均点数平衡且符合极速上限")
 	_ck(not CarTune.valid([0, 1], base_top) and not CarTune.valid([0, 1, 0, 0, 0, 0], base_top)
 		and not CarTune.valid([-11, 6, 5, 0, 0, 0], base_top)
 		and not CarTune.valid([2, -2, 0, 0, 0, 0], 375.0), "调校拒绝缺项、透支、越界和超过红线的方案")
 	await _tap("tuning")
 	await _tap("tune_plus:1")
-	_ck(ui.tune_draft == CarTune.STOCK, "原厂不可直接加点")
+	_ck(ui.tune_drafts[0].points == CarTune.STOCK, "原厂不可直接加点")
 	await _tap("tune_minus:0")
+	await _tap("tune_slot:1")
+	await _tap("tune_preset:1")
+	await _tap("tune_kit:0")
 	await _tap("tune_save")
-	_ck(ui.screen == "tuning" and car.performance.top == base_top, "调校草稿未分配完，保留正在使用的参数")
+	_ck(ui.screen == "tuning" and ui.tune_slot == 0 and car.performance.top == base_top
+		and ui.tune_drafts[0].points[0] == -1 and Save.tune_for(factory, 1) == CarTune.STOCK,
+		"保存定位余点未分完的组，保留草稿和当前实车参数")
 	await _tap("tune_plus:1")
 	await _tap("tune_kit:1")
 	await _tap("tune_compare")
@@ -2657,11 +2664,36 @@ func _test_tune_menu() -> void:
 	await _tap("tuning")
 	await _tap("tune_stock")
 	await _tap("tune_undo")
-	_ck(ui.tune_draft[0] == -1 and ui.tune_kit == 4, "撤销恢复已保存的方案")
+	_ck(ui.tune_drafts[0].points[0] == -1 and ui.tune_drafts[0].kit == 4, "撤销恢复已保存的方案")
 	await _tap("tune_stock")
+	await _tap("tune_slot:1")
+	await _tap("tune_preset:2")
 	go_back()
-	_ck(car.performance.top == base_top - 1.0 and car.kit == 4, "返回取消草稿")
+	_ck(car.performance.top == base_top - 1.0 and car.kit == 4 and Save.tune_for(factory, 1) == CarTune.PRESETS[1],
+		"返回同时取消多组修改，保留启用项")
 	await _tap("tuning")
+	await _tap("tune_slot:2")
+	await _tap("tune_preset:2")
+	await _tap("tune_kit:2")
+	await _tap("tune_slot:1")
+	await _tap("tune_stock")
+	await _tap("tune_undo")
+	await _tap("tune_save")
+	_ck(Save.tuning_slot(factory.id) == 1 and is_equal_approx(car.performance.grip, float(factory.grip) * 1.05)
+		and car.kit == 1 and Save.tune_for(factory, 2) == CarTune.PRESETS[2], "撤销仅影响本组，启用 B 的抓地与轮毂")
+	await _tap("car:1")
+	_ck(car.performance.top == float(car.info.top) and Save.tuning_slot(car.info.id) == 0 and car.kit == 0, "各车启用项独立")
+	await _tap("car:-1")
+	await _tap("tuning")
+	_ck(ui.tune_slot == 1 and car.kit == 1, "换回原车恢复 B")
+	await _tap("tune_slot:2")
+	await _tap("tune_save")
+	_ck(is_equal_approx(car.performance.drift, float(factory.drift) * 1.09) and car.kit == 16, "启用 C 的漂移与车高")
+	await _tap("tuning")
+	await _tap("tune_stock")
+	await _tap("tune_slot:1")
+	await _tap("tune_stock")
+	await _tap("tune_slot:0")
 	await _tap("tune_stock")
 	await _tap("tune_save")
 	_ck(car.performance.top == base_top and car.kit == 0, "确认恢复原厂")
@@ -3071,11 +3103,46 @@ func _autotest() -> void:
 	Save.save_tune(tuned_factory, [-1, 1, 0, 0, 0, 0], 4)
 	Save.tunes = {}
 	Save.kits = {}
+	Save.active_tunes = {}
 	Save.load_cfg()
 	_ck(Save.tune_for(tuned_factory)[0] == -1 and Save.kit_for(tuned_factory.id) == 4, "调校按车型写盘重读")
+	var drafts := Save.tuning_set_for(tuned_factory)
+	drafts[1] = {"points": CarTune.preset(1, tuned_factory.top), "kit": 341}
+	drafts[2] = {"points": CarTune.preset(2, tuned_factory.top), "kit": 682}
+	_ck(Save.save_tuning_set(tuned_factory, drafts, 2), "三套调校一起写入")
+	Save.tunes = {}
+	Save.kits = {}
+	Save.active_tunes = {}
+	Save.load_cfg()
+	_ck(Save.tuning_set_for(tuned_factory) == drafts and Save.tuning_slot(tuned_factory.id) == 2
+		and Save.kit_for(tuned_factory.id) == 682, "三组与启用项重读")
+	var invalid := drafts.duplicate(true)
+	invalid[1].points[1] = 12
+	_ck(not Save.save_tuning_set(tuned_factory, invalid, 0) and not Save.save_tuning_set(tuned_factory, drafts, 3)
+		and Save.tuning_set_for(tuned_factory) == drafts, "拒绝损坏的草稿或越界的启用项")
+	var pending := Save.path + ".tmp"
+	var blocked := DirAccess.make_dir_absolute(pending) == OK
+	var failed := blocked and not Save.save_tune(tuned_factory, CarTune.STOCK, 0)
+	if blocked:
+		DirAccess.remove_absolute(pending)
+	_ck(failed and Save.tuning_set_for(tuned_factory) == drafts and Save.tuning_slot(tuned_factory.id) == 2, "写盘失败恢复全部方案")
+	Save.load_cfg()
+	_ck(Save.tuning_set_for(tuned_factory) == drafts and Save.tuning_slot(tuned_factory.id) == 2, "失败后旧档仍可读取")
 	# 老存档（v2.13 只有 7 辆车的漆色）：前 7 辆保留，后面的车按 cars.json 的默认漆补齐，选到哪辆都不越界
 	var old_cfg := ConfigFile.new()
 	old_cfg.load(Save.path)
+	old_cfg.erase_section_key("g", "active_tunes")
+	old_cfg.set_value("g", "tunes", {tuned_factory.id: drafts[0].points})
+	old_cfg.set_value("g", "kits", {tuned_factory.id: 4})
+	old_cfg.save(Save.path)
+	Save.load_cfg()
+	_ck(Save.tuning_slot(tuned_factory.id) == 0 and Save.tune_for(tuned_factory) == drafts[0].points
+		and Save.kit_for(tuned_factory.id) == 4 and Save.tune_for(tuned_factory, 1) == CarTune.STOCK, "旧单组存档自动归入 A")
+	Save.active_tunes[tuned_factory.id] = 9
+	Save.tunes[tuned_factory.id] = [42]
+	Save.kits[tuned_factory.id] = "bad"
+	_ck(Save.tuning_slot(tuned_factory.id) == 0 and Save.tune_for(tuned_factory) == CarTune.STOCK
+		and Save.kit_for(tuned_factory.id) == 0, "损坏的选中项和参数回退到原厂")
 	old_cfg.erase_section_key("g", "tunes")
 	old_cfg.erase_section_key("g", "kits")
 	old_cfg.set_value("g", "paints", [1, 1, 1, 1, 1, 1, 1])
@@ -3342,6 +3409,13 @@ func _desktest() -> void:
 	goto_menu()
 	await ticks(30)
 	_ck(Desk.active, "桌面模式已打开")
+	_on_action("tuning")
+	await _press(KEY_Q)
+	_ck(ui.tune_slot == 2, "Q 从方案 A 切到 C")
+	await _press(KEY_E)
+	_ck(ui.tune_slot == 0, "E 从方案 C 切回 A")
+	await _press(KEY_ESCAPE)
+	ui.nav_on = false
 	# Mac 画质（均衡档）：两级阴影、泛光 / 色彩调整、更远的可见距离、更高的起步分辨率
 	_ck(world.dist_mul > 1.2 and world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS and world.env.glow_enabled and world.env.adjustment_enabled,
 		"Mac 画质：可见距离 ×%.2f、阴影 %d、泛光 %s、超分 %s、起步分辨率 %.2f" % [world.dist_mul, world.sun.directional_shadow_mode, world.env.glow_enabled, Desk.upscaler_name(), perf.hi])
@@ -5966,6 +6040,10 @@ func _uishots(dir: String) -> void:
 		_on_action("tune_plus:1" if i < 4 else "tune_plus:5")
 	_on_action("tune_kit:1")
 	await _cap(dir, "ui_tuning", 3)
+	_on_action("tune_slot:1")
+	_on_action("tune_preset:1")
+	_on_action("tune_kit:0")
+	await _cap(dir, "ui_tuning_slots", 3)
 	_on_action("tune_back")
 	if Desk.active:
 		ui.quit_modal = true
