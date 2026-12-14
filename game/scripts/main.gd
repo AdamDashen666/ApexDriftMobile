@@ -34,6 +34,7 @@ var auto_stuck := 0.0        # 自动漂移卡住计时：开跑 4 秒后车速 
 var lights_on := false       # 车灯：夜间天气默认开，键盘 H / 手柄十字键 ↑ 手动开关（ui_parity A11）
 var replay := preload("res://scripts/race_replay.gd").new()
 var lap_ghost := preload("res://scripts/lap_ghost.gd").new()
+var training := preload("res://scripts/training_run.gd").new()
 var race_best := 0.0         # 这一局三圈竞速拿到的最快圈（秒，race-godot 的 Score.race_lap 信号；合并前没有这个信号时用 score.best_lap）
 const REC_SCORE := 1         # 一局刷新了哪些纪录（同 UE ApexRecordFlags）
 const REC_SINGLE := 2
@@ -347,6 +348,7 @@ func place_at_start() -> void:
 		trees.restore_all()
 
 func goto_menu() -> void:
+	training.clear()
 	replay.close(self)
 	replay.reset()
 	lap_ghost.clear()
@@ -396,6 +398,9 @@ func start_race(auto: bool) -> void:
 	referee.new_session()
 	car.assist = Save.assist
 	car.manual = Save.manual
+	training.clear()
+	if free_map() and not auto and not net_on():
+		training.begin(car)
 	car.locked = true
 	auto_pending = auto
 	# 倒计时 3.2 秒：先“准备”0.2 秒，再 3 / 2 / 1（同 UE）
@@ -470,6 +475,11 @@ func _physics_process(dt: float) -> void:
 					auto_pending = false
 					begin_auto()
 		St.PLAY:
+			if training.active:
+				if net_on() or auto_session or car.auto != null or not free_map():
+					training.clear()
+				else:
+					training.tick(dt, car)
 			if not external:
 				_drive_input()
 			score.update(dt, car, world.track, free_map())
@@ -574,7 +584,7 @@ func _commit_records(finished: bool) -> int:
 		flags |= REC_LAP
 	# 复位圈可能比可回放的圈更快，按完整轨迹单独比较并保存。
 	var new_ghost := cur_mode == 2 and lap_ghost.map_id == world.map_id and lap_ghost.save_candidate(car.info.id)
-	if new_ghost or flags != 0 or score.peak > 0.0:
+	if new_ghost or flags != 0 or score.peak > 0.0 or training.changed:
 		Save.store()
 	return flags
 
@@ -594,6 +604,7 @@ func _finish() -> void:
 	st = St.RESULT
 	cam.look_back = false
 	var flags := _commit_records(true)
+	training.clear()
 	lap_ghost.clear()
 	# 本机裁判判了无效 / 本机自检发现修改：这一局不写纪录，结算界面写上原因（规格13 §3.1）
 	var why := Referee.session_void
@@ -1912,6 +1923,7 @@ func _net_place(slot_i: int) -> void:
 	ghost_until = Net.now() + 3.0
 
 func _net_begin(race: bool) -> void:
+	training.clear()
 	replay.close(self)
 	replay.reset()
 	net_run = true
@@ -2627,6 +2639,55 @@ func _test_tune_drive() -> void:
 		"调校实测：全油门 2 秒 %.1f → %.1f km/h，制动 1 秒后 %.1f → %.1f km/h" % speeds)
 	car.set_car(0, 0)
 
+func _test_training() -> void:
+	# 用匀加速解析解核对非整帧跨越 100 km/h。制动首尾都只占半帧。
+	var check := preload("res://scripts/training_run.gd").new()
+	for i in 18:
+		check.sample(0.1, i * 6.0, 1.0, 0.0, true)
+	_ck(absf(check.last_accel - 100.0 / 60.0) < 0.001, "零百插值 %.4f 秒" % check.last_accel)
+	for i in range(1, 27):
+		check.sample(0.1, 102.0 - i * 4.0, 0.0, 1.0, true)
+	_ck(absf(check.last_brake - 100.0 * 2.5 / 7.2) < 0.001, "百零插值 %.4f 米" % check.last_brake)
+	check.clear()
+	for i in 18:
+		check.sample(0.1, i * 6.0, 1.0, 0.0, i != 8)
+	for i in range(1, 27):
+		check.sample(0.1, 102.0 - i * 4.0, 0.0, 0.0 if i == 8 else 1.0, true)
+	_ck(check.best == Vector2.ZERO, "腾空和松刹车中断实测")
+	var factory: Dictionary = GameData.cars[0]
+	var drafts := Save.tuning_set_for(factory)
+	var original := drafts.duplicate(true)
+	var previous := Save.tuning_slot(factory.id)
+	var saved_training := Save.training.duplicate(true)
+	drafts[1].points = [-10, 6, 0, 0, 0, 4]
+	var results: Array[Vector2] = []
+	for slot in 2:
+		Save.save_tuning_set(factory, drafts, slot)
+		car.set_car(0, 0)
+		training.begin(car)
+		await _sim_at(0.0)
+		await hold(1.0, 1, 0, 0, false)
+		_ck(training.phase == training.ACCEL, "实车静止起步进入计时")
+		await _sim_at(0.0)
+		_ck(training.phase == training.READY and training.last_accel == 0.0, "复位放弃未完成计时")
+		await hold(3.0, 1, 0, 0, false)
+		await hold(3.2, 0, 1, 0, false)
+		results.append(training.best)
+		_ck(training.best.x > 1.0 and training.best.y > 10.0 and Save.training_for(factory, slot, 0, false) == training.best,
+			"游乐场 %s 零百 %.3f 秒，百零 %.2f 米" % [CarTune.SLOTS[slot], training.best.x, training.best.y])
+	_ck(results[1].x < results[0].x and results[1].y < results[0].y, "实测反映加速和制动配点")
+	_ck(Save.training_for(factory, 1, 1, false) == Vector2.ZERO and Save.training_for(factory, 1, 0, true) == Vector2.ZERO,
+		"不同辅助与变速箱的成绩独立")
+	car.set_car(1, 0)
+	await ticks(3)
+	_ck(training.best == Vector2.ZERO and training.last_brake == 0.0, "换车后不沿用上辆车的成绩")
+	Save.save_tuning_set(factory, original, previous)
+	_ck(Save.training_for(factory, 1, 0, false) == Vector2.ZERO, "改动配点后旧成绩失效")
+	Save.training = saved_training
+	training.clear()
+	car.set_car(0, 0)
+	await _sim_at(0.0)
+
 func _test_tune_menu() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	var base_top := float(factory.top)
@@ -2820,6 +2881,7 @@ func _autotest() -> void:
 				var yr := absf(rad_to_deg(car.angular_velocity.y))
 				_ck(rot > 100.0 and ap > 165.0 and yr < 15.0 and car.sim_free and _flat(), "%s 手刹+满舵 0.9s 车头甩过 %.0f°，松手 3 秒后 ψ %.0f° 横摆 %.0f°/s %.0fkm/h（倒着滑）" % [tag, rot, ap, yr, car.kmh])
 	await _test_tune_drive()
+	await _test_training()
 	await _manual_test()
 	await _sim_tests()
 	await _pro_tests()
@@ -3110,12 +3172,16 @@ func _autotest() -> void:
 	drafts[1] = {"points": CarTune.preset(1, tuned_factory.top), "kit": 341}
 	drafts[2] = {"points": CarTune.preset(2, tuned_factory.top), "kit": 682}
 	_ck(Save.save_tuning_set(tuned_factory, drafts, 2), "三套调校一起写入")
+	Save.set_training(tuned_factory, 2, 0, false, Vector2(2.5, 32.75))
+	Save.store()
+	Save.training = {}
 	Save.tunes = {}
 	Save.kits = {}
 	Save.active_tunes = {}
 	Save.load_cfg()
 	_ck(Save.tuning_set_for(tuned_factory) == drafts and Save.tuning_slot(tuned_factory.id) == 2
 		and Save.kit_for(tuned_factory.id) == 682, "三组与启用项重读")
+	_ck(Save.training_for(tuned_factory, 2, 0, false) == Vector2(2.5, 32.75), "游乐场实测写盘重读")
 	var invalid := drafts.duplicate(true)
 	invalid[1].points[1] = 12
 	_ck(not Save.save_tuning_set(tuned_factory, invalid, 0) and not Save.save_tuning_set(tuned_factory, drafts, 3)
@@ -3132,6 +3198,7 @@ func _autotest() -> void:
 	var old_cfg := ConfigFile.new()
 	old_cfg.load(Save.path)
 	old_cfg.erase_section_key("g", "active_tunes")
+	old_cfg.erase_section_key("g", "training")
 	old_cfg.set_value("g", "tunes", {tuned_factory.id: drafts[0].points})
 	old_cfg.set_value("g", "kits", {tuned_factory.id: 4})
 	old_cfg.save(Save.path)
@@ -6019,6 +6086,11 @@ func _uishots(dir: String) -> void:
 	perf.fixed_scale = 1.0
 	perf.apply()
 	await get_tree().process_frame
+	# 需要实车跑完加速和制动，单独运行以免常规软件渲染截图等待数百帧。
+	if "--training-shots" in OS.get_cmdline_user_args():
+		await _training_shots(dir)
+		get_tree().quit(0)
+		return
 	ui.begin_loading(1)
 	await _cap(dir, "ui_loading", 4)
 	load_map(0)
@@ -6209,6 +6281,36 @@ func _uishots(dir: String) -> void:
 	Save.car = car0
 	car.set_car(Save.car, int(Save.paints[Save.car]))
 	get_tree().quit(0)
+
+func _training_shots(dir: String) -> void:
+	load_map(GameData.map_index("TrainingPark"))
+	goto_menu()
+	Save.mode = 0
+	var drafts := Save.tuning_set_for(car.info)
+	drafts[1].points = [-10, 6, 0, 0, 0, 4]
+	for slot in 2:
+		Save.save_tuning_set(car.info, drafts, slot)
+		car.set_car(Save.car, int(Save.paints[Save.car]))
+		start_race(false)
+		st = St.PLAY
+		count = 0.0
+		car.locked = false
+		await _sim_at(0.0)
+		cam.snap()
+		await hold(3.0, 1, 0, 0, false)
+		await hold(1.0, 0, 1, 0, false)
+		if slot == 1:
+			await _cap(dir, "ui_training_brake", 3)
+		for step in 360:
+			if training.last_brake > 0.0:
+				break
+			await get_tree().physics_frame
+		await hold(0.12, 0, 0, 0, false)
+		if slot == 1:
+			await _cap(dir, "ui_training_result", 3)
+		_on_action("menu")
+	_on_action("tuning")
+	await _cap(dir, "ui_tuning_results", 3)
 
 func _shots(dir: String) -> void:
 	external = true

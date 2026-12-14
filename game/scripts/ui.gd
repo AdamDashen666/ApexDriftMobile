@@ -1089,6 +1089,8 @@ func _draw_hud() -> void:
 		_txt(f_body, Guard.TAMPER_TEXT, Vector2(w * 0.5, 10 + 12), 13, Color(1.0, 0.36, 0.30), HORIZONTAL_ALIGNMENT_CENTER)
 	# 区段名从左侧滑入（3.2 秒，中文主行 + 英文副行）
 	_hud_zone(safe_l + 6, zy)
+	if main.training.active and count <= 0.0 and not net_on and not auto_on:
+		_hud_training(zy + (58.0 if zone_main != "" and zone_t < 3.2 else 0.0))
 	_hud_wrong()
 	# 随机效果：轮盘 / 生效横幅 / 上方一行 / 短提示（chaos.gd 的 hud_state，只读）
 	if main.chaos != null:
@@ -1142,7 +1144,7 @@ func _draw_hud() -> void:
 	else:
 		_hud_auto(w, h, car)
 	# 游乐场提示（9 秒，同 UE PaintTrainHint）
-	if main.free_map() and hint_t < 9.0 and not auto_on and count <= 0.0:
+	if main.free_map() and not main.training.active and hint_t < 9.0 and not auto_on and count <= 0.0:
 		var a2 := clampf(hint_t / 0.4, 0.0, 1.0) * clampf(9.0 - hint_t, 0.0, 1.0)
 		var tw2 := _tw(f_body, "随便开 · 按一次复位原地扶正 · 连按两次回起点并复原道具", 15)
 		var pr := Rect2(w * 0.5 - (tw2 + 120) * 0.5, h - 236 - safe_b, tw2 + 120, 40)
@@ -1288,6 +1290,32 @@ func _hud_callout(w: float) -> void:
 	_txt(f_zh, callout, Vector2(x, y + 6), int(30 * k), Color(col, a * e), HORIZONTAL_ALIGNMENT_CENTER)
 	if callout_sub != "":
 		_txt(f_num2, callout_sub, Vector2(x, y + 25), 15, Color(PAPER, 0.82 * a * e), HORIZONTAL_ALIGNMENT_CENTER)
+
+func _hud_training(y: float) -> void:
+	var run = main.training
+	var x := safe_l + 8
+	var r := Rect2(x, y, 292, 103)
+	cb.rect(r, Color(INK_DEEP, 0.72))
+	cb.rect(Rect2(x, y, 4, 103), accent)
+	_txt(f_zh, "方案 %s" % CarTune.SLOTS[run.slot], Vector2(x + 14, y + 22), 17, accent)
+	_txt(f_body, run.hint(), Vector2(r.end.x - 12, y + 21), 15, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+	_txt(f_body, "km/h", Vector2(x + 14, y + 43), 13, Color(PAPER, 0.68))
+	_txt(f_body, "本次", Vector2(x + 175, y + 43), 13, Color(PAPER, 0.68), HORIZONTAL_ALIGNMENT_RIGHT)
+	_txt(f_body, "最佳", Vector2(r.end.x - 12, y + 43), 13, Color(PAPER, 0.68), HORIZONTAL_ALIGNMENT_RIGHT)
+	for i in 2:
+		var cy := y + 68 + i * 25
+		var live: bool = run.phase == (run.ACCEL if i == 0 else run.BRAKE)
+		var value: float = run.last_accel if i == 0 else run.last_brake
+		if live:
+			value = run.elapsed if i == 0 else run.distance
+		var fmt := "%.2f s" if i == 0 else "%.1f m"
+		_txt(f_num2, "0 - 100" if i == 0 else "100 - 0", Vector2(x + 14, cy), 19, PAPER)
+		_txt(f_num, fmt % value if value > 0.0 else "--", Vector2(x + 175, cy), 21, accent if live else PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+		_txt(f_num2, fmt % run.best[i] if run.best[i] > 0.0 else "--", Vector2(r.end.x - 12, cy), 19, GREEN, HORIZONTAL_ALIGNMENT_RIGHT)
+	if hint_t < 9.0:
+		var fade := clampf(9.0 - hint_t, 0.0, 1.0)
+		cb.rect(Rect2(x, r.end.y, r.size.x, 32), Color(INK_DEEP, 0.66 * fade))
+		_txt(f_body, "复位一次扶正，连按两次回起点并复原道具", Vector2(x + 12, r.end.y + 21), 14, Color(PAPER, 0.86 * fade))
 
 func _hud_zone(x0: float, y: float) -> void:
 	if zone_main == "" or zone_t > 3.2:
@@ -1965,6 +1993,7 @@ func _icon_seg(id: String, names: Array, icons: Array, descs: Array, sel: int, r
 # 独立调校页。修改只落到草稿，保存成功后才套到车上。
 var tune_saved := []
 var tune_drafts := []
+var tune_results: Array[Vector2] = []
 var tune_slot := 0
 var tune_active := 0
 var tune_factory := false
@@ -1974,6 +2003,9 @@ func open_tuning() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	tune_saved = Save.tuning_set_for(factory)
 	tune_drafts = tune_saved.duplicate(true)
+	tune_results.clear()
+	for i in CarTune.SLOTS.size():
+		tune_results.append(Save.training_for(factory, i, Save.assist, Save.manual))
 	tune_active = Save.tuning_slot(factory.id)
 	tune_slot = tune_active
 	tune_factory = false
@@ -2085,6 +2117,14 @@ func _draw_tuning() -> void:
 		var label := "%s     %s   ›" % [Car.KIT_LABELS[i], Car.KIT_OPTIONS[i][style]]
 		_btn("tune_kit:%d" % i, label, Rect2(kit_x, y + 130 + i * 60, kit_w, 46), false, 19)
 	_btn("tune_compare", "对比当前方案" if tune_factory else "对比原厂", Rect2(kit_x, y + 430, kit_w, 46), false, 19)
+	var measured_y := y + 501
+	_txt_fit(f_body, "游乐场最佳   零百加速 / 百零制动", Vector2(x, measured_y), 16, width * 0.31, faded)
+	for i in CarTune.SLOTS.size():
+		var pair := tune_results[i] if tune_saved[i].points == tune_drafts[i].points else Vector2.ZERO
+		var accel := "%.2f s" % pair.x if pair.x > 0.0 else "--"
+		var brake := "%.1f m" % pair.y if pair.y > 0.0 else "--"
+		var result := "%s    %s   /   %s" % [CarTune.SLOTS[i], accel, brake]
+		_txt_fit(f_body, result, Vector2(x + width * (0.32 + 0.23 * i), measured_y), 17, width * 0.22, accent if tune_slot == i else PAPER)
 	var step := (edge - x - 90.0) / 6.0
 	var fs := mini(20, int((step - 18) / 4.0))
 	_btn("tune_back", "取消返回", Rect2(x, y + 516, step - 12, 50), false, fs)

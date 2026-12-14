@@ -10,6 +10,7 @@
   pwsh -File tools\local_godot.ps1 tests -Only chaostest -ChaosOnly monster,hover   随机效果只跑这几个（约半分钟）
   pwsh -File tools\local_godot.ps1 shots                          画质截图 gfx / fp / q3（显卡用本机的，一项一项跑）
   pwsh -File tools\local_godot.ps1 shots -Only main,ui,mac,chaos  其余截图
+  pwsh -File tools\local_godot.ps1 shots -Only train,traindesk    游乐场实测与调校对比
   pwsh -File tools\local_godot.ps1 import                         只检出 + 导入
 
 逻辑测试 --headless，不开窗口。截图必须有窗口：开在屏幕右下角外面（--position；Godot 建窗口时会夹回来、留三分之一在屏幕里，
@@ -163,6 +164,8 @@ if ($Mode -eq 'tests') {
 	$items['main'] = @{ A = $w + $m + @('--fixed-fps', '60', '--', "--shots=$out\shots"); T = 2400; M = ''; D = 'shots' }
 	$items['ui'] = @{ A = $w + $m + @('--fixed-fps', '60', '--', "--uishots=$out\shots_ui"); T = 900; M = ''; D = 'shots_ui' }
 	$items['mac'] = @{ A = $w + @('--rendering-method', 'mobile', '--rendering-driver', 'vulkan', '--resolution', '1280x800', '--fixed-fps', '60', '--', '--desktop', "--uishots=$out\shots_mac"); T = 1200; M = ''; D = 'shots_mac' }
+	$items['train'] = @{ A = $w + $m + @('--fixed-fps', '60', '--', '--training-shots', "--uishots=$out\train"); T = 600; M = 'ui_tuning_results'; D = 'train' }
+	$items['traindesk'] = @{ A = $w + @('--rendering-method', 'mobile', '--rendering-driver', 'vulkan', '--resolution', '1280x800', '--fixed-fps', '60', '--', '--desktop', '--training-shots', "--uishots=$out\traindesk"); T = 600; M = 'ui_tuning_results'; D = 'traindesk' }
 	$items['chaos'] = @{ A = $w + $m + @('--', '--chaostest', "--chaosshots=$out\shots"); T = 1200; M = ''; D = 'shots' }
 }
 

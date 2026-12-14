@@ -10,6 +10,7 @@ static var car := 0
 static var kits := {}
 static var tunes := {}
 static var active_tunes := {}
+static var training := {}
 
 static func tuning_slot(id: String) -> int:
 	var s: Variant = active_tunes.get(id)
@@ -34,6 +35,22 @@ static func tuning_set_for(factory: Dictionary) -> Array:
 	for i in CarTune.SLOTS.size():
 		drafts.append({"points": tune_for(factory, i), "kit": kit_for(factory.id, i)})
 	return drafts
+
+# 同车型、同方案、同辅助和变速箱才比较实测。只改外观可以沿用纪录。
+static func _training_key(id: String, slot: int, handling: int, gearbox: bool) -> String:
+	return "%s/%d/%d" % [_tune_key(id, slot), handling, int(gearbox)]
+
+static func training_for(factory: Dictionary, slot: int, handling: int, gearbox: bool) -> Vector2:
+	var record: Variant = training.get(_training_key(factory.id, slot, handling, gearbox))
+	if not record is Dictionary or record.get("points") != tune_for(factory, slot):
+		return Vector2.ZERO
+	var pair: Variant = record.get("best")
+	if not pair is Vector2 or not pair.is_finite() or pair.x < 0.0 or pair.y < 0.0:
+		return Vector2.ZERO
+	return pair
+
+static func set_training(factory: Dictionary, slot: int, handling: int, gearbox: bool, pair: Vector2) -> void:
+	training[_training_key(factory.id, slot, handling, gearbox)] = {"points": tune_for(factory, slot), "best": pair}
 
 static func save_tune(factory: Dictionary, points: Array, kit: int) -> bool:
 	var slot := tuning_slot(factory.id)
@@ -130,6 +147,8 @@ static func load_cfg() -> void:
 	tunes = saved_tunes if saved_tunes is Dictionary else {}
 	var selected: Variant = c.get_value("g", "active_tunes", {})
 	active_tunes = selected if selected is Dictionary else {}
+	var measurements: Variant = c.get_value("g", "training", {})
+	training = measurements if measurements is Dictionary else {}
 	var p: Variant = c.get_value("g", "paints", [])
 	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
 		paints = (p as Array).duplicate()
@@ -209,6 +228,7 @@ static func store() -> bool:
 	c.set_value("g", "kits", kits)
 	c.set_value("g", "tunes", tunes)
 	c.set_value("g", "active_tunes", active_tunes)
+	c.set_value("g", "training", training)
 	c.set_value("g", "weather", weather)
 	c.set_value("g", "mode", mode)
 	c.set_value("s", "assist", assist)
