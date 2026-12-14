@@ -1,5 +1,7 @@
 class_name AutoRun
 extends RefCounted
+
+const CarTune = preload("res://scripts/car_tune.gd")
 # 自动漂移一圈：开始时一次算好走线、车速、漂移角和 360，运行时按计划走，不含随机数
 
 signal spin_started()
@@ -35,7 +37,7 @@ var _y := 0.0
 var drift_frac := 0.0
 var vmax := 0.0
 
-func prepare(tr: Track, info: Dictionary, start_pos: Vector3, half: float) -> void:
+func prepare(tr: Track, performance: CarTune, start_pos: Vector3, half: float) -> void:
 	track = tr
 	track.query(start_pos, -1)
 	var s0 := track.q_s
@@ -88,9 +90,9 @@ func prepare(tr: Track, info: Dictionary, start_pos: Vector3, half: float) -> vo
 		for i in n:
 			kap[i] = (kk[posmod(i - 1, n)] + kk[i] * 2.0 + kk[posmod(i + 1, n)]) * 0.25
 	# 车速
-	var grip: float = info["grip"]
-	var top: float = info["top"]
-	var acc: float = info["accel"]
+	var grip: float = performance.grip
+	var top: float = performance.top
+	var acc: float = performance.accel
 	vplan.resize(n)
 	for i in n:
 		var kmax := 0.0
@@ -119,7 +121,7 @@ func prepare(tr: Track, info: Dictionary, start_pos: Vector3, half: float) -> vo
 		var vv := vplan[i]
 		var a := 0.0
 		if ka > 1.0 / 190.0 and vv > 11.0:
-			a = clampf(24.0 + (ka - 1.0 / 190.0) * 1300.0, 24.0, 52.0) * float(clampf(info["drift"], 0.85, 1.1))
+			a = clampf(24.0 + (ka - 1.0 / 190.0) * 1300.0, 24.0, 52.0) * float(clampf(performance.drift, 0.85, 1.1))
 		raw[i] = a * signf(kap[i])
 	# 提前 0.35 秒甩出去，再平滑
 	for i in n:

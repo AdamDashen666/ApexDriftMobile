@@ -943,7 +943,7 @@ func _pad_hit(tr: Track) -> void:
 		_pad_cd = _now() + _f("cooldown", 1.0)
 		var t := Vector3(tr.q_dir.x, 0.0, tr.q_dir.y).normalized()
 		var h := Vector3(v.x, 0.0, v.z)
-		var cap := maxf(float(car.info.get("top", 360.0)) * _f("cap_top", 1.45) / 3.6, h.length())
+		var cap := maxf(car.performance.top * _f("cap_top", 1.45) / 3.6, h.length())
 		var h2 := h + t * _f("boost", 16.0)
 		if h2.length() > cap:
 			h2 = h2.normalized() * cap
@@ -1305,7 +1305,7 @@ func _tether_tick(tr: Track) -> void:
 	var t3 := Vector3(tr.q_dir.x, 0.0, tr.q_dir.y).normalized() * signf(dl)
 	var acc := minf(_f("max_acc", 9.0), _f("k", 0.12) * (absf(dl) - sl))
 	var hs := Vector2(car.linear_velocity.x, car.linear_velocity.z).length()
-	if dl > 0.0 and hs >= float(car.info.get("top", 360.0)) * _f("cap_top", 1.25) / 3.6:
+	if dl > 0.0 and hs >= car.performance.top * _f("cap_top", 1.25) / 3.6:
 		acc = 0.0
 	car.cx_acc_v = t3 * acc
 	_stf("tether_acc", acc * signf(dl))
@@ -1382,7 +1382,7 @@ func _cannon_fire() -> void:
 		dir = _aim_dir(tr)
 	dir.y = 0.0
 	dir = dir.normalized() if dir.length() > 0.01 else Vector3.RIGHT
-	var cap := float(car.info.get("top", 360.0)) * _f("cap_top", 1.3) / 3.6
+	var cap := car.performance.top * _f("cap_top", 1.3) / 3.6
 	var mag := minf(maxf(car.speed, _f("min_v", 40.0)), cap)
 	car.chaos_set_vel(dir * mag + Vector3.UP * _f("vy", 16.0))
 	_cannon_until = _now() + _f("guide_s", 3.5)

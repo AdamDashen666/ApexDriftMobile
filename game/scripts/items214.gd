@@ -299,7 +299,7 @@ func use(k: String) -> bool:
 			var sd2 := _dash_side(r)
 			var dir := r * sd2
 			car.chaos_kick(dir * _pf(k, "side_v", 13.0))
-			car.chaos_forward(_pf(k, "fwd", 4.0), float(car.info.get("top", 360.0)) / 3.6 * _pf(k, "cap_top", 1.05))
+			car.chaos_forward(_pf(k, "fwd", 4.0), car.performance.top / 3.6 * _pf(k, "cap_top", 1.05))
 			car.iframe_t = _pf(k, "iframe", 0.5)
 			fx.afterimage(me, dir)
 			it._send_use(k, {"d": _ue(dir)})
@@ -782,7 +782,7 @@ func _sling(v: int) -> void:
 	if refl_seen.has(v) and Net.now() - float(refl_seen[v]) < 10.0:
 		return
 	var car := it.car
-	car.chaos_forward(_pf("harpoon", "sling", 8.0), float(car.info.get("top", 360.0)) / 3.6 * _pf("harpoon", "cap_top", 1.1))
+	car.chaos_forward(_pf("harpoon", "sling", 8.0), car.performance.top / 3.6 * _pf("harpoon", "cap_top", 1.1))
 	_st("sling")
 
 # ------------------------------------------------------------------ 粘弹（规格14 §8.2 29）

@@ -1,11 +1,32 @@
 class_name Save
 extends RefCounted
+
+const CarTune = preload("res://scripts/car_tune.gd")
 # 存档：user://apex.cfg
 
 static var map := 0
 static var car := 0
 # 按车型 ID 保存。每项占两位，低位起依次为轮毂、尾翼、车高、氮气和胎烟。
 static var kits := {}
+static var tunes := {}
+
+static func tune_for(factory: Dictionary) -> Array:
+	var points: Variant = tunes.get(factory.id, CarTune.STOCK)
+	return points.duplicate() if CarTune.valid(points, factory.top) else CarTune.STOCK.duplicate()
+
+static func save_tune(factory: Dictionary, points: Array, kit: int) -> bool:
+	if not CarTune.valid(points, factory.top) or kit < 0 or kit > 1023:
+		return false
+	var previous := tune_for(factory)
+	var previous_kit := kit_for(factory.id)
+	tunes[factory.id] = points.duplicate()
+	kits[factory.id] = kit
+	if store():
+		return true
+	tunes[factory.id] = previous
+	kits[factory.id] = previous_kit
+	return false
+
 static func kit_for(id: String) -> int:
 	var value: Variant = kits.get(id, 0)
 	return clampi(int(value), 0, 1023) if value is int else 0
@@ -72,6 +93,8 @@ static func load_cfg() -> void:
 	car = clampi(c.get_value("g", "car", car), 0, GameData.cars.size() - 1)
 	var saved_kits: Variant = c.get_value("g", "kits", {})
 	kits = saved_kits if saved_kits is Dictionary else {}
+	var saved_tunes: Variant = c.get_value("g", "tunes", {})
+	tunes = saved_tunes if saved_tunes is Dictionary else {}
 	var p: Variant = c.get_value("g", "paints", [])
 	if p is Array and (p as Array).size() > 0 and (p as Array).size() <= GameData.cars.size():
 		paints = (p as Array).duplicate()
@@ -141,14 +164,15 @@ static func check_records() -> void:
 		if not best.has(k) or not (best_meta[k] is Dictionary):
 			best_meta.erase(k)
 
-static func store() -> void:
+static func store() -> bool:
 	if not persist:
-		return
+		return true
 	var c := ConfigFile.new()
 	c.set_value("g", "map", map)
 	c.set_value("g", "car", car)
 	c.set_value("g", "paints", paints)
 	c.set_value("g", "kits", kits)
+	c.set_value("g", "tunes", tunes)
 	c.set_value("g", "weather", weather)
 	c.set_value("g", "mode", mode)
 	c.set_value("s", "assist", assist)
@@ -180,7 +204,7 @@ static func store() -> void:
 	c.set_value("g", "best_sig", Guard.sign_best(salt, best, best_meta))
 	c.set_value("n", "name", net_name)
 	c.set_value("n", "recent", recent_hosts)
-	c.save(path)
+	return c.save(path) == OK
 
 # 加入房间成功：记下房主地址（最多 8 个，新的在前）
 static func add_recent_host(ip: String) -> void:

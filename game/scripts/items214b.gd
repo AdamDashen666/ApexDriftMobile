@@ -367,7 +367,7 @@ func _tick_bullet(t: float) -> void:
 		else:
 			var tr := it.track
 			tr.query(car.global_position, car.hint)
-			var top := float(car.info.get("top", 360.0)) / 3.6 * _pf("bullet", "speed_k", 1.25)
+			var top := car.performance.top / 3.6 * _pf("bullet", "speed_k", 1.25)
 			var k := clampf((t - bul_t0) / maxf(_pf("bullet", "ramp_s", 0.6), 0.05), 0.0, 1.0)
 			var v := lerpf(bul_v0, top, k)
 			var look := _pf("bullet", "look", 35.0)
@@ -484,7 +484,7 @@ func _zipline() -> bool:
 	zip_a = pl["a"]
 	zip_b = pl["b"]
 	zip_t0 = Net.now()
-	zip_v = maxf(Vector2(car.linear_velocity.x, car.linear_velocity.z).length(), float(car.info.get("top", 360.0)) / 3.6 * _pf("zipline", "speed_k", 0.85))
+	zip_v = maxf(Vector2(car.linear_velocity.x, car.linear_velocity.z).length(), car.performance.top / 3.6 * _pf("zipline", "speed_k", 0.85))
 	zip_on = true
 	zip_end = false
 	zip_tp = car.teleports

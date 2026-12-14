@@ -619,7 +619,7 @@ func _start(id: String, e: Dictionary) -> void:
 				car.sim_free = false
 		"kick":
 			if m:
-				car.chaos_forward(float(p["add_speed"]), float(car.info.get("top", 360.0)) / 3.6 * float(p["cap_top"]))
+				car.chaos_forward(float(p["add_speed"]), car.performance.top / 3.6 * float(p["cap_top"]))
 				car.cx_bleed = true
 				car.cx_bleed_wait = 2.0           # 弹射：2 秒后还比极速快就收回来（房主对弹射放宽 5 秒）
 		"shockwave":
@@ -943,7 +943,7 @@ func _swap(e: Dictionary) -> void:
 
 # 换到对方的车速后比自己车的极速还快：照加速类效果结束那样收回到极速 × 1.08（房主那边乾坤大挪移放宽车速 1.4 倍 5 秒）
 func _swap_bleed(spd: float) -> void:
-	if spd > float(car.info.get("top", 360.0)) * car.cx_top / 3.6:
+	if spd > car.performance.top * car.cx_top / 3.6:
 		car.cx_bleed = true
 
 # 离起终点线（进度按圈取模）不到 SWAP_LINE_M 米

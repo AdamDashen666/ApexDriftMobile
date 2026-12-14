@@ -380,7 +380,7 @@ func _stf(k: String, v: float) -> void:
 	stat[k] = maxf(float(stat.get(k, -1e9)), v)
 
 func _top_ms() -> float:
-	return float(_car().info.get("top", 360.0)) / 3.6
+	return _car().performance.top / 3.6
 
 # 往下打射线找地面（打不到返回 pos.y），共用一个查询对象，不每帧分配
 func _gy(pos: Vector3, above := 6.0, below := 30.0) -> float:
@@ -1662,14 +1662,14 @@ func _swap_begin() -> void:
 	var nc := car_def(String(_swap_map[me]))
 	if nc.is_empty():
 		return
-	var oc: Dictionary = car.info
-	car.cx_top = float(nc.get("top", 360.0)) / maxf(float(oc.get("top", 360.0)), 1.0)
-	car.cx_acc = float(nc.get("accel", 1.0)) / maxf(float(oc.get("accel", 1.0)), 0.01)
-	var gk := float(nc.get("grip", 1.0)) / maxf(float(oc.get("grip", 1.0)), 0.01)
+	var oc := car.performance
+	car.cx_top = float(nc.get("top", 360.0)) / maxf(oc.top, 1.0)
+	car.cx_acc = float(nc.get("accel", 1.0)) / maxf(oc.accel, 0.01)
+	var gk := float(nc.get("grip", 1.0)) / maxf(oc.grip, 0.01)
 	car.cx_grip_lat = gk
 	car.cx_grip_long = gk
-	car.cx_steer = float(nc.get("agility", 1.0)) / maxf(float(oc.get("agility", 1.0)), 0.01)
-	car.cx_dcharge = float(nc.get("drift", 1.0)) / maxf(float(oc.get("drift", 1.0)), 0.01)
+	car.cx_steer = float(nc.get("agility", 1.0)) / maxf(oc.agility, 0.01)
+	car.cx_dcharge = float(nc.get("drift", 1.0)) / maxf(oc.drift, 0.01)
 
 # 所有车（含傀儡）照对应关系换成别人的车模，漆色还是自己的，名牌不变：借 ChaosWorld 的车模放在车的位置，原来的车身藏起来
 func _swap_frame(dt: float) -> void:

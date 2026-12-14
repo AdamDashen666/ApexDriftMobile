@@ -1,4 +1,6 @@
 extends Node3D
+
+const CarTune = preload("res://scripts/car_tune.gd")
 # 主流程
 
 enum St { BOOT, MENU, COUNT, PLAY, PAUSE, RESULT }
@@ -423,7 +425,7 @@ func _plan_auto() -> AutoRun:
 		a._y = a.line[0].y
 		a._place(0.0)
 	else:
-		a.prepare(world.track, car.info, Vector3(s[0], s[1], s[2]), 4.4)
+		a.prepare(world.track, car.performance, Vector3(s[0], s[1], s[2]), 4.4)
 		auto_cache[key] = a
 	a.spin_started.connect(func(): score.spin())
 	return a
@@ -1004,6 +1006,8 @@ func go_back() -> void:
 				_set_paused(true)
 		"pause":
 			_on_action("resume")
+		"tuning":
+			_on_action("tune_back")
 		"settings", "help":
 			_on_action("back")
 		"credits":
@@ -1128,14 +1132,25 @@ func _on_action(id: String) -> void:
 			car.set_car(Save.car, int(Save.paints[Save.car]))
 			_light_fx()
 			Save.store()
-		"kit_part":
-			ui.kit_part = (ui.kit_part + 1) % Car.KIT_LABELS.size()
-		"kit_style":
-			var shift: int = ui.kit_part * 2
-			var style := ((car.kit >> shift) + 1) % 4
-			car.apply_kit((car.kit & ~(3 << shift)) | (style << shift))
-			Save.kits[car.info.id] = car.kit
-			Save.store()
+		"tuning":
+			ui.open_tuning()
+		"tune_back":
+			ui.screen = "menu"
+			ui.nav_focus("tuning")
+		"tune_save":
+			if CarTune.available(ui.tune_draft) != 0:
+				ui.tune_error = "请先分配完剩余点数"
+				return
+			if not Save.save_tune(car.info, ui.tune_draft, ui.tune_kit):
+				ui.tune_error = "保存失败，请重试"
+				return
+			car.performance = CarTune.new(car.info, ui.tune_draft)
+			auto_cache.clear()
+			car.apply_kit(ui.tune_kit)
+			ui.screen = "menu"
+			ui.nav_focus("tuning")
+		"tune_minus", "tune_plus", "tune_kit", "tune_compare", "tune_stock", "tune_undo":
+			ui.edit_tuning(p[0], v)
 		"paint":
 			Save.paints[Save.car] = v
 			car.set_paint(v)
@@ -2604,6 +2619,60 @@ func _tap(id: String) -> void:
 	e2.position = r.get_center()
 	ui._input(e2)
 
+# 在同一段训练场平地上分别跑原厂和调校方案，读实际物理速度。
+func _test_tune_drive() -> void:
+	car.set_car(0, 0)
+	car.assist = 0
+	car.manual = false
+	var speeds: Array[float] = []
+	for points in [CarTune.STOCK, [-10, 6, 0, 0, 0, 4]]:
+		car.performance = CarTune.new(car.info, points)
+		await _sim_at(0.0)
+		await hold(2.0, 1, 0, 0, false)
+		speeds.append(car.kmh)
+		car.teleport(sim_p0, 0.0, Vector3(40, 0, 0))
+		await hold(0.25, 0, 0, 0, false)
+		await hold(1.0, 0, 1, 0, false)
+		speeds.append(car.kmh)
+	_ck(speeds[2] > speeds[0] + 2.0 and speeds[3] < speeds[1] - 2.0,
+		"调校实测：全油门 2 秒 %.1f → %.1f km/h，制动 1 秒后 %.1f → %.1f km/h" % speeds)
+	car.set_car(0, 0)
+
+func _test_tune_menu() -> void:
+	var factory: Dictionary = GameData.cars[Save.car]
+	var base_top := float(factory.top)
+	_ck(not CarTune.valid([0, 1], base_top) and not CarTune.valid([0, 1, 0, 0, 0, 0], base_top)
+		and not CarTune.valid([-11, 6, 5, 0, 0, 0], base_top)
+		and not CarTune.valid([2, -2, 0, 0, 0, 0], 375.0), "调校拒绝缺项、透支、越界和超过红线的方案")
+	await _tap("tuning")
+	await _tap("tune_plus:1")
+	_ck(ui.tune_draft == CarTune.STOCK, "原厂不可直接加点")
+	await _tap("tune_minus:0")
+	await _tap("tune_save")
+	_ck(ui.screen == "tuning" and car.performance.top == base_top, "调校草稿未分配完，保留正在使用的参数")
+	await _tap("tune_plus:1")
+	await _tap("tune_kit:1")
+	await _tap("tune_compare")
+	_ck(ui.tune_factory, "可切换原厂对比")
+	await _tap("tune_save")
+	_ck(ui.screen == "menu" and car.performance.top == base_top - 1.0 and car.kit == 4
+		and is_equal_approx(car.performance.accel, float(factory.accel) * 1.01) and factory.top == base_top,
+		"调校保存，性能与外观一同生效，保留车型表")
+	await _tap("car:1")
+	_ck(car.performance.top == float(car.info.top) and car.kit == 0, "换车使用自己的调校")
+	await _tap("car:-1")
+	await _tap("tuning")
+	await _tap("tune_stock")
+	await _tap("tune_undo")
+	_ck(ui.tune_draft[0] == -1 and ui.tune_kit == 4, "撤销恢复已保存的方案")
+	await _tap("tune_stock")
+	go_back()
+	_ck(car.performance.top == base_top - 1.0 and car.kit == 4, "返回取消草稿")
+	await _tap("tuning")
+	await _tap("tune_stock")
+	await _tap("tune_save")
+	_ck(car.performance.top == base_top and car.kit == 0, "确认恢复原厂")
+
 func _autotest() -> void:
 	external = true
 	Save.sound = false
@@ -2725,6 +2794,7 @@ func _autotest() -> void:
 				var ap := absf(car.beta)
 				var yr := absf(rad_to_deg(car.angular_velocity.y))
 				_ck(rot > 100.0 and ap > 165.0 and yr < 15.0 and car.sim_free and _flat(), "%s 手刹+满舵 0.9s 车头甩过 %.0f°，松手 3 秒后 ψ %.0f° 横摆 %.0f°/s %.0fkm/h（倒着滑）" % [tag, rot, ap, yr, car.kmh])
+	await _test_tune_drive()
 	await _manual_test()
 	await _sim_tests()
 	await _pro_tests()
@@ -3004,12 +3074,21 @@ func _autotest() -> void:
 	Save.steer_sens = 1.0
 	Save.load_cfg()
 	_ck(Save.map == 2 and Save.car == 3 and int(Save.paints[3]) == 6 and int(Save.weather[2]) == 1 and is_equal_approx(Save.steer_sens, 1.35) and is_equal_approx(float(Save.best.get("FujiSakura_0", 0.0)), 12345.0), "存档写读")
+	var tuned_factory: Dictionary = GameData.cars[Save.car]
+	Save.save_tune(tuned_factory, [-1, 1, 0, 0, 0, 0], 4)
+	Save.tunes = {}
+	Save.kits = {}
+	Save.load_cfg()
+	_ck(Save.tune_for(tuned_factory)[0] == -1 and Save.kit_for(tuned_factory.id) == 4, "调校按车型写盘重读")
 	# 老存档（v2.13 只有 7 辆车的漆色）：前 7 辆保留，后面的车按 cars.json 的默认漆补齐，选到哪辆都不越界
 	var old_cfg := ConfigFile.new()
 	old_cfg.load(Save.path)
+	old_cfg.erase_section_key("g", "tunes")
+	old_cfg.erase_section_key("g", "kits")
 	old_cfg.set_value("g", "paints", [1, 1, 1, 1, 1, 1, 1])
 	old_cfg.save(Save.path)
 	Save.load_cfg()
+	_ck(Save.tune_for(tuned_factory) == CarTune.STOCK, "老存档默认原厂调校")
 	var dp := GameData.default_paints()
 	_ck(Save.paints.size() == GameData.cars.size() and int(Save.paints[6]) == 1 and (GameData.cars.size() <= 7 or int(Save.paints[GameData.cars.size() - 1]) == int(dp[GameData.cars.size() - 1])),
 		"老存档 7 辆的漆色补到 %d 辆：%s" % [Save.paints.size(), str(Save.paints)])
@@ -3032,6 +3111,8 @@ func _autotest() -> void:
 	for sid in ["help", "back", "settings", "credits", "back2", "set_steer:1", "set_steer:2", "set_steer:0", "set_gas:1", "set_gas:0", "set_q:0", "set_q:2", "set_q:1", "set_fps:0", "set_fps:1", "set_hap:0", "set_hap:1", "back", "car:1", "car:-1", "paint:3", "mode:1", "mode:0", "assist:2", "assist:0", "weather:1", "weather:2", "weather:0"]:
 		_on_action(sid)
 		await ticks(2)
+	goto_menu()
+	await _test_tune_menu()
 	# 主菜单地图卡片：用真实触摸逐张点（Windows 版 v2.6 修过第 4 张卡片点不了；v2.14 六张卡挤在同一行，最后一张也要点得到），点开始确认进的是训练场
 	goto_menu()
 	for mi in [0, GameData.MAPS.size() - 1, GameData.map_index("TrainingPark")]:
@@ -5879,6 +5960,14 @@ func _uishots(dir: String) -> void:
 	ui.nav_id = "start"
 	await _cap(dir, "ui_menu_nav", 3)
 	ui.nav_on = false
+	_on_action("tuning")
+	_on_action("tune_stock")
+	for i in 6:
+		_on_action("tune_minus:0")
+		_on_action("tune_plus:1" if i < 4 else "tune_plus:5")
+	_on_action("tune_kit:1")
+	await _cap(dir, "ui_tuning", 3)
+	_on_action("tune_back")
 	if Desk.active:
 		ui.quit_modal = true
 		await _cap(dir, "ui_menu_quit", 3)

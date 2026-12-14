@@ -1,5 +1,7 @@
 class_name Car
 extends RigidBody3D
+
+const CarTune = preload("res://scripts/car_tune.gd")
 # 车辆：四点悬挂射线 + 自写的抓地/漂移/自由旋转控制（从 PC 版移植手感）
 # 本地坐标：+X 前、+Y 上、+Z 右，原点在前后轴中点的地面
 
@@ -34,6 +36,7 @@ var locked := true
 
 # ---- 状态
 var info: Dictionary = {}
+var performance := CarTune.new()
 var assist := 0              # 0 均衡 1 专业 2 拟真
 var grounded := 0
 var ground_up := Vector3.UP
@@ -501,6 +504,7 @@ func apply_kit(code: int) -> void:
 func set_car(i: int, paint: int) -> void:
 	repair_body()
 	info = GameData.cars[i]
+	performance = CarTune.new(info, Save.tune_for(info))
 	paint_i = paint
 	for c in vis.get_children():
 		c.queue_free()
@@ -1321,7 +1325,7 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	# 方向平滑
 	var returning := absf(in_steer) < absf(steer) or in_steer * steer < 0.0
 	var hs := clampf(kmh / 260.0, 0.0, 1.0)
-	steer = move_toward(steer, in_steer, dt * float(info.get("agility", 1.0)) * cx_steer * (8.0 if returning else lerpf(5.5, 2.6, hs)))
+	steer = move_toward(steer, in_steer, dt * performance.agility * cx_steer * (8.0 if returning else lerpf(5.5, 2.6, hs)))
 	# 规格15 §6（参考 FH6）：点刹（按 0.04–0.4 秒就松开）和收油 / 踩刹车（重心前移）的时机
 	_shift_ago = 0.0 if (in_throttle < 0.25 or in_brake > 0.3) else _shift_ago + dt
 	if in_brake > 0.35:
@@ -1402,11 +1406,11 @@ func _integrate_forces(st: PhysicsDirectBodyState3D) -> void:
 	_v_prev = st.linear_velocity
 
 func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, fwd: Vector3, right: Vector3, vf: float, _vr: float, forward: bool, yaw: float) -> void:
-	var grip: float = float(info.get("grip", 1.0)) * _surf_grip     # 越野的车轮抓地 × off_grip（规格14 §1.8）
-	var cdrift: float = info.get("drift", 1.0)
+	var grip: float = performance.grip * _surf_grip     # 越野的车轮抓地 × off_grip（规格14 §1.8）
+	var cdrift: float = performance.drift
 	# 随机效果 / 道具的倍率乘在局部变量上（info 就是 GameData.cars 里的字典，不能改）
-	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
-	var ctop: float = float(info.get("top", 360.0)) * cx_top * it_top
+	var cacc: float = performance.accel * cx_acc * it_acc
+	var ctop: float = performance.top * cx_top * it_top
 	var gl := minf(cx_grip_lat, 1.0)     # 冰面：行进方向只跟上车头转动的这一部分、车身扶正也按这个比例变慢
 	var gk := cx_grip_long * _surf_grip  # 驱动 / 刹车抓地（越野纵向也 × off_grip）
 	var th := thr_eff
@@ -1433,7 +1437,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 			a = accel_at(kmh, cacc, ctop) * th * gk
 			if br > 0.05:
 				if vf > 0.4:
-					a -= 14.0 * br * gk
+					a -= 14.0 * br * gk * performance.brake
 				elif not locked:
 					reverse = true
 				else:
@@ -1581,8 +1585,8 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		var mxa := minf((54.0 if pro else 44.0) * cdrift, 57.0)
 		var s0 := lerpf(24.0 * cdrift, mxa, 0.35)
 		var sx := clampf((ab - s0) / maxf(mxa - s0, 1.0), 0.0, 1.0)
-		var scrub := 0.0 if side_on else 5.5 * float(info.get("accel", 1.0)) * sx * sx * (3.0 - 2.0 * sx)
-		var ta := lerpf(-3.5, pa, th) - br * 9.0 * gk - scrub - (7.0 if in_hand else 0.0)   # 漂移中拉住手刹：再收紧、掉速（以前 2.6；Windows 版辅助 4 + 锁死后轮自己的拖拽，这里没有轮胎物理，一起算 7）
+		var scrub := 0.0 if side_on else 5.5 * performance.accel * sx * sx * (3.0 - 2.0 * sx)
+		var ta := lerpf(-3.5, pa, th) - br * 9.0 * gk * performance.brake - scrub - (7.0 if in_hand else 0.0)   # 漂移中拉住手刹：再收紧、掉速（以前 2.6；Windows 版辅助 4 + 锁死后轮自己的拖拽，这里没有轮胎物理，一起算 7）
 		accel_f = lerpf(accel_f, clampf(ta, -14.0, 13.0), 1.0 - exp(-8.0 * dt))
 		nspeed = maxf(0.0, speed + (accel_f + _boost_accel(ctop)) * dt)
 		steer_vis = clampf(deg_to_rad(b) + in_steer * 0.12, -MAX_STEER, MAX_STEER)
@@ -1600,7 +1604,7 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 		vk = gl
 		var ta2 := 0.0
 		if br > 0.05 and vf > 1.0:
-			ta2 = -17.0 * br * gk
+			ta2 = -17.0 * br * gk * performance.brake
 		elif in_hand:
 			ta2 = -7.5 * gk
 		elif th > 0.05:
@@ -1632,10 +1636,10 @@ func _drive(st: PhysicsDirectBodyState3D, dt: float, _v: Vector3, vn: Vector3, v
 # 拟真档的自由滑动（Windows 版 UpdateSimSlide，v2.5 的做法 + v2.10 的倒着滑）：只由手刹+方向 >30km/h 进入，
 # 车头相对行进方向按惯性转，不拉回；没甩过 90° 松手自然转回朝前，甩过约 93° 就车尾朝前一直倒着滑
 func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector3, w: Vector3, gup: Vector3, dirv: Vector3, _side: Vector3, yaw: float, forward: bool) -> bool:
-	var cdrift: float = info.get("drift", 1.0)
-	var grip: float = float(info.get("grip", 1.0)) * _surf_grip     # 越野的车轮抓地 × off_grip（规格14 §1.8）
+	var cdrift: float = performance.drift
+	var grip: float = performance.grip * _surf_grip     # 越野的车轮抓地 × off_grip（规格14 §1.8）
 	var gkl := cx_grip_long * _surf_grip
-	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
+	var cacc: float = performance.accel * cx_acc * it_acc
 	var psi := -beta if speed > 2.0 else 0.0     # 车头相对行进方向，右正
 	var yd := rad_to_deg(yaw)
 	if not sim_free:
@@ -1693,10 +1697,10 @@ func _sim_slide(st: PhysicsDirectBodyState3D, dt: float, vn: Vector3, vt: Vector
 	var sk := speed / maxf(cx_top * it_top, 0.1)
 	# 横着搓掉的速度（v2.16 同 Windows 版）：车头朝前时 6.5·sin²ψ（满舵满油约 50° 稳在约 85 km/h）；以前 1.6·|sinψ|，满油滑着还在加速。倒着滑照旧。
 	# 拉着手刹 4（以前 1.6）：Windows 版手刹锁死后轮、给油也不往前推，甩的那一下车速不涨
-	var tn := thr_eff * cacc * cx_dpush * gkl * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - lerpf(6.5 * sinp * sinp, 1.6 * absf(sinp), back_w) - 0.4 - (4.0 if in_hand else 0.0) - in_brake * 9.0 * gkl - (1.0 - thr_eff) * 1.5
+	var tn := thr_eff * cacc * cx_dpush * gkl * lerpf(8.0, 1.0, clampf((sk - 15.0) / 38.0, 0.0, 1.0)) * maxf(cosp, -0.35) - lerpf(6.5 * sinp * sinp, 1.6 * absf(sinp), back_w) - 0.4 - (4.0 if in_hand else 0.0) - in_brake * 9.0 * gkl * performance.brake - (1.0 - thr_eff) * 1.5
 	accel_f = lerpf(accel_f, clampf(tn, -12.0, 15.0), 1.0 - exp(-8.0 * dt))
 	var nd := dirv.rotated(gup, -deg_to_rad(path_rate) * dt)
-	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(float(info.get("top", 360.0)) * cx_top * it_top)) * dt) + vn
+	st.linear_velocity = nd * maxf(0.0, vt.length() + (accel_f + _boost_accel(performance.top * cx_top * it_top)) * dt) + vn
 	var want := deg_to_rad(path_rate + sim_rate)
 	st.angular_velocity = w - gup * ((want - yaw) * (1.0 - exp(-30.0 * dt)))
 	steer_vis = clampf(deg_to_rad(-psi) + steer * 0.16, -MAX_STEER, MAX_STEER) if ap < 95.0 else steer * 0.4
@@ -1832,8 +1836,8 @@ func _offroad_drag(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	var sp := vt.length()
 	if sp < 0.3:
 		return
-	var cacc: float = float(info.get("accel", 1.0)) * cx_acc * it_acc
-	var vtop: float = maxf(float(info.get("top", 360.0)) * cx_top * it_top / 3.6, 10.0)
+	var cacc: float = performance.accel * cx_acc * it_acc
+	var vtop: float = maxf(performance.top * cx_top * it_top / 3.6, 10.0)
 	var aero := AERO_TOP * cacc * (sp / vtop) * (sp / vtop)
 	var dec := 0.25 * float(off_wheels) * (float(info.get("off_drag", OFF_DRAG)) * aero + 1.0)
 	st.linear_velocity = vt * (maxf(0.0, sp - dec * dt) / sp) + vn
@@ -2024,7 +2028,7 @@ func _cx_bleed_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	if cx_bleed_wait > 0.0:
 		cx_bleed_wait = maxf(0.0, cx_bleed_wait - dt)
 		return
-	var lim := float(info.get("top", 360.0)) * kt * 1.08 / 3.6
+	var lim := performance.top * kt * 1.08 / 3.6
 	var lv := st.linear_velocity
 	var hsp := Vector2(lv.x, lv.z).length()
 	if hsp > lim + 0.3:
@@ -2117,7 +2121,7 @@ func _item_step(st: PhysicsDirectBodyState3D, dt: float) -> void:
 	var hsp := Vector2(lv.x, lv.z).length()
 	if tow_v != Vector3.ZERO and stun_t <= 0.0:
 		# 牵引光束：沿赛道切线额外加速，最高到极速 × tow_cap
-		var cap := float(info.get("top", 360.0)) * cx_top * it_top * tow_cap / 3.6
+		var cap := performance.top * cx_top * it_top * tow_cap / 3.6
 		if hsp < cap:
 			lv += tow_v * dt
 			st.linear_velocity = lv
@@ -2484,7 +2488,7 @@ func shift_down() -> void:
 func gear_load() -> float:
 	if gear < 1:
 		return 0.0
-	var top: float = float(info.get("top", 360.0)) * cx_top * it_top
+	var top: float = performance.top * cx_top * it_top
 	return clampf(kmh / maxf(top, 1.0) / float(GEAR_RATIOS[mini(gear, 6)]), 0.0, 1.05)
 
 # 手动挡的油门系数（UE UpdateHandling 的手动段）：转速 3600 以下没劲（最少 25%），顶到红线断油；换挡那一下也断一下
@@ -2509,7 +2513,7 @@ func shift_hint() -> int:
 
 # ------------------------------------------------------------------ 发动机（声音和转速表用）
 func _engine(dt: float) -> void:
-	var top: float = info.get("top", 360.0)
+	var top: float = performance.top
 	var ratios := GEAR_RATIOS
 	shift_t = maxf(0.0, shift_t - dt)
 	var r := kmh / top

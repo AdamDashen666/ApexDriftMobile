@@ -90,7 +90,7 @@ func score() -> float:
 	return ac.get_score(0)
 
 static func top_ms(car: Car) -> float:
-	return float(car.info.get("top", 400.0)) / 3.6
+	return car.performance.top / 3.6
 
 # 一圈最少要多少秒：L_min ÷ (极速 m/s × 1.12 + 8)（规格14 §1.12）；不知道车型按 400 km/h
 static func lap_min(track_len: float, top_kmh := 400.0) -> float:
@@ -169,7 +169,7 @@ func _on_lap(sec: float, _lap_no := 0) -> void:
 	if w == null or w.track == null or w.track.cp == null or w.track.cp.min_m <= 0.0:
 		return
 	var car: Car = main.car
-	var lim := lap_min(w.track.cp.min_m, float(car.info.get("top", 400.0)))
+	var lim := lap_min(w.track.cp.min_m, car.performance.top)
 	if log_on:
 		print("[REF] 一圈 %.2f 秒（下限 %.2f）" % [sec, lim])
 	if sec < lim:

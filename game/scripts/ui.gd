@@ -1,5 +1,7 @@
 class_name Ui
 extends Control
+
+const CarTune = preload("res://scripts/car_tune.gd")
 # 全部界面：自绘（HUD、触控、菜单、设置、暂停、结算、加载、操作说明、联机）。坐标按 616 高设计，宽度随屏幕。
 # v2.14（规格14 §3 / ui_parity A–I）：文案、数据、布局要素以 UE 版为准（UI/ApexMenuScreens、ApexHudWidget、ApexSettingsScreen、ApexUIArt、
 # ApexLoadingScreen），手机放不下的按 ui_parity 第 3 节的做法收（主菜单保留底部地图卡、设置顶部页签 + 单列、改键只在 Mac、焦点框只在用键盘 / 手柄时出现）
@@ -12,7 +14,7 @@ var f_num: Font
 var f_num2: Font
 var f_body: Font
 var credits := PackedStringArray()
-var screen := "loading"      # loading menu play settings pause result help credits lan lanwait
+var screen := "loading"      # loading menu tuning play settings pause result help credits lan lanwait
 var back_to := "menu"
 var accent := Color(1, 0.5, 0.2)
 var msg := "正在载入"
@@ -556,7 +558,7 @@ func any_drive_input() -> bool:
 # ------------------------------------------------------------------ 键盘 / 手柄菜单导航（B4，同 UE ApexScreen：方向键 / 十字键 / 左摇杆移动焦点，回车 / A 确认，Esc / B 返回；
 # 主菜单 Q·E / LB·RB 换赛道、Z·C / LT·RT 换车）。焦点框只在用键盘 / 手柄操作过以后出现（摸屏、点鼠标就收起）
 func _nav_screen() -> bool:
-	return lan_edit == null and (quit_modal or screen in ["menu", "settings", "pause", "result", "help", "credits", "lan", "lanwait"])
+	return lan_edit == null and (quit_modal or screen in ["menu", "tuning", "settings", "pause", "result", "help", "credits", "lan", "lanwait"])
 
 func _has_btn(id: String) -> bool:
 	for b in btns:
@@ -581,6 +583,8 @@ func _nav_default() -> String:
 	match screen:
 		"menu":
 			return "start"
+		"tuning":
+			return "tune_minus:0"
 		"pause":
 			return "resume"
 		"result":
@@ -945,6 +949,7 @@ func _draw_all() -> void:
 	match screen:
 		"loading": _draw_loading()
 		"menu": _draw_menu()
+		"tuning": _draw_tuning()
 		"play": _draw_hud()
 		"settings": _draw_settings()
 		"pause": _draw_pause()
@@ -1941,6 +1946,102 @@ func _icon_seg(id: String, names: Array, icons: Array, descs: Array, sel: int, r
 		if sub:
 			_txt_fit(f_body, desc, Vector2(tx, q.get_center().y + 17.0), 10, q.end.x - tx - 6.0, Color(INK, 0.7) if on else Color(PAPER, 0.55))
 
+# 独立调校页。修改只落到草稿，保存成功后才套到车上。
+var tune_before: Array = []
+var tune_draft: Array = []
+var tune_kit := 0
+var tune_factory := false
+var tune_error := ""
+
+func open_tuning() -> void:
+	var factory: Dictionary = GameData.cars[Save.car]
+	tune_before = Save.tune_for(factory)
+	tune_draft = tune_before.duplicate()
+	tune_kit = Save.kit_for(factory.id)
+	tune_factory = false
+	tune_error = ""
+	screen = "tuning"
+	nav_focus("tune_minus:0")
+
+func edit_tuning(cmd: String, index: int) -> void:
+	tune_error = ""
+	match cmd:
+		"tune_undo":
+			tune_draft = tune_before.duplicate()
+			tune_kit = Save.kit_for(GameData.cars[Save.car].id)
+		"tune_stock":
+			tune_draft = CarTune.STOCK.duplicate()
+			tune_kit = 0
+		"tune_compare":
+			tune_factory = not tune_factory
+		"tune_kit":
+			var shift := index * 2
+			var style := ((tune_kit >> shift) + 1) % 4
+			tune_kit = (tune_kit & ~(3 << shift)) | (style << shift)
+		"tune_minus", "tune_plus":
+			var step := 1 if cmd == "tune_plus" else -1
+			if not CarTune.adjust(tune_draft, index, step, GameData.cars[Save.car].top):
+				if step < 0:
+					tune_error = "这项已到下限"
+				else:
+					tune_error = "先降低另一项，再加点" if CarTune.available(tune_draft) == 0 else "这项已到上限"
+
+func _draw_tuning() -> void:
+	var factory: Dictionary = GameData.cars[Save.car]
+	var before := CarTune.STOCK if tune_factory else tune_before
+	var left := CarTune.available(tune_draft)
+	var width := minf(1230.0, size.x - safe_l - safe_r - 32.0)
+	var x := safe_l + (size.x - safe_l - safe_r - width) * 0.5
+	var y := (size.y - safe_b - 574.0) * 0.5
+	var right := x + width
+	var kit_w := minf(300.0, width * 0.26)
+	var kit_x := right - kit_w
+	var edge := kit_x - 38.0
+	var faded := Color(PAPER, 0.70)
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.94))
+	_title(x, y + 36, "车辆调校", factory.name)
+	_txt(f_zh, "可用点数    %d" % left, Vector2(right, y + 34), 25, accent, HORIZONTAL_ALIGNMENT_RIGHT)
+	_txt(f_body, "每减 1 点可加到任意一项。单项最多调 10 点，极速上限 376 km/h。百分比以原厂为 100%。", Vector2(x, y + 74), 17, faded)
+	_txt(f_zh, "性能", Vector2(x, y + 111), 19, PAPER)
+	_txt(f_zh, "原厂" if tune_factory else "调校前", Vector2(edge - 373, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, "调校后", Vector2(edge - 245, y + 111), 17, accent, HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, "点数", Vector2(edge - 85, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, "外观改装", Vector2(kit_x, y + 111), 19, PAPER)
+	for i in CarTune.LABELS.size():
+		var cy := y + 153 + i * 60
+		var diff := int(tune_draft[i]) - int(before[i])
+		var col := accent
+		if diff != 0:
+			col = Color(0.36, 1, 0.73) if diff > 0 else Color(1, 0.52, 0.39)
+		cb.rect(Rect2(x, cy - 30, edge - x + 6, 1), Color(PAPER, 0.14))
+		_txt(f_zh, CarTune.LABELS[i], Vector2(x, cy + 7), 21, PAPER)
+		var bar_x := x + 68
+		var bar_w := edge - 444 - bar_x
+		# 灰色上条是基准，下条显示草稿，白线固定在原厂位置。
+		for row in 2:
+			var pts := int(before[i]) if row == 0 else int(tune_draft[i])
+			var bar_y := cy - 11 + row * 14
+			cb.rect(Rect2(bar_x, bar_y, bar_w, 8), Color(PAPER, 0.11))
+			cb.rect(Rect2(bar_x, bar_y, bar_w * (0.5 + pts * 0.045), 8), Color(PAPER, 0.50) if row == 0 else col)
+		cb.rect(Rect2(bar_x + bar_w * 0.5 - 1, cy - 14, 2, 28), faded)
+		_txt(f_num2, CarTune.number(before, i, factory.top), Vector2(edge - 373, cy + 7), 21, faded, HORIZONTAL_ALIGNMENT_CENTER)
+		_icon("arrow_r", Vector2(edge - 309, cy), faded, 13.0)
+		_txt(f_num, CarTune.number(tune_draft, i, factory.top), Vector2(edge - 245, cy + 8), 22, col, HORIZONTAL_ALIGNMENT_CENTER)
+		_btn("tune_minus:%d" % i, "-", Rect2(edge - 170, cy - 23, 50, 46), false, 26)
+		var points := "0" if tune_draft[i] == 0 else "%+d" % int(tune_draft[i])
+		_txt(f_num2, points, Vector2(edge - 85, cy + 8), 23, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+		_btn("tune_plus:%d" % i, "+", Rect2(edge - 50, cy - 23, 50, 46), false, 26)
+	for i in Car.KIT_LABELS.size():
+		var style := (tune_kit >> (i * 2)) & 3
+		var label := "%s     %s   ›" % [Car.KIT_LABELS[i], Car.KIT_OPTIONS[i][style]]
+		_btn("tune_kit:%d" % i, label, Rect2(kit_x, y + 130 + i * 60, kit_w, 46), false, 19)
+	_btn("tune_compare", "对比已保存方案" if tune_factory else "对比原厂", Rect2(kit_x, y + 430, kit_w, 46), false, 19)
+	_btn("tune_back", "取消返回", Rect2(x, y + 516, 150, 50), false, 20)
+	_btn("tune_undo", "撤销修改", Rect2(x + 176, y + 516, 150, 50), false, 20)
+	_btn("tune_stock", "恢复原厂", Rect2(x + 352, y + 516, 150, 50), false, 20)
+	_txt_fit(f_body, tune_error, Vector2(edge, y + 548), 18, edge - x - 530, Color(1, 0.55, 0.4), HORIZONTAL_ALIGNMENT_RIGHT)
+	_btn("tune_save", "保存调校", Rect2(kit_x, y + 512, kit_w, 58), left == 0, 24)
+
 func _draw_menu() -> void:
 	var w := size.x
 	var h := size.y
@@ -2011,8 +2112,9 @@ func _draw_menu() -> void:
 	_txt(f_zh, String(c["cls"]), tagr.get_center() + Vector2(0, 6), 16, INK, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt_fit(f_body, String(c["tag"]), Vector2(px + 2, cy0 + 108), 13, 292.0, Color(PAPER, 0.86))
 	# 性能条（规格13 §5）：原来四条公式不变，加一条“操控” = clamp((agility − 0.80) / 0.45, 0, 1)；五条最长的是五辆不同的车
-	var st5 := [["极速", (float(c["top"]) - 250.0) / 135.0], ["加速", (float(c["accel"]) - 0.70) / 0.50], ["抓地", (float(c["grip"]) - 0.65) / 0.48], ["漂移", (float(c["drift"]) - 0.68) / 0.54],
-		["操控", clampf((float(c.get("agility", 1.0)) - 0.80) / 0.45, 0.0, 1.0)]]
+	var perf: CarTune = main.car.performance
+	var st5 := [["极速", (perf.top - 250.0) / 135.0], ["加速", (perf.accel - 0.70) / 0.50], ["抓地", (perf.grip - 0.65) / 0.48], ["漂移", (perf.drift - 0.68) / 0.54],
+		["操控", clampf((perf.agility - 0.80) / 0.45, 0.0, 1.0)]]
 	for i in st5.size():
 		var yy := cy0 + 128.0 + i * 17.0
 		_txt(f_body, String(st5[i][0]), Vector2(px + 2, yy + 5), 12, Color(PAPER, 0.72))
@@ -2020,19 +2122,14 @@ func _draw_menu() -> void:
 		cb.rect(Rect2(px + 40, yy - 3, bw, 7), Color(1, 1, 1, 0.14))
 		cb.rect(Rect2(px + 40, yy - 3, bw * clampf(float(st5[i][1]), 0.1 if i < 4 else 0.0, 1.0), 7), accent)
 		if i == 0:
-			_txt(f_num2, "%d km/h" % int(float(c["top"])), Vector2(rx - 8, yy + 6), 16, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+			_txt(f_num2, "%d km/h" % int(perf.top), Vector2(rx - 8, yy + 6), 16, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 	var nc := GameData.cars.size()
 	var dw := (290.0 - (nc - 1) * 5.0) / nc
 	for i in nc:
 		_skew(Rect2(px + i * (dw + 5.0), cy0 + 214, dw, 4), accent if i == Save.car else Color(PAPER, 0.22), 0.34)
-	for k in 2:
-		var q := Rect2(px + k * 150, cy0 + 224, 140, 38)
-		var dn := _b("car:%d" % (-1 if k == 0 else 1), q)
-		_skew(q, Color(PAPER, 0.92) if dn else Color(INK, 0.62))
-		_skew_line(q, Color(PAPER, 0.36), 1.2)
-		var col := INK if dn else PAPER
-		_icon("arrow_l" if k == 0 else "arrow_r", Vector2(q.position.x + 22 if k == 0 else q.end.x - 22, q.get_center().y), col, 14.0)
-		_txt(f_zh, "上一辆" if k == 0 else "下一辆", q.get_center() + Vector2(8 if k == 0 else -8, 7), 19, col, HORIZONTAL_ALIGNMENT_CENTER)
+	_btn("car:-1", "‹ 上一辆", Rect2(px, cy0 + 224, 82, 42), false, 16)
+	_btn("tuning", "车辆调校", Rect2(px + 92, cy0 + 224, 106, 42), true, 18)
+	_btn("car:1", "下一辆 ›", Rect2(px + 208, cy0 + 224, 82, 42), false, 16)
 	var pw := _section(px, cy0 + 286, "04", "车身漆色", "", 16)
 	var pai := clampi(int(Save.paints[Save.car]), 0, GameData.PAINTS.size() - 1)
 	_txt(f_body, String(GameData.PAINTS[pai][0]), Vector2(px + pw + 4, cy0 + 286), 14, Color(PAPER, 0.76))
@@ -2043,9 +2140,6 @@ func _draw_menu() -> void:
 		if pai == i:
 			cb.arc(pc, 17, 0, TAU, 32, PAPER, 2.5, true)
 		_b("paint:%d" % i, Rect2(pc.x - 17, pc.y - 20, 34, 40))
-	var style := (Save.kit_for(c.id) >> (kit_part * 2)) & 3
-	_btn("kit_part", "改装 · %s  ›" % Car.KIT_LABELS[kit_part], Rect2(px, cy0 + 338, 140, 38), false, 17)
-	_btn("kit_style", "%s  ›" % Car.KIT_OPTIONS[kit_part][style], Rect2(px + 150, cy0 + 338, 140, 38), style > 0, 17)
 	# ---- 底部：选项条（02 比赛模式 / 03 时段天气）+ 地图卡（01 选择赛道）
 	var hint_h := 24.0 if hints else 0.0
 	var card_h := 112.0 - hint_h * 0.5
@@ -2819,7 +2913,6 @@ func _help_rules(a: Rect2) -> void:
 
 # ------------------------------------------------------------------ 局域网联机界面（和 Windows / Mac 版同一套流程）
 var lan_modal := ""             # "" create msg text
-var kit_part := 0
 var rule_page := -1
 var lan_msg := ""
 var lan_tab := 0                # 0 = 局域网，1 = 联网房间（经服务器中转）
