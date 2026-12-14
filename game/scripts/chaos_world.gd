@@ -2119,8 +2119,7 @@ func _cv_alpha(v: Dictionary, a: float) -> void:
 	if absf(float(v.get("alpha", 0.0)) - a) < 0.01:
 		return
 	v["alpha"] = a
-	for m in v["meshes"]:
-		(m as MeshInstance3D).transparency = a
+	Car.fade_visuals(v["meshes"], v["mats"], a)
 
 func _cv_wheels(v: Dictionary, spd: float, dt: float) -> void:
 	var info: Dictionary = v["info"]

@@ -30,6 +30,7 @@ func run() -> void:
 	check_ghost_tracks()
 	check_tuning_laps()
 	check_race_results()
+	check_ghost_visuals()
 	check_room_garage()
 	check_weather()
 	await check_loading()
@@ -282,6 +283,99 @@ func check_race_results() -> void:
 	Save.load_cfg()
 	check(Save.best[key] == previous_best[key] and Save.ghosts[MAP].samples[-ghost.STRIDE] == previous_ghost.samples[-ghost.STRIDE],
 		"后续存档仍可读取原始纪录")
+
+func check_fade(root_node: Node3D, materials: Dictionary, expected: float) -> void:
+	var meshes := root_node.find_children("*", "MeshInstance3D", true, false)
+	check(meshes.size() >= 8, "车身、轮胎和尾翼均存在")
+	for part in meshes:
+		check(is_equal_approx(part.transparency, expected), "车身、轮胎和尾翼透明度一致")
+	if not Gfx.fplus():
+		for item in materials.values():
+			var mode := BaseMaterial3D.TRANSPARENCY_ALPHA if expected > 0.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
+			check(item.transparency == mode and is_equal_approx(item.albedo_color.a, 1.0 - expected), "移动材质透明度")
+
+func check_ghost_visuals() -> void:
+	var car: Car = game.car
+	var puppet := Puppet.new()
+	game.add_child(puppet)
+	var ghost = game.lap_ghost
+	var replay = game.replay
+	var previous: Dictionary = Save.ghosts.duplicate()
+	var info: Dictionary = GameData.cars[0]
+	var trace: Dictionary = previous[MAP].duplicate(true)
+	for value in [null, "legacy", -1, 1024, 341]:
+		trace.kit = value
+		Save.ghosts[MAP] = trace
+		ghost.begin(game)
+		var code := 341 if value is int and value == 341 else 0
+		check(is_instance_valid(ghost.model) and ghost._model_kit == code, "旧档或无效套件按原厂显示")
+		ghost.clear()
+	var data := PackedFloat32Array([0,0,0,0,0,0,0,0,1, 100,1000,100,0,0,0,0,0,1])
+	for index in GameData.cars.size():
+		info = GameData.cars[index]
+		puppet.set_car(info.id, 2, 341)
+		puppet.it_alpha = 0.65
+		puppet.cx_look(1.0, false, 0.5)
+		puppet.cx_paint(Color.RED)
+		puppet.cx_paint_reset()
+		check_fade(puppet.vis, puppet.mats, 0.65)
+		puppet.set_car(info.id, 1, 682)
+		check_fade(puppet.vis, puppet.mats, 0.65)
+		puppet.it_alpha = 0.0
+		check_fade(puppet.vis, puppet.mats, 0.5)
+		puppet.cx_look(1.0, false, 0.0)
+		check_fade(puppet.vis, puppet.mats, 0.0)
+		check(puppet.mats.Paint.albedo_color.is_equal_approx(GameData.PAINTS[1][1].linear_to_srgb()), "道具结束后还原漆色")
+		ghost._set_reference(game, info, data, 682)
+		ghost._rewind()
+		ghost.teleports = car.teleports
+		ghost.tick(car, 30.0, 300.0)
+		var parts: Dictionary = ghost._parts
+		check(is_instance_valid(ghost.model) and parts.body.has_node("Aero") and is_equal_approx(parts.body.position.y, 0.03)
+			and parts.wheels.size() == 4 and absf(parts.wheels[0].rotation.z) > 0.0001, "计时幽灵回放尾翼、车高和车轮滚动")
+		ghost._set_reference(game, info, data, 0)
+		check(not ghost._parts.body.has_node("Aero") and ghost._parts.body.position.y == 0, "同车型新纪录使用新外观")
+		ghost.clear()
+	puppet.queue_free()
+	Save.ghosts = previous
+	car.set_car(0, 2)
+	car.apply_kit(341)
+	car.it_alpha(0.65)
+	car.apply_kit(682)
+	car.cx_paint(Color.GREEN)
+	check_fade(car.vis, car.mats, 0.65)
+	car.cx_paint_reset()
+	car.it_alpha(0.0)
+	check_fade(car.vis, car.mats, 0.0)
+	game.start_race(false)
+	var origin := car._cur
+	for frame in 430:
+		car._prev = origin.translated_local(Vector3(frame, 0, 0))
+		car._cur = car._prev
+		car.steer_vis = 0.25
+		replay.record(car, 0.05, 0)
+	check(replay.head != 0 and replay.count > 390 and absf(replay.travel[replay.index(replay.count - 1)] - 429.0) < 0.01,
+		"回放环形缓存满后滚动距离连续")
+	car.teleports += 1
+	car._prev = origin.translated_local(Vector3(431, 0, 0))
+	car._cur = car._prev
+	replay.record(car, 0.05, 0)
+	var last: int = replay.index(replay.count - 1)
+	var before: int = replay.index(replay.count - 2)
+	check(replay.travel[last] == replay.travel[before], "回放短距离复位不累加虚假里程")
+	replay.open(game)
+	replay.time = replay.times[last] - 0.02
+	replay.advance(0.0)
+	check(replay.model.global_position.is_equal_approx(replay.frames[before].origin)
+		and is_equal_approx(replay.parts.pivots[0].rotation.y, -0.25) and replay.parts.pivots[2].rotation.y == 0.0,
+		"复位前不插值到新位置、前轮随方向盘转动")
+	replay.close(game)
+	check(replay.parts.is_empty(), "退出回放释放部件引用")
+	car._prev = origin
+	car._cur = origin
+	car.steer_vis = 0.0
+	car.set_car(0, 0)
+	game.goto_menu()
 
 func open_room(map_id: String) -> void:
 	var net: Net = game.net

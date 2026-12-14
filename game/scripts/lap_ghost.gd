@@ -23,7 +23,10 @@ var map_id := ""
 var _previous_m := -1.0
 var _trace := Trace.CLEAN
 var _saved_duration := INF
-var _model_id := ""
+var _model_info := {}
+var _parts := {}
+var _model_kit := 0
+var _candidate_kit := 0
 var _spline_m := 0.0
 
 func _rewind() -> void:
@@ -47,7 +50,10 @@ func clear() -> void:
 	_timed_model = ""
 	_trace = Trace.CLEAN
 	_saved_duration = INF
-	_model_id = ""
+	_model_info = {}
+	_parts.clear()
+	_model_kit = 0
+	_candidate_kit = 0
 	_spline_m = 0.0
 	map_id = ""
 
@@ -86,7 +92,8 @@ func begin(game) -> void:
 				data = _reindex_legacy(track, data)
 				track.query(game.car.global_position, game.car.hint)
 			_saved_duration = data[-STRIDE]
-			_set_reference(game, info, data)
+			var kit: Variant = entry.get("kit", 0)
+			_set_reference(game, info, data, kit if kit is int and kit >= 0 and kit <= 1023 else 0)
 			break
 
 # 弯道上到下个门的直线距离可能增大。追时沿样条计量，发车线两侧以实际过门为准。
@@ -110,14 +117,15 @@ static func _reindex_legacy(track: Track, source: PackedFloat32Array) -> PackedF
 	out[-STRIDE+1] = track.cp.route_m
 	return out
 
-func _set_reference(parent: Node, info: Dictionary, data: PackedFloat32Array) -> void:
+func _set_reference(parent: Node, info: Dictionary, data: PackedFloat32Array, kit: int) -> void:
 	reference = data
 	if is_instance_valid(model):
-		if _model_id == info.id:
+		if _model_info.id == info.id and _model_kit == kit:
 			return
 		model.hide()
 		model.queue_free()
-	_model_id = info.id
+	_model_info = info
+	_model_kit = kit
 	model = Node3D.new()
 	model.hide()
 	parent.add_child(model)
@@ -125,7 +133,9 @@ func _set_reference(parent: Node, info: Dictionary, data: PackedFloat32Array) ->
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glass.albedo_color = Color(0.2, 0.8, 1.0, 0.32)
 	glass.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	Car.build_vis(model, info, {"Dark": glass})
+	_parts = Car.build_vis(model, info, {"Dark": glass})
+	Car.style_wing(_parts.body, kit, glass, glass)
+	_parts.body.position.y = Car.KIT_LIFT[(kit >> 4) & 3]
 	for mesh in model.find_children("*", "MeshInstance3D", true, false):
 		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -138,7 +148,7 @@ func save_candidate(car_id: String) -> bool:
 	if not Referee.record_ok(key, candidate[-STRIDE], {"car": car_id}):
 		return false
 	# _saved_duration 只代表开局读到的旧档，写盘失败后仍能提交本局轨迹。
-	Save.ghosts[map_id] = {"car": car_id, "samples": candidate, "spline_m": _spline_m}
+	Save.ghosts[map_id] = {"car": car_id, "samples": candidate, "spline_m": _spline_m, "kit": _candidate_kit}
 	return true
 
 static func valid(data: PackedFloat32Array, duration: float) -> bool:
@@ -201,9 +211,10 @@ func lap(car: Car, sec: float, length: float, more_laps: bool) -> void:
 			_record_tuning_lap(car, sec)
 		if candidate.is_empty() or sec < candidate[-STRIDE]:
 			candidate = recording
+			_candidate_kit = car.kit
 			# 当局完整快圈立即可追，落盘仍走结算原有的成绩校验。
 			if more_laps and sec < _saved_duration:
-				_set_reference(car.get_parent(), car.info, candidate)
+				_set_reference(car.get_parent(), car.info, candidate, _candidate_kit)
 	recording = PackedFloat32Array()
 	if more_laps:
 		_begin_timed_lap(car)
@@ -289,3 +300,6 @@ func tick(car: Car, sec: float, meters: float, started := true, on_route := true
 	p = p.lerp(Vector3(reference[i], reference[i+1], reference[i+2]), ratio)
 	model.global_transform = Transform3D(Basis(rotation(reference, cursor).slerp(rotation(reference, cursor+STRIDE), ratio)), p)
 	model.visible = p.distance_squared_to(car.global_position) > 6.25
+	if model.visible:
+		var travel := lerpf(reference[cursor+1], reference[cursor+STRIDE+1], ratio)
+		Car.pose_playback_wheels(_parts, _model_info, travel, 0.0)

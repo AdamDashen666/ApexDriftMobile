@@ -136,6 +136,8 @@ func set_car(id: String, p: int, code := 0) -> void:
 	kit_lift = Car.KIT_LIFT[(kit >> 4) & 3]
 	Car.style_body(body_mesh, mats, kit)
 	body_mesh.position.y = _body_lift + kit_lift
+	if _cx_alpha > 0.0 or it_alpha > 0.0:
+		_alpha_apply()
 
 # 每帧（物理帧）：s = Net.sample() 的结果
 func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
@@ -262,26 +264,14 @@ func it_wheels(k: float) -> void:
 
 # 半透明：随机效果的和道具幽灵的取大的
 func _alpha_apply() -> void:
-	var a := maxf(_cx_alpha, it_alpha)
-	for n in vis.find_children("*", "MeshInstance3D", true, false):
-		(n as MeshInstance3D).transparency = a
+	Car.fade_visuals(vis.find_children("*", "MeshInstance3D", true, false), mats, maxf(_cx_alpha, it_alpha))
 
 # 彩虹车：直接改这辆车的车漆材质颜色；cx_paint_reset 按它的漆色还原
 func cx_paint(c: Color) -> void:
-	if mats.has("Paint"):
-		(mats["Paint"] as StandardMaterial3D).albedo_color = c
-	if mats.has("Tex_toppaint"):
-		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = c
+	Car.tint_body(mats, c, c)
 	cx_painted = true
 
 func cx_paint_reset() -> void:
 	cx_painted = false
 	cx_dark = false
-	if GameData.PAINTS.is_empty():
-		return
-	var pt: Array = GameData.PAINTS[clampi(paint, 0, GameData.PAINTS.size() - 1)]
-	var c: Color = pt[1]
-	if mats.has("Paint"):
-		(mats["Paint"] as StandardMaterial3D).albedo_color = c.linear_to_srgb()
-	if mats.has("Tex_toppaint"):
-		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = Color(minf(1.0, c.r * 1.5 + 0.10), minf(1.0, c.g * 1.5 + 0.10), minf(1.0, c.b * 1.5 + 0.10))
+	Car.restore_body_color(mats, paint)

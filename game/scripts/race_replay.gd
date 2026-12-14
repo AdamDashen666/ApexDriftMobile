@@ -6,6 +6,11 @@ const LABELS := ["漂移", "超车", "碰撞", "滑索"]
 var frames: Array[Transform3D] = []
 var times := PackedFloat64Array()
 var marks := PackedByteArray()
+var travel := PackedFloat64Array()
+var steering := PackedFloat32Array()
+var resets := PackedInt64Array()
+var parts := {}
+var info := {}
 var head := 0
 var count := 0
 var clock := 0.0
@@ -27,6 +32,9 @@ func _init() -> void:
 	frames.resize(LIMIT)
 	times.resize(LIMIT)
 	marks.resize(LIMIT)
+	travel.resize(LIMIT)
+	steering.resize(LIMIT)
+	resets.resize(LIMIT)
 
 func reset() -> void:
 	head = 0
@@ -38,6 +46,9 @@ func reset() -> void:
 
 func index(i: int) -> int:
 	return (head + i) % LIMIT
+
+func _continuous(i: int, j: int) -> bool:
+	return resets[i] == resets[j] and frames[i].origin.distance_squared_to(frames[j].origin) < 225.0
 
 func record(car: Car, dt: float, position: int) -> void:
 	clock += dt
@@ -54,6 +65,14 @@ func record(car: Car, dt: float, position: int) -> void:
 		count -= 1
 	var slot := index(count)
 	frames[slot] = car.visual_xf()
+	steering[slot] = car.steer_vis
+	resets[slot] = car.teleports
+	travel[slot] = 0.0
+	if count > 0:
+		var last := index(count - 1)
+		travel[slot] = travel[last]
+		if _continuous(last, slot):
+			travel[slot] += (frames[slot].origin - frames[last].origin).dot(frames[last].basis.x)
 	times[slot] = clock
 	marks[slot] = pending
 	pending = 0
@@ -66,8 +85,9 @@ func open(game) -> void:
 	game.ui.screen = "replay"
 	model = Node3D.new()
 	game.add_child(model)
-	var materials := Mats.car_mats(game.car.paint_i, game.car.info.id)
-	var parts := Car.build_vis(model, game.car.info, materials)
+	info = game.car.info
+	var materials := Mats.car_mats(game.car.paint_i, info.id)
+	parts = Car.build_vis(model, info, materials)
 	Car.style_body(parts.body, materials, game.car.kit)
 	parts.body.position.y = game.car.kit_lift
 	for node in [game.car.vis, game.car.blob, game.lap_ghost.model]:
@@ -93,6 +113,8 @@ func close(game) -> void:
 	model.queue_free()
 	camera = null
 	model = null
+	parts.clear()
+	info = {}
 	for node in hidden:
 		if is_instance_valid(node):
 			node.show()
@@ -125,11 +147,13 @@ func advance(dt: float) -> void:
 		cursor += 1
 	var i := index(cursor)
 	var j := index(mini(count-1, cursor+1))
-	var k := (time - times[i]) / maxf(0.001, times[j] - times[i])
+	var k := 0.0
 	var pose := frames[i]
-	if pose.origin.distance_squared_to(frames[j].origin) < 225.0:
+	if j != i and _continuous(i, j):
+		k = clampf((time - times[i]) / (times[j] - times[i]), 0.0, 1.0)
 		pose = pose.interpolate_with(frames[j], k)
 	model.global_transform = pose
+	Car.pose_playback_wheels(parts, info, lerpf(travel[i], travel[j], k), lerpf(steering[i], steering[j], k))
 	var center := pose.origin + Vector3.UP * 0.65
 	var forward := pose.basis.x.slide(Vector3.UP).normalized()
 	if forward.is_zero_approx():

@@ -472,6 +472,9 @@ static func style_body(body: MeshInstance3D, materials: Dictionary, code: int) -
 	for key in ["Tex_wheels", "Tex_wheel"]:
 		if materials.has(key):
 			materials[key].albedo_color = Color.WHITE if rim == 0 else materials.Rim.albedo_color
+	style_wing(body, code, materials.Paint, materials.Carbon)
+
+static func style_wing(body: MeshInstance3D, code: int, paint: Material, carbon: Material) -> void:
 	var wing := (code >> 2) & 3
 	var old := body.get_node_or_null("Aero")
 	if old != null:
@@ -493,13 +496,15 @@ static func style_body(body: MeshInstance3D, materials: Dictionary, code: int) -
 		piece.position = Vector3(0, height if side == 0 else height * 0.5, side * width * 0.27)
 		piece.rotation.z = deg_to_rad(-8.0 if side == 0 else 14.0)
 		piece.mesh = box
-		piece.material_override = materials.Carbon if side else materials.Paint
+		piece.material_override = carbon if side else paint
 		aero.add_child(piece)
 
 func apply_kit(code: int) -> void:
 	kit = clampi(code, 0, 1023)
 	kit_lift = KIT_LIFT[(kit >> 4) & 3]
 	style_body(body_mesh, mats, kit)
+	if _alpha_cx > 0.0 or _alpha_it > 0.0:
+		_alpha_apply()
 
 func set_car(i: int, paint: int) -> void:
 	repair_body()
@@ -587,6 +592,15 @@ static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Diction
 		pivots.append(pivot)
 		spins.append(spin)
 	return {"body": body, "pivots": pivots, "wheels": spins}
+
+# 纯显示车辆按时间对应的滚动距离摆轮，暂停和跳至事件不会积累自转误差。
+static func pose_playback_wheels(parts: Dictionary, info: Dictionary, travel: float, steer: float) -> void:
+	var front := -travel / maxf(info.get("rf", 0.32), 0.1)
+	var rear := -travel / maxf(info.get("rr", 0.34), 0.1)
+	for i in 4:
+		(parts.wheels[i] as Node3D).rotation.z = front if i < 2 else rear
+		if i < 2:
+			(parts.pivots[i] as Node3D).rotation.y = -steer
 
 static func apply_mats(mi: MeshInstance3D, m: Dictionary) -> void:
 	for s in mi.mesh.get_surface_count():
@@ -1089,7 +1103,18 @@ func chaos_slide(rate: float, sec: float) -> void:
 	drift_on = false
 	sim_free = false
 
-# 整车半透明（0 = 不透明）：GeometryInstance3D.transparency，不换材质。随机效果（cx_alpha）和道具幽灵（it_alpha）各记各的，取大的
+# 随机效果和道具幽灵取更高的透明度。Mobile 渲染器需要在车辆自己的材质上设置透明通道。
+static func fade_visuals(meshes: Array, materials: Dictionary, fade: float) -> void:
+	for mesh in meshes:
+		(mesh as MeshInstance3D).transparency = fade
+	if Gfx.fplus():
+		return
+	var mode := BaseMaterial3D.TRANSPARENCY_ALPHA if fade > 0.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
+	for key in materials:
+		var material: StandardMaterial3D = materials[key]
+		material.transparency = mode
+		material.albedo_color.a = 1.0 - fade
+
 func cx_alpha(a: float) -> void:
 	_alpha_cx = a
 	_alpha_apply()
@@ -1103,24 +1128,28 @@ func it_alpha(a: float) -> void:
 func _alpha_apply() -> void:
 	if vis == null:
 		return
-	var a := maxf(_alpha_cx, _alpha_it)
-	for n in vis.find_children("*", "MeshInstance3D", true, false):
-		(n as MeshInstance3D).transparency = a
+	fade_visuals(vis.find_children("*", "MeshInstance3D", true, false), mats, maxf(_alpha_cx, _alpha_it))
 
 # 彩虹车：直接改车漆材质的颜色（不建新材质）；cx_paint_reset 按当前漆色还原
+static func tint_body(materials: Dictionary, color: Color, top: Color) -> void:
+	if materials.has("Paint"):
+		var paint: StandardMaterial3D = materials.Paint
+		paint.albedo_color = Color(color, paint.albedo_color.a)
+	if materials.has("Tex_toppaint"):
+		var panel: StandardMaterial3D = materials.Tex_toppaint
+		panel.albedo_color = Color(top, panel.albedo_color.a)
+
+static func restore_body_color(materials: Dictionary, index: int) -> void:
+	if GameData.PAINTS.is_empty():
+		return
+	var c: Color = GameData.PAINTS[clampi(index, 0, GameData.PAINTS.size() - 1)][1]
+	tint_body(materials, c.linear_to_srgb(), Color(minf(1.0, c.r * 1.5 + 0.10), minf(1.0, c.g * 1.5 + 0.10), minf(1.0, c.b * 1.5 + 0.10)))
+
 func cx_paint(c: Color) -> void:
-	if mats.has("Paint"):
-		(mats["Paint"] as StandardMaterial3D).albedo_color = c
-	if mats.has("Tex_toppaint"):
-		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = c
+	tint_body(mats, c, c)
 
 func cx_paint_reset() -> void:
-	var pt: Array = GameData.PAINTS[clampi(paint_i, 0, GameData.PAINTS.size() - 1)]
-	var c: Color = pt[1]
-	if mats.has("Paint"):
-		(mats["Paint"] as StandardMaterial3D).albedo_color = c.linear_to_srgb()
-	if mats.has("Tex_toppaint"):
-		(mats["Tex_toppaint"] as StandardMaterial3D).albedo_color = Color(minf(1.0, c.r * 1.5 + 0.10), minf(1.0, c.g * 1.5 + 0.10), minf(1.0, c.b * 1.5 + 0.10))
+	restore_body_color(mats, paint_i)
 
 # ------------------------------------------------------------------ 物理
 static func accel_at(v_kmh: float, a: float, top: float) -> float:
