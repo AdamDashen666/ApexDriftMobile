@@ -476,6 +476,9 @@ static func style_body(body: MeshInstance3D, materials: Dictionary, code: int) -
 
 static func style_wing(body: MeshInstance3D, code: int, paint: Material, carbon: Material) -> void:
 	var wing := (code >> 2) & 3
+	var stock := body.get_node_or_null("GTWing") as MeshInstance3D
+	if stock != null:
+		stock.visible = wing == 0
 	var old := body.get_node_or_null("Aero")
 	if old != null:
 		body.remove_child(old)
@@ -573,6 +576,13 @@ static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Diction
 	body.mesh = src["Body"]
 	apply_mats(body, m)
 	parent.add_child(body)
+	# 独立的原厂尾翼随车身升降、侧倾和淡出。其他车型可只提供车身。
+	if src.has("GTWing"):
+		var stock := MeshInstance3D.new()
+		stock.name = "GTWing"
+		stock.mesh = src["GTWing"]
+		apply_mats(stock, m)
+		body.add_child(stock)
 	var pivots: Array[Node3D] = []
 	var spins: Array[Node3D] = []
 	var ws: Array = inf["wheels"]

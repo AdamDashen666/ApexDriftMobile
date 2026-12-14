@@ -294,6 +294,16 @@ func check_fade(root_node: Node3D, materials: Dictionary, expected: float) -> vo
 			var mode := BaseMaterial3D.TRANSPARENCY_ALPHA if expected > 0.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
 			check(item.transparency == mode and is_equal_approx(item.albedo_color.a, 1.0 - expected), "移动材质透明度")
 
+func check_wing(body: MeshInstance3D, car_id: String, code: int) -> void:
+	var stock := body.get_node_or_null("GTWing") as MeshInstance3D
+	var upgraded := (code & 12) != 0
+	check((stock != null) == (car_id == "HeroCar"), car_id + " 原厂尾翼部件")
+	if stock != null:
+		check(stock.visible != upgraded and stock.mesh != null, "原厂尾翼与改装翼互斥")
+		for surface in stock.mesh.get_surface_count():
+			check(stock.get_surface_override_material(surface) != null, "原厂尾翼材质")
+	check(body.has_node("Aero") == upgraded, car_id + " 改装尾翼跟随当前套件")
+
 func check_ghost_visuals() -> void:
 	var car: Car = game.car
 	var puppet := Puppet.new()
@@ -314,26 +324,39 @@ func check_ghost_visuals() -> void:
 	for index in GameData.cars.size():
 		info = GameData.cars[index]
 		puppet.set_car(info.id, 2, 341)
+		check_wing(puppet.body_mesh, info.id, 341)
 		puppet.it_alpha = 0.65
 		puppet.cx_look(1.0, false, 0.5)
 		puppet.cx_paint(Color.RED)
 		puppet.cx_paint_reset()
 		check_fade(puppet.vis, puppet.mats, 0.65)
 		puppet.set_car(info.id, 1, 682)
+		check_wing(puppet.body_mesh, info.id, 682)
 		check_fade(puppet.vis, puppet.mats, 0.65)
 		puppet.it_alpha = 0.0
 		check_fade(puppet.vis, puppet.mats, 0.5)
 		puppet.cx_look(1.0, false, 0.0)
 		check_fade(puppet.vis, puppet.mats, 0.0)
 		check(puppet.mats.Paint.albedo_color.is_equal_approx(GameData.PAINTS[1][1].linear_to_srgb()), "道具结束后还原漆色")
+		puppet.cx_look(1.0, true, 0.0)
+		puppet.set_car(info.id, 1, 12)
+		check(not puppet.body_mesh.is_visible_in_tree(), "隐身期间换装")
+		puppet.cx_look(1.0, false, 0.0)
+		check_wing(puppet.body_mesh, info.id, 12)
+		puppet.set_car(info.id, 1, 0)
+		check_wing(puppet.body_mesh, info.id, 0)
 		ghost._set_reference(game, info, data, 682)
 		ghost._rewind()
 		ghost.teleports = car.teleports
 		ghost.tick(car, 30.0, 300.0)
 		var parts: Dictionary = ghost._parts
+		check_wing(parts.body, info.id, 682)
 		check(is_instance_valid(ghost.model) and parts.body.has_node("Aero") and is_equal_approx(parts.body.position.y, 0.03)
 			and parts.wheels.size() == 4 and absf(parts.wheels[0].rotation.z) > 0.0001, "计时幽灵回放尾翼、车高和车轮滚动")
 		ghost._set_reference(game, info, data, 0)
+		check_wing(ghost._parts.body, info.id, 0)
+		for part in ghost.model.find_children("*", "MeshInstance3D", true, false):
+			check(part.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "计时幽灵尾翼不投影")
 		check(not ghost._parts.body.has_node("Aero") and ghost._parts.body.position.y == 0, "同车型新纪录使用新外观")
 		ghost.clear()
 	puppet.queue_free()
@@ -341,7 +364,12 @@ func check_ghost_visuals() -> void:
 	car.set_car(0, 2)
 	car.apply_kit(341)
 	car.it_alpha(0.65)
+	car.apply_kit(0)
+	check_wing(car.body_mesh, car.info.id, 0)
+	var stock := car.body_mesh.get_node_or_null("GTWing") as MeshInstance3D
+	check(stock != null and is_equal_approx(stock.transparency, 0.65), "透明期间还原原厂翼")
 	car.apply_kit(682)
+	check_wing(car.body_mesh, car.info.id, 682)
 	car.cx_paint(Color.GREEN)
 	check_fade(car.vis, car.mats, 0.65)
 	car.cx_paint_reset()
@@ -364,6 +392,7 @@ func check_ghost_visuals() -> void:
 	var before: int = replay.index(replay.count - 2)
 	check(replay.travel[last] == replay.travel[before], "回放短距离复位不累加虚假里程")
 	replay.open(game)
+	check_wing(replay.parts.body, car.info.id, car.kit)
 	replay.time = replay.times[last] - 0.02
 	replay.advance(0.0)
 	check(replay.model.global_position.is_equal_approx(replay.frames[before].origin)
