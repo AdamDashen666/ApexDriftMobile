@@ -1204,9 +1204,6 @@ func _hud_mode(x: float, auto_on: bool, net_on: bool, net_race: bool) -> float:
 		var bw := _tw(f_num, big, 40)
 		_txt(f_body, "本圈用时", Vector2(x + 24 + bw, 50), 11, Color(PAPER, 0.72))
 		_txt(f_num2, Score.fmt_lap(sc.lap_t), Vector2(x + 22 + bw, 73), 24, accent)
-		if main.lap_ghost.split > 0:
-			var diff: float = main.lap_ghost.delta
-			_txt(f_body, "幽灵分段  %+.2f s" % diff, Vector2(x + 6, 130), 17, Color(0.35,1,0.68) if diff <= 0 else Color(1,0.55,0.4))
 	var y := 94.0
 	_txt(f_body, la, Vector2(x + 4, y), 11, Color(PAPER, 0.72))
 	var law := _tw(f_body, la, 11)
@@ -1215,6 +1212,15 @@ func _hud_mode(x: float, auto_on: bool, net_on: bool, net_race: bool) -> float:
 	_txt(f_body, lb, Vector2(x2, y), 11, Color(PAPER, 0.72))
 	_txt(f_num2, vb, Vector2(x2 + 6 + _tw(f_body, lb, 11), y + 1), 16, PAPER)
 	var zy := 116.0
+	if race and not net_on and main.lap_ghost.has_delta:
+		var cs := roundi(main.lap_ghost.delta * 100.0)
+		var col := GREEN if cs < 0 else (Color(1, 0.55, 0.4) if cs > 0 else PAPER)
+		var label := "领先幽灵" if cs < 0 else ("落后幽灵" if cs > 0 else "追平幽灵")
+		var gap := Rect2(x + 6, zy - 4, 207, 34)
+		_skew(gap, Color(INK_DEEP, 0.78))
+		_txt(f_body, label, Vector2(gap.position.x + 12, zy + 19), 17, col)
+		_txt(f_num, "%.2f s" % (absi(cs) * 0.01), Vector2(gap.end.x - 12, zy + 20), 21, col, HORIZONTAL_ALIGNMENT_RIGHT)
+		zy += 43.0
 	# 联机竞速：名次（同 UE：在模式信息下面）
 	if net_race:
 		var rk: Array = net_rank_text()

@@ -25,6 +25,7 @@ func run() -> void:
 	Save.mode = 2
 	game.load_map(Save.map)
 	check_ghosts()
+	check_ghost_tracks()
 	check_weather()
 	await check_loading()
 	await check_warmup()
@@ -37,18 +38,55 @@ func run() -> void:
 
 func check_ghosts() -> void:
 	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
+	var ghost = game.lap_ghost
+	var series := PackedFloat32Array()
+	for pair in [[0,0], [2,10], [5,10], [9,30], [40,100]]:
+		series.append_array(PackedFloat32Array([pair[0], pair[1], 0,0,0, 0,0,0,1]))
+	check(ghost.valid(series, 40.0) and ghost.time_at(series, 10.0) == 2.0 and ghost.time_at(series, 20.0) == 7.0,
+		"重复距离首次到达和离开后的插值")
+	check(ghost.time_at(series, 0.0) == 0.0 and ghost.time_at(series, 100.0) == 40.0
+		and ghost.time_at(series, -1.0) < 0.0 and ghost.time_at(series, 101.0) < 0.0, "轨迹两端和越界")
+	series[10] = -1.0
+	check(not ghost.valid(series, 40.0), "距离倒退的轨迹应丢弃")
 	for seconds in [151.0, 140.0, 145.0, 149.0]:
 		Save.car = 0 if seconds in [151.0, 149.0] else 1
 		game.car.set_car(Save.car, 0)
 		game.start_race(false)
-		var ghost = game.lap_ghost
+		game.score.race_check(game.world.track, game.car, false)
+		check(not ghost.has_delta, "发车前不显示差值")
 		if seconds != 151.0:
 			check(ghost.model != null, "换车或复位后应能回放旧轨迹")
+		else:
+			check(ghost.reference.is_empty() and ghost.model == null, "无轨迹不生成幽灵车")
 		for i in 200:
 			ghost.tick(game.car, i * 0.5, i * 4.0)
 		if seconds == 140.0:
 			game.reset_car()
+			ghost.tick(game.car, 100.0, 320.0)
+			check(not ghost.has_delta and ghost.recording.is_empty(), "复位立刻撤下差值并放弃本圈录制")
+			ghost.tick(game.car, 100.5, 320.0)
+			check(not ghost.has_delta, "复位后停车等待时保持隐藏")
+			ghost.tick(game.car, 101.0, 325.0)
+			check(ghost.has_delta and ghost.recording.is_empty(), "复位后可重新对照，但本圈不能替换幽灵")
 		game._on_race_lap(seconds, 1)
+		check(not ghost.has_delta and ghost.cursor == 0, "跨圈撤下旧差值和播放游标")
+		if seconds == 151.0:
+			check(not ghost.reference.is_empty(), "第一圈完成即可追时")
+			check(ghost.recording.size() == ghost.STRIDE and ghost.recording[0] == 0 and ghost.recording[1] == 0, "跨圈从零时刻重新录制")
+			ghost.tick(game.car, 0.5, -1.0, false)
+			check(not ghost.has_delta, "尚未过发车门")
+			ghost.tick(game.car, 2.0, 20.0)
+			check(ghost.has_delta and is_equal_approx(ghost.delta, -0.5), "前 250 米内即可显示领先")
+			ghost.tick(game.car, 3.5, 24.0)
+			check(ghost.has_delta and is_equal_approx(ghost.delta, 0.5), "同一区段差值实时更新")
+			ghost.tick(game.car, 4.0, 20.0)
+			check(not ghost.has_delta, "倒退时隐藏差值")
+			ghost.tick(game.car, 5.0, 25.0, true, false)
+			check(not ghost.has_delta, "错过检查点不显示差值")
+			ghost.tick(game.car, 6.0, 30.0)
+			check(ghost.has_delta and is_equal_approx(ghost.delta, 2.25), "回正后从实际位置重新插值")
+			ghost.tick(game.car, 160.0, 350.0)
+			check(ghost.has_delta and not ghost.model.visible, "幽灵冲线后仍能对比时间")
 		game._commit_records(true)
 		game.goto_menu()
 		Save.ghosts = {}
@@ -63,6 +101,61 @@ func check_ghosts() -> void:
 			Save.ghosts[MAP] = trace.samples
 			Save.store()
 			Save.load_cfg()
+	var saved: Dictionary = Save.ghosts[MAP].duplicate(true)
+	Save.ghosts[MAP].samples[-ghost.STRIDE+1] += 50.0
+	game.start_race(false)
+	check(ghost.reference.is_empty() and ghost.model == null, "路线长度变化丢弃旧轨迹")
+	ghost.recording.resize((ghost.MAX_SAMPLES - 1) * ghost.STRIDE)
+	ghost.tick(game.car, 910.0, 300.0)
+	check(ghost.recording.is_empty(), "采样超限放弃本圈")
+	game._on_race_lap(920.0, 2)
+	check(ghost.candidate.is_empty() and ghost.recording.size() == ghost.STRIDE, "超限后下一圈重新录制")
+	ghost.tick(game.car, 30.0, 250.0)
+	game._on_race_lap(160.0, 3)
+	check(not ghost.candidate.is_empty() and ghost.model == null and ghost.recording.is_empty(), "末圈只更新成绩和轨迹")
+	ghost.clear()
+	game.goto_menu()
+	Save.ghosts[MAP] = saved
+	Save.ghosts[MAP].spline_m += 25.0
+	game.start_race(false)
+	check(ghost.reference.is_empty(), "门间距相同但赛道长度变化也丢弃旧轨迹")
+	game.goto_menu()
+	Save.ghosts[MAP].spline_m -= 25.0
+
+func check_ghost_tracks() -> void:
+	var ghost = game.lap_ghost
+	for info in GameData.MAPS:
+		var id := String(info.get("id", ""))
+		var layout := Checkpoints.for_map(id, null)
+		if layout == null or layout.k < 2:
+			continue
+		var track := Track.new()
+		track.setup(GameData._json("res://assets/maps/%s/map.json" % id))
+		var cp := Checkpoints.for_map(id, track)
+		track.cp = cp
+		var race := RaceGates.new()
+		race.begin(cp, track.point(cp.gs[0] - 10.0, 0.0), 0)
+		var previous := 0.0
+		var old_m := 0.0
+		var old := PackedFloat32Array()
+		var forward := true
+		for offset in range(-8, int(track.length), 4):
+			var s := fposmod(cp.gs[0] + offset, track.length)
+			var p := track.point(s, 0.0)
+			race.step(p, 0, true)
+			if offset > 0:
+				var meters: float = ghost.lap_meters(cp, s, race.last == 0)
+				forward = forward and meters > previous
+				previous = meters
+			old_m = maxf(old_m, race.progress(1))
+			old.append_array(PackedFloat32Array([(offset + 8) * 0.05, old_m, p.x,p.y,p.z, 0,0,0,1]))
+		check(forward, id + " 全程正向过弯时追时里程递增")
+		var duration := (track.length + 8.0) * 0.05
+		old.append_array(PackedFloat32Array([duration, cp.route_m, 0,0,0, 0,0,0,1]))
+		var updated: PackedFloat32Array = ghost._reindex_legacy(track, old)
+		var mid := cp.s_to_prog(cp.gs[0] + track.length * 0.5, 1)
+		check(ghost.valid(updated, duration) and absf(ghost.time_at(updated, mid) - (duration + 0.4) * 0.5) < 0.25,
+			id + " 旧档按世界坐标恢复弯道里程")
 
 func open_room(map_id: String) -> void:
 	var net: Net = game.net

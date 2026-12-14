@@ -486,7 +486,8 @@ func _physics_process(dt: float) -> void:
 			if not net_done or not net_on():
 				replay.record(car, dt, int(net._player(net.slot).get("rank", 0)) if net_on() else 0)
 			if solo_race() and score.race.on and not score.finished:
-				lap_ghost.tick(car, score.lap_t, score.progress_m(world.track) - (score.lap - 1) * score.route_len(world.track))
+				var meters := lap_ghost.lap_meters(score.race.cp, score.last_s, score.race.last == 0) if score.race.started else 0.0
+				lap_ghost.tick(car, score.lap_t, meters, score.race.started, not score.wrong and not score.race.miss)
 			if car.auto != null:
 				# 卡住（开跑 4 秒后车速 < 3 m/s 持续 2.5 秒）：中断回起点（同 UE ApexAutoRun）
 				auto_stuck = auto_stuck + dt if (car.auto.t > 4.0 and car.speed < 3.0) else 0.0
@@ -592,9 +593,9 @@ func _commit_records(finished: bool) -> int:
 func best_race_lap() -> float:
 	return race_best if score.has_signal("race_lap") else score.best_lap
 
-func _on_race_lap(sec: float, _lap_no: int) -> void:
+func _on_race_lap(sec: float, lap_no: int) -> void:
 	if solo_race():
-		lap_ghost.lap(car, sec, score.route_len(world.track))
+		lap_ghost.lap(car, sec, score.route_len(world.track), lap_no < score.laps_total)
 	if sec > 0.0 and (race_best <= 0.0 or sec < race_best):
 		race_best = sec
 
@@ -6091,6 +6092,10 @@ func _uishots(dir: String) -> void:
 		await _training_shots(dir)
 		get_tree().quit(0)
 		return
+	if "--ghost-shots" in OS.get_cmdline_user_args():
+		var passed := await _ghost_shots(dir)
+		get_tree().quit(0 if passed else 1)
+		return
 	ui.begin_loading(1)
 	await _cap(dir, "ui_loading", 4)
 	load_map(0)
@@ -6281,6 +6286,35 @@ func _uishots(dir: String) -> void:
 	Save.car = car0
 	car.set_car(Save.car, int(Save.paints[Save.car]))
 	get_tree().quit(0)
+
+# 记录真实的起步路段并补一个测试终点，随后用两种起步时间重跑同一路段。
+func _ghost_shots(dir: String) -> bool:
+	load_map(GameData.map_index("KuroshioCircuit"))
+	goto_menu()
+	Save.mode = 2
+	for delay in [0.8, 0.0, 1.6]:
+		start_race(false)
+		st = St.PLAY
+		count = 0.0
+		car.locked = false
+		await hold(delay, 0, 0, 0, false)
+		await _drive_track(6.5 if delay == 0.8 else 5.0)
+		if delay == 0.8:
+			lap_ghost.lap(car, 150.0, score.route_len(world.track), false)
+			if not lap_ghost.save_candidate(car.info.id):
+				return false
+		else:
+			ui.zone_main = "鸟居发夹"
+			ui.zone_sub = "DRIFT ZONE"
+			ui.zone_key = score.zone
+			ui.zone_t = 0.6
+			await _cap(dir, "ui_ghost_ahead" if delay == 0.0 else "ui_ghost_behind", 3)
+			var meters := lap_ghost.lap_meters(score.race.cp, score.last_s, score.race.last == 0)
+			print("[GHOST] ", meters, " m, ", lap_ghost.delta, " s")
+			if not lap_ghost.has_delta or absf(lap_ghost.delta - (delay - 0.8)) > 0.05:
+				return false
+		goto_menu()
+	return true
 
 func _training_shots(dir: String) -> void:
 	load_map(GameData.map_index("TrainingPark"))
