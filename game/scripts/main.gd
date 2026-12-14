@@ -39,6 +39,7 @@ var race_best := 0.0         # 这一局三圈竞速拿到的最快圈（秒，r
 const REC_SCORE := 1         # 一局刷新了哪些纪录（同 UE ApexRecordFlags）
 const REC_SINGLE := 2
 const REC_LAP := 4
+const REC_SAVE_FAILED := 8
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -352,6 +353,7 @@ func goto_menu() -> void:
 	replay.close(self)
 	replay.reset()
 	lap_ghost.clear()
+	ui.result = {}
 	st = St.MENU
 	ui.screen = "menu"
 	car.locked = true
@@ -369,6 +371,7 @@ func goto_menu() -> void:
 func start_race(auto: bool) -> void:
 	replay.close(self)
 	replay.reset()
+	ui.result = {}
 	# 一局中途重开 / 换成自动漂移：先把这一局的纪录写了（同 UE StartRaceSession → CommitSessionRecord）
 	if (st == St.COUNT or st == St.PLAY or st == St.PAUSE) and not net_on():
 		score.bank()
@@ -568,6 +571,10 @@ func _commit_records(finished: bool) -> int:
 		return 0
 	if not score.verify():
 		return 0
+	# 每次只替换相应字典项，浅拷贝即可在写盘失败时还原旧纪录和轨迹。
+	var previous_best := Save.best.duplicate()
+	var previous_meta := Save.best_meta.duplicate()
+	var previous_ghosts := Save.ghosts.duplicate()
 	var flags := 0
 	var mi := Save.map
 	if cur_mode == 0 and score.total > 0 and Save.record(GameData.rec_key(mi, "0"), float(score.total), false, false):
@@ -587,9 +594,14 @@ func _commit_records(finished: bool) -> int:
 	var local_lap: bool = cur_mode == 2 and not net_placed and lap_ghost.map_id == world.map_id and world.map_id == GameData.MAPS[mi].id
 	var new_ghost := local_lap and lap_ghost.save_candidate(car.info.id)
 	var laps := lap_ghost.pending_laps if local_lap else {}
-	if new_ghost or flags != 0 or score.peak > 0.0 or training.changed or not laps.is_empty():
+	if new_ghost or flags != 0 or score.peak > 0.0 or score.max_mult > 1.0 or training.changed or not laps.is_empty():
 		if not Save.store_with_tuning_laps(laps):
-			ui.show_toast("本局成绩保存失败，请检查存储空间")
+			Save.best = previous_best
+			Save.best_meta = previous_meta
+			Save.ghosts = previous_ghosts
+			if not finished:
+				ui.show_toast("本局成绩保存失败，请检查存储空间")
+			return REC_SAVE_FAILED
 	return flags
 
 # 这一局竞速的最快圈：有 Score.race_lap 信号（race-godot 的检查点计圈）就用它报的圈，没有就用 score.best_lap
@@ -609,13 +621,15 @@ func _finish() -> void:
 	cam.look_back = false
 	var flags := _commit_records(true)
 	training.clear()
+	var splits := lap_ghost.take_splits()
 	lap_ghost.clear()
 	# 本机裁判判了无效 / 本机自检发现修改：这一局不写纪录，结算界面写上原因（规格13 §3.1）
 	var why := Referee.session_void
 	if why == "" and Guard.tampered != "":
 		why = Referee.tamper_reason()
 	ui.result = {"total": score.total, "best": score.best, "peak": score.peak, "combo": score.max_mult, "time": score.time, "lap": best_race_lap(),
-		"laps": score.laps_total, "mode": cur_mode, "map": Save.map, "flags": flags, "record": flags != 0, "void": why}
+		"laps": score.laps_total, "splits": splits, "mode": cur_mode, "map": Save.map, "flags": flags,
+		"record": (flags & (REC_SCORE | REC_SINGLE | REC_LAP)) != 0, "void": why}
 	ui.result_t = 0.0
 	ui.screen = "result"
 	car.locked = true

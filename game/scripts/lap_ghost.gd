@@ -3,11 +3,13 @@ extends RefCounted
 # 每 100 ms 记录一次。车模按时间回放，追时按当前路线米数插值。
 const STRIDE := 9
 const MAX_SAMPLES := 9000
+enum Trace { CLEAN, RESET, INCOMPLETE }
 var model: Node3D
 var reference := PackedFloat32Array()
 var recording := PackedFloat32Array()
 var candidate := PackedFloat32Array()
 var pending_laps := {}
+var splits: Array[Dictionary] = []
 var _timed_model := ""
 var _slot := 0
 var _assist := 0
@@ -19,7 +21,7 @@ var has_delta := false
 var delta := 0.0
 var map_id := ""
 var _previous_m := -1.0
-var _clean_lap := true
+var _trace := Trace.CLEAN
 var _saved_duration := INF
 var _model_id := ""
 var _spline_m := 0.0
@@ -41,8 +43,9 @@ func clear() -> void:
 	recording = PackedFloat32Array()
 	candidate = PackedFloat32Array()
 	pending_laps.clear()
+	splits.clear()
 	_timed_model = ""
-	_clean_lap = true
+	_trace = Trace.CLEAN
 	_saved_duration = INF
 	_model_id = ""
 	_spline_m = 0.0
@@ -134,8 +137,8 @@ func save_candidate(car_id: String) -> bool:
 	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
 	if not Referee.record_ok(key, candidate[-STRIDE], {"car": car_id}):
 		return false
+	# _saved_duration 只代表开局读到的旧档，写盘失败后仍能提交本局轨迹。
 	Save.ghosts[map_id] = {"car": car_id, "samples": candidate, "spline_m": _spline_m}
-	_saved_duration = candidate[-STRIDE]
 	return true
 
 static func valid(data: PackedFloat32Array, duration: float) -> bool:
@@ -174,8 +177,6 @@ func _same_setup(car: Car) -> bool:
 	return _timed_model == car.info.id and _slot == Save.tuning_slot(_timed_model) and _assist == car.assist and _manual == car.manual
 
 func _record_tuning_lap(car: Car, sec: float) -> void:
-	if not _same_setup(car) or _assist != Save.assist or _manual != Save.manual or _points != Save.tune_for(car.info, _slot):
-		return
 	var key := Save.tuning_lap_key(map_id, _timed_model, _slot)
 	var best := Save.tuning_lap_for(map_id, car.info, _slot)
 	if pending_laps.has(key) and pending_laps[key].points == _points:
@@ -184,23 +185,45 @@ func _record_tuning_lap(car: Car, sec: float) -> void:
 		pending_laps[key] = {"points": _points, "seconds": sec}
 
 func lap(car: Car, sec: float, length: float, more_laps: bool) -> void:
-	if _clean_lap and car.teleports == teleports and recording.size() >= 2 * STRIDE:
+	if car.teleports != teleports:
+		_trace = Trace.RESET
+	var changed := not _same_setup(car) or _assist != Save.assist or _manual != Save.manual or _points != Save.tune_for(car.info, _slot)
+	if _trace == Trace.CLEAN and recording.size() < 2 * STRIDE:
+		_trace = Trace.INCOMPLETE
+	if _trace == Trace.CLEAN:
 		sample(car, sec, length)
 		var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
-		if valid(recording, sec) and absf(recording[-STRIDE+1] - length) <= 1.0 and Referee.record_ok(key, sec, {"car": car.info.id}):
+		if not valid(recording, sec) or absf(recording[-STRIDE+1] - length) > 1.0 or not Referee.record_ok(key, sec, {"car": car.info.id}):
+			_trace = Trace.INCOMPLETE
+	splits.append({"seconds": sec, "slot": _slot, "trace": _trace, "changed": changed, "gap_cs": -1})
+	if _trace == Trace.CLEAN:
+		if not changed:
 			_record_tuning_lap(car, sec)
-			if candidate.is_empty() or sec < candidate[-STRIDE]:
-				candidate = recording
-				# 当局完整快圈立即可追，落盘仍走结算原有的成绩校验。
-				if more_laps and sec < _saved_duration:
-					_set_reference(car.get_parent(), car.info, candidate)
+		if candidate.is_empty() or sec < candidate[-STRIDE]:
+			candidate = recording
+			# 当局完整快圈立即可追，落盘仍走结算原有的成绩校验。
+			if more_laps and sec < _saved_duration:
+				_set_reference(car.get_parent(), car.info, candidate)
 	recording = PackedFloat32Array()
 	if more_laps:
 		_begin_timed_lap(car)
 		sample(car, 0.0, 0.0)
 	teleports = car.teleports
-	_clean_lap = true
+	_trace = Trace.CLEAN
 	_rewind()
+
+# 交给结算页保留，回放结束仍能查看。按屏幕所示的百分秒相减，避免差一位。
+func take_splits() -> Array[Dictionary]:
+	var results := splits
+	splits = []
+	var best := INF
+	for entry in results:
+		if entry.trace == Trace.CLEAN and not entry.changed:
+			best = minf(best, entry.seconds)
+	for entry in results:
+		if entry.trace == Trace.CLEAN and not entry.changed:
+			entry.gap_cs = floori(entry.seconds * 100.0) - floori(best * 100.0)
+	return results
 
 # 距离允许出现平台。恰好落在平台取首次到达，离开平台后使用最后一次离开的时间。
 static func time_at(data: PackedFloat32Array, meters: float) -> float:
@@ -225,15 +248,15 @@ func tick(car: Car, sec: float, meters: float, started := true, on_route := true
 		_timed_model = ""
 	if car.teleports != teleports:
 		teleports = car.teleports
-		_clean_lap = false
+		_trace = Trace.RESET
 		recording.clear()
 		_rewind()
 		_previous_m = meters
 		return
-	if _clean_lap and (recording.is_empty() or sec >= recording[-STRIDE] + 0.1):
+	if _trace == Trace.CLEAN and (recording.is_empty() or sec >= recording[-STRIDE] + 0.1):
 		# 为冲线保留最后一个样本，长时间停车导致超限时丢弃这一圈。
 		if recording.size() >= STRIDE * (MAX_SAMPLES - 1):
-			_clean_lap = false
+			_trace = Trace.INCOMPLETE
 			recording.clear()
 		else:
 			sample(car, sec, meters)

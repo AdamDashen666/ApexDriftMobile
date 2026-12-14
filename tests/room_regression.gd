@@ -29,6 +29,7 @@ func run() -> void:
 	check_ghosts()
 	check_ghost_tracks()
 	check_tuning_laps()
+	check_race_results()
 	check_room_garage()
 	check_weather()
 	await check_loading()
@@ -224,6 +225,63 @@ func check_tuning_laps() -> void:
 		Save.tuning_laps[key] = {"points": saved.points, "seconds": invalid}
 		check(Save.tuning_lap_for(MAP, factory, 1) == 0.0, "忽略损坏圈速 %s" % [invalid])
 	Save.tuning_laps[key] = saved
+
+func check_race_results() -> void:
+	var ghost = game.lap_ghost
+	var factory: Dictionary = GameData.cars[0]
+	var key := GameData.rec_key(Save.map, GameData.LAP_KEY)
+	var previous_best: Dictionary = Save.best.duplicate()
+	var previous_meta: Dictionary = Save.best_meta.duplicate()
+	var previous_ghost: Dictionary = Save.ghosts[MAP]
+	var previous_tune := Save.tuning_lap_for(MAP, factory, 1)
+	game.start_race(false)
+	game.score.race_check(game.world.track, game.car, false)
+	for i in 3:
+		ghost.tick(game.car, 1.0, 2.0)
+		ghost.tick(game.car, 20.0, 250.0)
+		if i == 1:
+			game.reset_car()
+		game.replay.record(game.car, 0.1, 0)
+		game._on_race_lap([139.018, 130.5, 136.751][i], i + 1)
+	var path := Save.path
+	Save.path = "user://missing-dir/result.cfg"
+	game.ui.toast = ""
+	game._finish()
+	Save.path = path
+	var result: Dictionary = game.ui.result
+	var laps: Array = result.get("splits", [])
+	check(result.flags == game.REC_SAVE_FAILED and not result.record and result.lap == 130.5 and game.ui.toast.is_empty(),
+		"写盘失败仍显示单局成绩，撤下新纪录，避免重复提示遮挡按钮")
+	check(Save.best == previous_best and Save.best_meta == previous_meta and Save.ghosts[MAP] == previous_ghost
+		and Save.tuning_lap_for(MAP, factory, 1) == previous_tune, "写盘失败时回退全部纪录和轨迹")
+	check(ghost.splits.is_empty() and laps.size() == 3 and laps[0].slot == 1 and laps[0].gap_cs == 226
+		and laps[1].trace == ghost.Trace.RESET and laps[1].gap_cs == -1 and laps[2].gap_cs == 0, "逐圈实测、显示精度、冲线同帧复位")
+	game._on_action("replay")
+	check(game.ui.screen == "replay", "从结算进入精彩回放")
+	game._on_action("replay_exit")
+	check(game.ui.screen == "result" and game.ui.result.splits == laps, "回放返回保留分圈和保存状态")
+	game._on_action("restart")
+	check(game.ui.result.is_empty() and ghost.splits.is_empty(), "再来一次清空分圈")
+	game.score.race_check(game.world.track, game.car, false)
+	game._on_race_lap(180.0, 1)
+	game.car.manual = not Save.manual
+	ghost.tick(game.car, 10.0, 180.0)
+	game.car.manual = Save.manual
+	game._on_race_lap(170.0, 2)
+	game.reset_car()
+	ghost.tick(game.car, 10.0, 150.0)
+	game.car.manual = not Save.manual
+	game._on_race_lap(175.0, 3)
+	game.car.manual = Save.manual
+	game._finish()
+	laps = game.ui.result.splits
+	check(laps.size() == 3 and laps[0].trace == ghost.Trace.INCOMPLETE and laps[1].changed and laps[2].changed
+		and laps[2].trace == ghost.Trace.RESET and laps.all(func(lap): return lap.gap_cs == -1), "三圈均无效、设置切回、组合原因")
+	game._on_action("menu")
+	check(game.ui.result.is_empty() and Save.best[key] == previous_best[key], "返回菜单清空分圈，失败的成绩不会在后续写盘")
+	Save.load_cfg()
+	check(Save.best[key] == previous_best[key] and Save.ghosts[MAP].samples[-ghost.STRIDE] == previous_ghost.samples[-ghost.STRIDE],
+		"后续存档仍可读取原始纪录")
 
 func open_room(map_id: String) -> void:
 	var net: Net = game.net

@@ -2702,6 +2702,26 @@ func _grade(r: Dictionary) -> String:
 		return "B"
 	return "C"
 
+func _draw_splits(splits: Array, x: float, width: float) -> void:
+	var col := (width - 24.0) / 3.0
+	var fade := _ease_out((result_t - 0.9) / 0.4)
+	for i in mini(splits.size(), 3):
+		var lap: Dictionary = splits[i]
+		var rect := Rect2(x + i * (col + 12.0), 394.0, col, 72.0)
+		var status := "轨迹无效"
+		var tint := Color(1, 0.68, 0.53)
+		if lap.gap_cs >= 0:
+			status = "实测最快" if lap.gap_cs == 0 else "+%.2f 秒" % (lap.gap_cs * 0.01)
+			tint = Color(0.62, 0.89, 0.76) if lap.gap_cs == 0 else PAPER
+		elif lap.trace == main.lap_ghost.Trace.RESET:
+			status = "复位 · 改设置" if lap.changed else "已复位"
+		elif lap.changed:
+			status = "设置变更"
+		_skew(rect, Color(PAPER, 0.06 * fade))
+		_txt(f_body, "第 %d 圈 · 方案 %s" % [i + 1, CarTune.SLOTS[lap.slot]], rect.position + Vector2(20, 24), 15, Color(PAPER, 0.78 * fade))
+		_txt_fit(f_num, Score.fmt_lap(lap.seconds), rect.position + Vector2(16, 58), 32, col * 0.48, Color(PAPER, fade))
+		_txt_fit(f_zh, status, rect.position + Vector2(col - 20, 56), 19, col * 0.52 - 40, Color(tint, fade), HORIZONTAL_ALIGNMENT_RIGHT)
+
 func _draw_result() -> void:
 	var w := size.x
 	var h := size.y
@@ -2738,6 +2758,8 @@ func _draw_result() -> void:
 	var why := String(r.get("void", ""))
 	if why != "":
 		_txt(f_zh, "本次成绩不计入纪录：" + why, Vector2(x0 + 2, 146), 18, Color(1, 0.45, 0.32))
+	elif flags & main.REC_SAVE_FAILED:
+		_txt(f_zh, "本局成绩保存失败，请检查存储空间", Vector2(x0 + 2, 146), 18, Color(1, 0.45, 0.32))
 	_txt(f_body, "总得分", Vector2(x0 + 2, 174), 14, Color(PAPER, 0.75))
 	var shown := float(r.get("total", 0)) * _ease_out((result_t - 0.45) / 1.5)
 	var ss := Score.fmt_num(int(shown))
@@ -2768,9 +2790,11 @@ func _draw_result() -> void:
 			var tg := Rect2(c.end.x - 70, c.position.y - 12, 64, 24)
 			_skew(tg, GOLD)
 			_txt(f_zh, "新纪录", tg.get_center() + Vector2(0, 6), 15, INK, HORIZONTAL_ALIGNMENT_CENTER)
+	if mode == 2:
+		_draw_splits(r.get("splits", []), x0 + 8, cw * 5 + 48)
 	var by := h - 104 - safe_b
 	if main.replay.count >= 2:
-		_btn("replay", "精彩回放", Rect2(w-safe_r-185, safe_t+28, 160, 44), false, 20)
+		_btn("replay", "精彩回放", Rect2(w-safe_r-185, 28, 160, 44), false, 20)
 	_primary_btn("restart", "再来一次", "", Rect2(x0 + 6, by, 250, 64), 32)
 	_ghost_btn("res_map", "换赛道", Rect2(x0 + 280, by + 8, 170, 50), "map")
 	_ghost_btn("menu", "返回主菜单", Rect2(x0 + 470, by + 8, 200, 50), "home")
