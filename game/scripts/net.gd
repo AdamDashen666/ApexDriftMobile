@@ -1192,7 +1192,6 @@ func host_start() -> bool:
 	for p in room["players"]:
 		if config.car != "":
 			p.car = Rules.assign_car(config.car)
-		p["loaded"] = ""
 		p["finish_ms"] = -1
 		p["best_ms"] = -1
 		p["drift"] = 0
@@ -1200,7 +1199,6 @@ func host_start() -> bool:
 		p["dnf"] = false
 	for s in peers:
 		peers[s]["car"] = {}
-	local["loaded"] = ""
 	clear_result()
 	_item_seen.clear()
 	item_in.clear()
@@ -1233,6 +1231,8 @@ func _set_phase(ph: String) -> void:
 		"lobby", "loading":
 			for p in room["players"]:
 				p.erase("spectator")
+				p["loaded"] = ""
+			local["loaded"] = ""
 			zipline_uses.clear()
 			go_time = 0.0
 			end_time = 0.0
@@ -1511,11 +1511,12 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 	peers[s]["prank_v1"] = bool(j.get("prank_v1", false))
 	peers[s]["rules_v1"] = bool(j.get("rules_v1", false))
 	var car_id := String(j.get("car", "HeroCar"))
-	if phase() != "lobby" and rules().car != "":
+	var spectator: bool = room["mode"] == "race" and phase() != "lobby"
+	if not spectator and phase() != "lobby" and rules().car != "":
 		car_id = Rules.assign_car(rules().car)
 	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": car_id, "paint": int(j.get("paint", 0)), "kit": clampi(int(j.get("kit", 0)), 0, 1023),
 		"plat": String(j.get("plat", "")), "ready": false, "loaded": "", "ping": 0, "finish_ms": -1, "best_ms": -1, "drift": 0, "rank": 0, "dnf": false, "flag": 0,
-		"spectator": room["mode"] == "race" and phase() != "lobby"})
+		"spectator": spectator})
 	room["players"].sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
 	# room：客户端核对（局域网：和 ROOM 摘要的房间号对不上 = 这个地址上换了一个房间）；中转模式没有 ROOM 摘要，客户端直接用它
 	_send_json(ip, p, JOIN_RESULT, {"ok": true, "slot": s, "token": tok, "hn": hn, "room": room["room"]}, Guard.k0())

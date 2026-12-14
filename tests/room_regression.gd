@@ -26,6 +26,7 @@ func run() -> void:
 	game.load_map(Save.map)
 	check_ghosts()
 	check_ghost_tracks()
+	check_room_garage()
 	check_weather()
 	await check_loading()
 	await check_warmup()
@@ -166,6 +167,47 @@ func open_room(map_id: String) -> void:
 	check(net.host_change_rule(5, -1) == "", "指定最后一个车型")
 	check(net.host_start(), "启动房间")
 	game._tick_net(0.016)
+
+func check_room_garage() -> void:
+	var net: Net = game.net
+	var own: Dictionary = GameData.cars[0]
+	var assigned: Dictionary = GameData.cars[-1]
+	Save.car = 0
+	Save.paints[0] = 3
+	Save.paints[-1] = 5
+	var drafts := Save.tuning_set_for(own)
+	drafts[1] = {"points": [-4,4,0,0,0,0], "kit": 341}
+	check(Save.save_tuning_set(own, drafts, 1), "保存个人车 B")
+	drafts = Save.tuning_set_for(assigned)
+	drafts[2] = {"points": [-5,0,5,0,0,0], "kit": 682}
+	check(Save.save_tuning_set(assigned, drafts, 2), "保存指定车 C")
+	game.car.set_car(0, 3)
+	open_room(MAP)
+	net._host_sync_self()
+	var me := net._player(0)
+	check(game.car.info.id == assigned.id and game.car.paint_i == 5 and game.car.kit == 682, "指定车型加载自己的漆色和 C 套件")
+	check(is_equal_approx(game.car.performance.grip, assigned.grip * 1.05), "指定车型使用 C 性能")
+	check(me.car == assigned.id and me.paint == 5 and me.kit == 682, "房间资料同步实际参赛车辆")
+	check(Save.car == 0 and Save.tuning_slot(own.id) == 1 and Save.paints[0] == 3, "临时车型保留个人车库选择")
+	net.set_loaded(MAP)
+	net.room.players.append({"slot": 1, "loaded": MAP, "spectator": true})
+	net.host_return_lobby()
+	check(net.local.loaded == "" and net._player(1).loaded == "" and not net._player(1).get("spectator", false), "回大厅清空双方加载标记和观战身份")
+	net.room.players.pop_back()
+	game._tick_net(0.016)
+	net._host_sync_self()
+	check(me.car == own.id and me.paint == 3 and me.kit == 341, "大厅恢复个人资料")
+	check(game.car.info.id == own.id and game.car.paint_i == 3 and game.car.kit == 341
+		and is_equal_approx(game.car.performance.accel, own.accel * 1.04), "大厅恢复个人 B 和车漆")
+	check(net.host_change_rule(5, 1) == "" and net.host_start(), "解除车型限制后再次开赛")
+	game._tick_net(0.016)
+	check(game.car.info.id == own.id and game.car.kit == 341, "下一局自由选车使用原车")
+	game.car.set_paint(1)
+	game.car.apply_kit(0)
+	game.net_leave()
+	check(game.car.paint_i == 3 and game.car.kit == 341, "同车型退房也还原改装和漆色")
+	Save.load_cfg()
+	check(Save.car == 0 and Save.kit_for(own.id) == 341 and Save.kit_for(assigned.id) == 682, "重读存档车辆及两车方案独立")
 
 func check_lights(seconds: float, night: bool, enabled: bool) -> void:
 	var net: Net = game.net

@@ -1462,11 +1462,14 @@ func _relaysmoke() -> void:
 func net_on() -> bool:
 	return net != null and net.active()
 
-func _net_profile() -> void:
+func _net_profile(index := -1) -> void:
 	if Save.net_name == "":
 		Save.net_name = "车手%03d" % randi_range(100, 999)
 		Save.store()
-	net.set_profile(Save.net_name, String(GameData.cars[Save.car]["id"]), int(Save.paints[Save.car]), Save.kit_for(GameData.cars[Save.car].id))
+	if index < 0:
+		index = Save.car
+	var id := String(GameData.cars[index].id)
+	net.set_profile(Save.net_name, id, int(Save.paints[index]), Save.kit_for(id))
 
 func _lan_action(id: String, v: int) -> void:
 	match id:
@@ -1644,6 +1647,21 @@ func net_leave() -> void:
 	net.browse_again()
 	ui.screen = "lan"
 
+# 房间分配只在本局生效。对手收到的外观和自己实际驾驶的车使用同一个调校方案。
+func _apply_room_car(index: int) -> void:
+	var info: Dictionary = GameData.cars[index]
+	var paint := int(Save.paints[index])
+	if car.info.get("id") != info.id:
+		car.set_car(index, paint)
+	else:
+		if car.paint_i != paint:
+			car.set_paint(paint)
+		var kit := Save.kit_for(info.id)
+		if car.kit != kit:
+			car.apply_kit(kit)
+		car.performance = CarTune.new(info, Save.tune_for(info))
+	_net_profile(index)
+
 func _restore_room_car() -> void:
 	if world != null and loaded_map >= 0 and loaded_map < Save.weather.size() and (world.blend_sample >= 0 or world.weather_i != int(Save.weather[loaded_map])):
 		world.set_weather(int(Save.weather[loaded_map]))
@@ -1653,8 +1671,7 @@ func _restore_room_car() -> void:
 		return
 	car.room_gravity = 1.0
 	car.gravity_scale = 1.0
-	if car.info.get("id") != GameData.cars[Save.car].id:
-		car.set_car(Save.car, int(Save.paints[Save.car]))
+	_apply_room_car(Save.car)
 	_apply_lights()
 
 func _net_cleanup() -> void:
@@ -1721,7 +1738,6 @@ func _tick_net(dt: float) -> void:
 		net_was = true
 		net_seen = ""
 		net_race = -1
-	_net_profile()
 	var ph := net.phase()
 	var room: Dictionary = net.room
 	if watch_slot >= 0 and (ph in ["results", "lobby", "loading"] or not (net.spectating_round() or net_done)):
@@ -1741,6 +1757,8 @@ func _tick_net(dt: float) -> void:
 	if ph == "lobby":
 		if net_seen != "lobby" and net_seen != "":
 			_net_enter_room()
+		else:
+			_net_profile()
 	elif not net_loading:
 		var mi := GameData.map_index(String(room.get("map", "")), -1)
 		if mi < 0:
@@ -1763,14 +1781,18 @@ func _tick_net(dt: float) -> void:
 				_light_fx()
 			fx.wet = world.wx.wet
 		if not net_placed:
-			goto_menu()
 			var config := net.rules()
-			if config.car != "":
-				var chosen := String(net._player(net.slot).get("car", ""))
+			var index := Save.car
+			if config.car != "" and not net.spectating_round():
+				var me := net._player(net.slot)
+				if me.is_empty():
+					return
 				for i in GameData.cars.size():
-					if GameData.cars[i].id == chosen and car.info.id != chosen:
-						car.set_car(i, int(Save.paints[Save.car]))
-						car.apply_kit(Save.kit_for(GameData.cars[Save.car].id))
+					if GameData.cars[i].id == me.car:
+						index = i
+						break
+			goto_menu()
+			_apply_room_car(index)
 			_apply_lights()
 			car.room_gravity = Net.Rules.GRAVITY[config.gravity]
 			car.gravity_scale = car.room_gravity
