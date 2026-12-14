@@ -134,7 +134,7 @@ func set_car(id: String, p: int, code := 0) -> void:
 	paint = p
 	kit = code
 	kit_lift = Car.KIT_LIFT[(kit >> 4) & 3]
-	Car.style_body(body_mesh, mats, kit)
+	Car.style_body(body_mesh, info.id, mats, kit)
 	body_mesh.position.y = _body_lift + kit_lift
 	if _cx_alpha > 0.0 or it_alpha > 0.0:
 		_alpha_apply()

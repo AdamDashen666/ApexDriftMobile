@@ -134,7 +134,7 @@ func _set_reference(parent: Node, info: Dictionary, data: PackedFloat32Array, ki
 	glass.albedo_color = Color(0.2, 0.8, 1.0, 0.32)
 	glass.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_parts = Car.build_vis(model, info, {"Dark": glass})
-	Car.style_wing(_parts.body, kit, glass, glass)
+	Car.style_wing(_parts.body, info.id, kit, {"Dark": glass})
 	_parts.body.position.y = Car.KIT_LIFT[(kit >> 4) & 3]
 	for mesh in model.find_children("*", "MeshInstance3D", true, false):
 		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

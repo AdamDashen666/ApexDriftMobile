@@ -88,7 +88,7 @@ func open(game) -> void:
 	info = game.car.info
 	var materials := Mats.car_mats(game.car.paint_i, info.id)
 	parts = Car.build_vis(model, info, materials)
-	Car.style_body(parts.body, materials, game.car.kit)
+	Car.style_body(parts.body, info.id, materials, game.car.kit)
 	parts.body.position.y = game.car.kit_lift
 	for node in [game.car.vis, game.car.blob, game.lap_ghost.model]:
 		if is_instance_valid(node) and node.visible:

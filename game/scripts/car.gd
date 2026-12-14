@@ -466,46 +466,54 @@ const KIT_LIFT := [0.0, -0.02, 0.03, 0.06]
 var kit := 0
 var kit_lift := 0.0
 
-static func style_body(body: MeshInstance3D, materials: Dictionary, code: int) -> void:
+static func style_body(body: MeshInstance3D, car_id: String, materials: Dictionary, code: int) -> void:
 	var rim := code & 3
 	materials.Rim.albedo_color = [Color(0.16, 0.165, 0.175), Color(0.84, 0.86, 0.9), Color(0.75, 0.44, 0.19), Color(0.045, 0.045, 0.05)][rim]
 	for key in ["Tex_wheels", "Tex_wheel"]:
 		if materials.has(key):
 			materials[key].albedo_color = Color.WHITE if rim == 0 else materials.Rim.albedo_color
-	style_wing(body, code, materials.Paint, materials.Carbon)
+	style_wing(body, car_id, code, materials)
 
-static func style_wing(body: MeshInstance3D, code: int, paint: Material, carbon: Material) -> void:
+# 每种车型首次使用改装翼时读取三款网格。车漆和透明度由各辆车单独覆盖。
+static var _wings := {}
+
+static func _read_parts(path: String) -> Dictionary:
+	var scene := load(path) as PackedScene
+	var parts := {}
+	if scene != null:
+		var root := scene.instantiate()
+		for part in root.find_children("*", "MeshInstance3D", true, false):
+			parts[String(part.name)] = part.mesh
+		root.free()
+	return parts
+
+static func style_wing(body: MeshInstance3D, car_id: String, code: int, materials: Dictionary) -> void:
 	var wing := (code >> 2) & 3
 	var stock := body.get_node_or_null("GTWing") as MeshInstance3D
+	var aero := body.get_node_or_null("Aero") as MeshInstance3D
+	var selected: Mesh
+	if wing > 0:
+		if not _wings.has(car_id):
+			_wings[car_id] = _read_parts("res://assets/cars/aero/%s.glb" % car_id)
+		selected = _wings[car_id].get("Wing%d" % wing)
 	if stock != null:
-		stock.visible = wing == 0
-	var old := body.get_node_or_null("Aero")
-	if old != null:
-		body.remove_child(old)
-		old.queue_free()
-	if wing == 0:
+		stock.visible = selected == null
+	if selected == null:
+		if aero != null:
+			body.remove_child(aero)
+			aero.queue_free()
 		return
-	var aero := Node3D.new()
-	aero.name = "Aero"
-	body.add_child(aero)
-	var bounds := body.get_aabb()
-	var width: float = bounds.size.z * [0.0, 0.7, 0.88, 0.99][wing]
-	var height := bounds.size.y * (0.54 + 0.09 * wing)
-	aero.position = bounds.position + Vector3(bounds.size.x * 0.1, bounds.size.y * 0.38, bounds.size.z * 0.5)
-	for side in [0, -1, 1]:
-		var piece := MeshInstance3D.new()
-		var box := BoxMesh.new()
-		box.size = Vector3(0.22, 0.042, width) if side == 0 else Vector3(0.085, height, 0.034)
-		piece.position = Vector3(0, height if side == 0 else height * 0.5, side * width * 0.27)
-		piece.rotation.z = deg_to_rad(-8.0 if side == 0 else 14.0)
-		piece.mesh = box
-		piece.material_override = carbon if side else paint
-		aero.add_child(piece)
+	if aero == null:
+		aero = MeshInstance3D.new()
+		aero.name = "Aero"
+		body.add_child(aero)
+	aero.mesh = selected
+	apply_mats(aero, materials)
 
 func apply_kit(code: int) -> void:
 	kit = clampi(code, 0, 1023)
 	kit_lift = KIT_LIFT[(kit >> 4) & 3]
-	style_body(body_mesh, mats, kit)
+	style_body(body_mesh, info.id, mats, kit)
 	if _alpha_cx > 0.0 or _alpha_it > 0.0:
 		_alpha_apply()
 
@@ -566,12 +574,7 @@ void fragment() {
 
 # 车的外观（车身 + 四个轮子），本地车和联机傀儡车共用。返回 {body, pivots, wheels}
 static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Dictionary:
-	var scn: PackedScene = load("res://assets/cars/%s.glb" % inf["id"])
-	var root := scn.instantiate()
-	var src := {}
-	for n in root.find_children("*", "MeshInstance3D", true, false):
-		src[String(n.name)] = n.mesh
-	root.free()
+	var src := _read_parts("res://assets/cars/%s.glb" % inf["id"])
 	var body := MeshInstance3D.new()
 	body.mesh = src["Body"]
 	apply_mats(body, m)

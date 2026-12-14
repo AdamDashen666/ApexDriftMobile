@@ -286,7 +286,7 @@ func check_race_results() -> void:
 
 func check_fade(root_node: Node3D, materials: Dictionary, expected: float) -> void:
 	var meshes := root_node.find_children("*", "MeshInstance3D", true, false)
-	check(meshes.size() >= 8, "车身、轮胎和尾翼均存在")
+	check(meshes.size() >= 6, "车身、轮胎和尾翼均存在")
 	for part in meshes:
 		check(is_equal_approx(part.transparency, expected), "车身、轮胎和尾翼透明度一致")
 	if not Gfx.fplus():
@@ -302,7 +302,11 @@ func check_wing(body: MeshInstance3D, car_id: String, code: int) -> void:
 		check(stock.visible != upgraded and stock.mesh != null, "原厂尾翼与改装翼互斥")
 		for surface in stock.mesh.get_surface_count():
 			check(stock.get_surface_override_material(surface) != null, "原厂尾翼材质")
-	check(body.has_node("Aero") == upgraded, car_id + " 改装尾翼跟随当前套件")
+	var aero := body.get_node_or_null("Aero") as MeshInstance3D
+	check((aero != null) == upgraded, car_id + " 改装尾翼跟随当前套件")
+	if aero != null:
+		check(aero.visible and aero.mesh.get_surface_count() == 2, "改装翼面和支架使用分离的漆面与碳纤维")
+		check(aero.get_surface_override_material(0) != null and aero.get_surface_override_material(1) != null, "尾翼各材质随当前车辆")
 
 func check_ghost_visuals() -> void:
 	var car: Car = game.car
@@ -325,6 +329,7 @@ func check_ghost_visuals() -> void:
 		info = GameData.cars[index]
 		puppet.set_car(info.id, 2, 341)
 		check_wing(puppet.body_mesh, info.id, 341)
+		var short_width: float = puppet.body_mesh.get_node("Aero").get_aabb().size.z
 		puppet.it_alpha = 0.65
 		puppet.cx_look(1.0, false, 0.5)
 		puppet.cx_paint(Color.RED)
@@ -332,6 +337,7 @@ func check_ghost_visuals() -> void:
 		check_fade(puppet.vis, puppet.mats, 0.65)
 		puppet.set_car(info.id, 1, 682)
 		check_wing(puppet.body_mesh, info.id, 682)
+		var track_width: float = puppet.body_mesh.get_node("Aero").get_aabb().size.z
 		check_fade(puppet.vis, puppet.mats, 0.65)
 		puppet.it_alpha = 0.0
 		check_fade(puppet.vis, puppet.mats, 0.5)
@@ -343,6 +349,8 @@ func check_ghost_visuals() -> void:
 		check(not puppet.body_mesh.is_visible_in_tree(), "隐身期间换装")
 		puppet.cx_look(1.0, false, 0.0)
 		check_wing(puppet.body_mesh, info.id, 12)
+		var wide_width: float = puppet.body_mesh.get_node("Aero").get_aabb().size.z
+		check(1.0 < short_width and short_width < track_width and track_width < wide_width and wide_width < 2.3, info.id + " 三种翼宽和单位")
 		puppet.set_car(info.id, 1, 0)
 		check_wing(puppet.body_mesh, info.id, 0)
 		ghost._set_reference(game, info, data, 682)
