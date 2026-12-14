@@ -14,7 +14,7 @@ const BANNER_Y := 252.0       # 横幅文字基线（框 y −30 … +12）
 const WRONG_SHIFT := 76.0     # “方向错误”亮着时往下挪到它的框（y 226–290）下面
 const BANNER_STEP := 50.0     # 几条同时出现时的间距
 
-static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
+static func draw(ui: Ui, main: Node, w: float, h: float, item_area: Rect2, controls: Rect2) -> void:
 	# 横幅从 y 252 起往下排：“方向错误”（Ui._hud_wrong，y 226–290）亮着时整排挪到它下面，几条同时出现时依次往下错开，不叠
 	var by := BANNER_Y + (WRONG_SHIFT if ui.wrong_a > 0.02 else 0.0)
 	var area: RaceArea = main.get("area")
@@ -52,7 +52,7 @@ static func draw(ui: Ui, main: Node, w: float, h: float) -> void:
 			_banner(ui, "偏离赛道 · 复位回到赛道", Vector2(w * 0.5, by), Color(1.0, 0.62, 0.2))
 	var cam: Camera3D = main.get("cam")
 	if cam != null and rg.pos.is_finite():
-		_arrow(ui, cam, rg.next_pos(), rg.next_gap(), w, h)
+		_arrow(ui, cam, rg.next_pos(), rg.next_gap(), w, h, item_area, controls)
 
 static func _banner(ui: Ui, s: String, c: Vector2, col: Color) -> void:
 	var tw := ui.f_zh.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, 26).x
@@ -61,7 +61,7 @@ static func _banner(ui: Ui, s: String, c: Vector2, col: Color) -> void:
 	ui._txt(ui.f_zh, s, Vector2(c.x + 4.0, c.y), 26, col, HORIZONTAL_ALIGNMENT_CENTER)
 
 # 指向门（gp）的箭头：门在画面里就画在门上方（倒三角 + 距离），不在就贴着屏幕边、指向门的方向
-static func _arrow(ui: Ui, cam: Camera3D, gp: Vector3, dist: float, w: float, h: float) -> void:
+static func _arrow(ui: Ui, cam: Camera3D, gp: Vector3, dist: float, w: float, h: float, item_area: Rect2, controls: Rect2) -> void:
 	if not gp.is_finite():
 		return
 	var vs := cam.get_viewport().get_visible_rect().size
@@ -71,7 +71,17 @@ static func _arrow(ui: Ui, cam: Camera3D, gp: Vector3, dist: float, w: float, h:
 	var sp := cam.unproject_position(tgt) * sk
 	var txt := "%d m" % int(round(dist))
 	var col := Color(ui.accent, 0.95)
-	if not behind and sp.x > EDGE and sp.x < w - EDGE and sp.y > EDGE and sp.y < h - EDGE:
+	# 预留倒三角、距离文字与触屏道具键的间距。目标被遮住时改用方向箭头。
+	var pad := maxf(48.0, ui._tw(ui.f_num2, txt, 20) * 0.5 + 8.0)
+	var x_min := maxf(EDGE, ui.safe_l + pad)
+	var x_max := minf(w - EDGE, w - ui.safe_r - pad)
+	var upper := item_area.grow(pad) if item_area.has_area() else Rect2()
+	var lower := controls.grow(pad) if controls.has_area() else Rect2()
+	var warning := ui.wrong_banner_rect()
+	if warning.has_area():
+		warning = warning.grow_individual(pad + 34.0, 54.0, pad + 34.0, 54.0)
+	var on_screen := not behind and sp.x > x_min and sp.x < x_max and sp.y > EDGE and sp.y < h - EDGE
+	if on_screen and not upper.has_point(sp) and not lower.has_point(sp) and not warning.has_point(sp):
 		ui.cb.cpoly(PackedVector2Array([sp + Vector2(-10.0, -18.0), sp + Vector2(10.0, -18.0), sp + Vector2(0.0, -4.0)]), col)
 		ui._txt(ui.f_num2, txt, sp + Vector2(0.0, -24.0), 20, Ui.PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 		return
@@ -82,13 +92,38 @@ static func _arrow(ui: Ui, cam: Camera3D, gp: Vector3, dist: float, w: float, h:
 	if d.length() < 1.0:
 		d = Vector2(0.0, 1.0)
 	d = d.normalized()
-	var hx := w * 0.5 - EDGE
+	var hx := x_max - ctr.x if d.x > 0.0 else ctr.x - x_min
 	var hy := h * 0.5 - EDGE
 	var t := minf(hx / maxf(absf(d.x), 0.0001), hy / maxf(absf(d.y), 0.0001))
-	var ap := ctr + d * t
+	var ap := sp if on_screen else ctr + d * t
+	ap = _avoid_corner(ap, ctr, d, upper)
+	ap = _avoid_corner(ap, ctr, d, lower)
+	# 避让后，极宽安全区下的距离文字也要避开逆行横幅。
+	if warning.has_point(ap):
+		ap.y = warning.position.y if ap.y < warning.get_center().y else warning.end.y
+		if lower.has_point(ap):
+			ap.x = lower.position.x
+	if upper.has_point(ap):
+		ap.x = upper.position.x
 	var sd := Vector2(-d.y, d.x)
 	ui.cb.cpoly(PackedVector2Array([ap + d * 20.0, ap - d * 6.0 + sd * 14.0, ap - d * 6.0 - sd * 14.0]), col)
 	ui._txt(ui.f_num2, txt, ap - d * 34.0 + Vector2(0.0, 7.0), 20, Ui.PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+
+# 沿原方向向屏幕中心收回，停在道具区或触控区面向屏幕中心的边缘。
+static func _avoid_corner(pos: Vector2, ctr: Vector2, d: Vector2, box: Rect2) -> Vector2:
+	if not box.has_point(pos):
+		return pos
+	if box.has_point(ctr):
+		# 极宽安全区叠加多行状态时，向左多留出距离文字的偏移。
+		return Vector2(box.position.x - 34.0, pos.y)
+	var at_left := (box.position.x - ctr.x) / d.x if d.x > 0.0 else 0.0
+	var at_y := 0.0
+	if d.y < 0.0:
+		at_y = (box.end.y - ctr.y) / d.y
+	elif d.y > 0.0:
+		at_y = (box.position.y - ctr.y) / d.y
+	# 往安全侧多收 1 像素，避免浮点取整让边缘反复判定为重叠。
+	return ctr + d * maxf(0.0, maxf(at_left, at_y) - 1.0)
 
 # 小地图上的门：c 小地图圆心、k 世界米 → 像素、mn 小地图中心对应的世界点（Ui 的 map_min）。下一个门高亮
 static func minimap_gates(ui: Ui, main: Node, c: Vector2, k: float, mn: Vector2) -> void:

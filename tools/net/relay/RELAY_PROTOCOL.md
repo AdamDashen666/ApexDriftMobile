@@ -24,14 +24,14 @@
 | 码 | 名称 | 内容 | 回应 |
 |---|---|---|---|
 | 0x01 | HELLO | `{"v":1,"proto":2,"c":"2.13","name","plat","resume":tok}`（`resume` 只在续上时带）。连接后第一帧，10 秒内不发就断开 | WELCOME |
-| 0x02 | OPEN | `{"name","map","mode","laps","items","max","private","chaos"}`：建房，自己成为房主（peer 0）。这个会话的房间刚因多数举报被关（10 分钟内）回 ERROR `cooldown` | OPENED / ERROR |
+| 0x02 | OPEN | `{"name","map","mode","laps","items","max","private","chaos"}`：建房，自己成为房主（peer 0）。关房后可立即重建 | OPENED / ERROR |
 | 0x03 | LIST | `{}` | ROOMS |
 | 0x04 | JOIN | `{"code"}` | JOINED / ERROR |
 | 0x05 | DATA | u8 发给谁 + 一个 LAN v2 原始包。客户端只能发给 0（房主）；房主发给 1–7 或 255（房间里所有人） | — |
 | 0x06 | LEAVE | `{}`：离开房间；房主离开 = 关房 | — |
 | 0x07 | PING | u32 客户端毫秒时钟 | PONG（从同一条路回） |
 | 0x08 | ROOM | 只有房主：更新列表里的摘要 `name` `map` `mode` `laps` `items` `chaos` `phase` `max` `private` `lock`（`lock:true` 时拒绝新加入） | — |
-| 0x09 | KICK | 只有房主：`{"peer","ban":true}`。中转立刻停止转发他的包并发 CLOSED；`ban:true` 这个房间以后拒绝他的会话，`ban:"ip"` 连同 IP 一起拒绝（同一个 Wi-Fi / 手机网络的人会共用 IP，慎用） | — |
+| 0x09 | KICK | 只有房主能发 `{"peer":1}`。中转立刻停止转发被移出玩家的包并发 CLOSED。忽略旧客户端的 `ban` 字段，玩家可以重新申请加入 | — |
 | 0x0A | UDP_HELLO | 只走 UDP：`{"tok","pad":"…"}`，整帧至少 96 字节 | UDP_CHALLENGE |
 | 0x0B | UDP_ACK | 只走 UDP：`{"tok","n"}` | UDP_OK |
 | 0x0C | UDP_OFF | 只走 WebSocket：`{}`。客户端发现下行 UDP 收不到了：服务器立刻忘掉这个 UDP 地址，全部改走 WebSocket；之后客户端可以重新做 UDP 握手 | — |
@@ -48,7 +48,7 @@
 | 0x86 | PEER | 只发给房主：`{"peer","in":true,"name","plat"}` 或 `{"peer","in":false,"why":"left|timeout|kicked|limit"}` |
 | 0x87 | PONG | 原样返回的 u32 + u32 服务器毫秒时钟 |
 | 0x88 | CLOSED | 你已不在房间里：`{"why":"host_left|host_timeout|kicked|server|host_cheat"}`（`host_cheat`：多数客户端举报房主作弊，房间被关，所有成员含房主都收到，v2.13） |
-| 0x89 | ERROR | `{"e","op"}`，`e` 是 `no_room` `full` `locked` `version` `banned` `limit` `bad` `not_host` `relay_version` `cooldown`（`cooldown`：OPEN 时这个会话的房间 10 分钟内被举报关过，v2.13；`in_room` 不再出现，见“房间”） |
+| 0x89 | ERROR | `{"e","op"}`，`e` 是 `no_room` `full` `locked` `version` `limit` `bad` `not_host` `relay_version`（`in_room` 不再出现，见“房间”） |
 | 0x8A | UDP_CHALLENGE | `{"n"}` |
 | 0x8B | UDP_OK | `{}` |
 
@@ -68,10 +68,10 @@
 - 按举报这一刻算：房间里 60 秒内举报过的**不同**客户端数（举报完马上离开了的也算：客户端查到 20 分是先举报再离开）≥ max(1, ceil(当前客户端数 / 2)) 时，服务器：
   1. 关闭房间：对所有成员（含房主）发 CLOSED `{"why":"host_cheat"}`，删掉房间（举报的人紧接着发的 LEAVE 已经不在房间里，忽略）；
   2. 日志只记计数（`reports`、`closed_host_cheat`），不记 IP；
-  3. 这个房主的会话 10 分钟内再 OPEN，回 ERROR `{"e":"cooldown","op":2}`。
+  3. 原房主可以在同一会话里立即重新 OPEN。
 - 例：2 个客户端的房间 1 个人举报就关；3 个客户端要 2 个人举报，只有 1 个人举报（他还留在房间里）不关。
 - 客户端收到 CLOSED `why:"host_cheat"`：提示“房主被多数玩家举报作弊，房间已关闭”，回到房间列表；房主收到时提示“你被房间里的多数玩家举报作弊，房间已关闭”。
-- 旧版服务器不认识 0x0D（回 ERROR `bad`，客户端忽略）：上线顺序是先部署新中转，再发布客户端。服务器参数 `--report-window`（默认 60 秒）、`--cheat-cooldown`（默认 600 秒）。
+- 旧版服务器不认识 0x0D（回 ERROR `bad`，客户端忽略）：上线顺序是先部署新中转，再发布客户端。服务器参数 `--report-window`（默认 60 秒）。
 
 ## 断线续上
 WebSocket 断开后立刻重连，HELLO 里带 `resume: tok`。15 秒内续上：保留房间和 peer（WELCOME `resumed:true`），断开期间发给你的 DATA 丢弃（LAN v2 靠定时重发自愈），控制消息（PEER、CLOSED）补发。超过 15 秒：当成离开（房主收到 PEER `timeout`；房主自己超过 15 秒没续上，房间关闭，其他人收到 CLOSED `host_timeout`）。WELCOME `resumed:false` 说明会话已经没了：回到列表重新加入。
@@ -96,7 +96,7 @@ WELCOME 的 `udp` > 0 时，WebSocket 连上后：
 - UDP：DATA 负载不超过 `max_udp`（没给按 1200）才走 UDP，更大的走 WebSocket（不超过 `max_data`）。1.5 秒没收到任何 UDP 包：发 UDP_OFF、DATA 改走 WebSocket、重新握手（前 5 次每 0.3 秒一次，之后每秒一次，共 15 次）；都没握上就先只用 WebSocket，5 / 15 / 30 秒后换一个新的 UDP 套接字再试。
 - 续上后核对房间：WELCOME `resumed:true` 带的 `code` / `peer` 是服务器眼里你所在的房间。本机已经离开了（离开时连接正断着，LEAVE 没发出去）→ 补发 LEAVE；建房 / 加入的回包（OPENED / JOINED）随断线丢了、服务器已经办了 → 照收到处理；断线期间点的建房 / 加入 → 续上（`resumed` 或 `resumed:false`）后再发。
 - 迟到的 OPENED / JOINED（本机已经不建房 / 不加入了）：发 LEAVE，不在别人的房间里留“幽灵成员”。
-- 房主按 LAN 的 8 秒超时移除经中转的人时，也发 KICK `{"peer","ban":false}`（不封），让中转把他从房间里去掉。
+- 房主按 LAN 的 8 秒超时移除经中转的人时，也发 KICK `{"peer":1}`，让中转把他从房间里去掉。
 - 查房主到 20 分（v2.13）：先发 REPORT，再发 LAN LEAVE 和中转 LEAVE；收到 CLOSED `host_cheat` 按“举报房主”提示，不等 LAN LEAVE。房主自查发现异常自己关房（LAN LEAVE 带 `reason:"host_cheat"`，再离开中转的房间）时，其他人收到的中转 CLOSED 是 `host_left`，提示以先到的 LAN LEAVE 为准。
 
 ## 健康检查

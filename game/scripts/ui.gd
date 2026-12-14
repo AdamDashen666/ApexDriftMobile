@@ -1087,18 +1087,29 @@ func _draw_hud() -> void:
 		_txt(f_body, Guard.TAMPER_TEXT, Vector2(w * 0.5, 10 + 12), 13, Color(1.0, 0.36, 0.30), HORIZONTAL_ALIGNMENT_CENTER)
 	# 区段名从左侧滑入（3.2 秒，中文主行 + 英文副行）
 	_hud_zone(safe_l + 6, zy)
-	_hud_wrong(w)
-	# 检查点（race-godot 的 race_hud.gd，规格14 §1.13）：下一个门的箭头和距离、错过门、没碰折返点、出界倒计时
-	if not auto_on and race_hud() != null:
-		cb.flush()
-		race_hud().call("draw", self, main, w, h)
+	_hud_wrong()
 	# 随机效果：轮盘 / 生效横幅 / 上方一行 / 短提示（chaos.gd 的 hud_state，只读）
 	if main.chaos != null:
 		_draw_chaos(main.chaos.hud_state(), w, h)
-	# 联机道具格（右上，小地图左边）
+	# 联机道具格和当前显示的状态、消息共用同一个避让区。
 	var it: Items = main.items
+	var item_area := Rect2()
 	if it != null and it.on:
-		_draw_item_slot(Rect2(rx - 376, 14, 196, 70), it, car)
+		var slot := Rect2(rx - 376, 14, 196, 70)
+		var bottom := _draw_item_slot(slot, it, car)
+		var left := slot.position.x - slot.size.y * SLANT
+		item_area = Rect2(left, 0, w - left, bottom)
+	var touch := _rects() if not auto_on and not Desk.active else {}
+	if not auto_on and race_hud() != null:
+		var controls := Rect2()
+		if not touch.is_empty() and item_area.has_area():
+			# 道具键在最上方，刹车键在最左。避让整个按键组，避免文字移到手刹上。
+			var button: Array = touch["item"]
+			var brake: Array = touch["brake"]
+			var corner := Vector2(brake[0].x - brake[1], button[0].y - button[1])
+			controls = Rect2(corner, size - corner)
+		cb.flush()
+		race_hud().call("draw", self, main, w, h, item_area, controls)
 	# 漂移加速 / 撞墙失速（车速表上方）
 	_draw_boost(Vector2(w * 0.5, h - 168 - safe_b), car)
 	# 小地图
@@ -1121,7 +1132,7 @@ func _draw_hud() -> void:
 	# 触控（桌面版不画触屏按钮，开局给 8 秒按键提示）
 	if not auto_on:
 		if not Desk.active:
-			_draw_touch()
+			_draw_touch(touch)
 			if touch_tip and hint_t < 8.0:
 				_draw_touch_tips(clampf((8.0 - hint_t) / 1.2, 0.0, 1.0))
 		elif hint_t < 8.0 or count > 0.0:
@@ -1290,10 +1301,13 @@ func _hud_zone(x0: float, y: float) -> void:
 	_txt(f_num2, zone_sub, r.position + Vector2(22, 44), 12, Color(accent, a))
 
 # 逆行：红框“方向错误”+“请掉头，或按 R 复位到赛道”（同 UE PaintWrong；手机写点复位键）
-func _hud_wrong(w: float) -> void:
-	if wrong_a < 0.02:
+func wrong_banner_rect() -> Rect2:
+	return Rect2(size.x * 0.5 - 180, 226, 360, 64) if wrong_a >= 0.02 else Rect2()
+
+func _hud_wrong() -> void:
+	var r := wrong_banner_rect()
+	if not r.has_area():
 		return
-	var r := Rect2(w * 0.5 - 180, 226, 360, 64)
 	var f := 0.93 + 0.07 * sin(t * 10.0)
 	_skew(r, Color(0.847, 0.118, 0.208, 0.94 * wrong_a * f))
 	for i in 2:
@@ -1321,7 +1335,7 @@ func _hud_auto(w: float, h: float, car: Car) -> void:
 	cb.rect(bar, Color(PAPER, 0.18))
 	cb.rect(Rect2(bar.position, Vector2(maxf(4.0, bar.size.x * clampf(car.auto.s / maxf(car.auto.total, 1.0), 0.0, 1.0)), bar.size.y)), accent)
 	if not Desk.active:
-		_draw_touch(0.35)
+		_draw_touch(_rects(), 0.35)
 		var rd := Rect2(w - safe_r - 330, 14, 96, 36)
 		_skew(rd, Color(accent, 0.9) if dr else Color(INK, 0.6))
 		_txt(f_zh, "运镜", rd.get_center() + Vector2(4, 8), 20, INK if dr else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
@@ -1601,8 +1615,7 @@ func _circle_btn(c: Vector2, r: float, label: String, on: bool, col: Color, al: 
 	cb.arc(c, r, 0, TAU, 48, Color(PAPER if not on else col, 0.75 * al), 2.2, true)
 	_txt(f_zh, label, c + Vector2(0, fs * 0.375), fs, Color(INK if on else PAPER, (1.0 if on else 0.92) * al), HORIZONTAL_ALIGNMENT_CENTER)
 
-func _draw_touch(al := 1.0) -> void:
-	var rc := _rects()
+func _draw_touch(rc: Dictionary, al := 1.0) -> void:
 	_circle_btn(rc["gas"][0], rc["gas"][1], "自动" if Save.auto_throttle else "油门", thr_out > 0.5, Color(0.5, 0.95, 0.45), al)
 	_circle_btn(rc["brake"][0], rc["brake"][1], "刹车", brk_out > 0.5, Color(1, 0.4, 0.32), al)
 	_circle_btn(rc["hand"][0], rc["hand"][1], "手刹", hand_out, accent, al)
@@ -1660,7 +1673,7 @@ func _draw_touch(al := 1.0) -> void:
 
 # 联机道具格：拿着什么（名字 + 说明，规格13 §1.1）、怎么用；等房主发道具时写“等房主发道具…”；
 # 下面一行行列出身上的道具效果（剩余秒，名字同 UE），再下面是道具消息（3 秒，同 UE PaintItems）
-func _draw_item_slot(r: Rect2, it: Items, car: Car) -> void:
+func _draw_item_slot(r: Rect2, it: Items, car: Car) -> float:
 	var has := it.held != ""
 	var col: Color = Items.COLORS.get(it.held, PAPER) if has else Color(PAPER, 0.4)
 	var pop := (1.0 + 0.2 * exp(-it.held_t * 8.0)) if has else 1.0
@@ -1707,6 +1720,7 @@ func _draw_item_slot(r: Rect2, it: Items, car: Car) -> void:
 		var mc := RED if int(m[1]) == 2 else (GOLD if int(m[1]) == 1 else PAPER)
 		_txt(f_zh, String(m[0]), Vector2(x, y + 4), 19, Color(mc, a))
 		y += 26.0
+	return y
 
 func _fx_line(text: String, col: Color, x: float, y: float) -> float:
 	_txt(f_zh, text, Vector2(x, y), 17, col)
@@ -3200,20 +3214,8 @@ func _draw_relay_rooms(r: Rect2) -> void:
 		var ph := String(rm.get("phase", ""))
 		var busy := bool(rm.get("lock", false)) or (ph != "lobby" and ph != "free")
 		var badge := "比赛中" if busy else ("自由驾驶中" if ph == "free" else "等待中")
-		# 本机屏蔽表里的房主（刚被检测到作弊，30 分钟，规格13 §4.2）
-		if HostWatch.is_blocked_relay(rm):
-			_room_blocked_badge(q)
-		else:
-			_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, Color(1, 0.6, 0.25) if busy else Color(0.4, 0.9, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+		_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, Color(1, 0.6, 0.25) if busy else Color(0.4, 0.9, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
 		_txt(f_num, "%d/%d" % [int(rm.get("players", 0)), int(rm.get("max", 8))], Vector2(q.end.x - 16, q.position.y + 38), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
-
-# 房间列表上被屏蔽的房主：“⚠ 房主刚被检测到作弊”（字体里没有 ⚠，画黄色三角）
-func _room_blocked_badge(q: Rect2) -> void:
-	var txt := HostWatch.BLOCKED_TEXT.trim_prefix("⚠ ")
-	var tw := f_zh.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
-	var x1 := q.end.x - 96
-	lan_warn_mark(Vector2(x1 - tw - 14, q.position.y + 28), 16)
-	_txt(f_zh, txt, Vector2(x1, q.position.y + 34), 16, Color(1, 0.55, 0.35), HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _draw_lan_rooms(r: Rect2) -> void:
 	var net: Net = main.net
@@ -3242,10 +3244,7 @@ func _draw_lan_rooms(r: Rect2) -> void:
 		var bad := String(rm.get("c", "")) != Net.CONTENT
 		var badge := "版本不同" if bad else ("等待中" if ph == "lobby" else ("自由驾驶中" if ph == "free" else "比赛中"))
 		var bc := Color(1, 0.3, 0.3) if bad else (Color(0.4, 0.9, 0.6) if ph == "lobby" or ph == "free" else Color(1, 0.6, 0.25))
-		if HostWatch.is_blocked_lan(rm):
-			_room_blocked_badge(q)
-		else:
-			_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, bc, HORIZONTAL_ALIGNMENT_RIGHT)
+		_txt(f_zh, badge, Vector2(q.end.x - 96, q.position.y + 34), 18, bc, HORIZONTAL_ALIGNMENT_RIGHT)
 		_txt(f_num, "%d/%d" % [int(rm.get("players", 0)), int(rm.get("max", 8))], Vector2(q.end.x - 16, q.position.y + 38), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _draw_lan_players(r: Rect2, results: bool) -> void:
@@ -3342,10 +3341,6 @@ func _draw_lan_room_side(rx: float) -> void:
 	var sub := ("%d 人 · %s" % [net.room.get("players", []).size(), m["name"]]) if net.is_host() else "准备好了告诉房主"
 	_txt(f_body, sub, Vector2(rx + 144, 490), 12, Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_CENTER)
 	_btn("lan_leave", "关闭房间" if net.is_host() else "离开房间", Rect2(rx, 498, 288, 40))
-	# 房主自查发现自己的车数据异常（规格13 §4.1）：房间页上提示一行
-	if net.self_flagged:
-		lan_warn_mark(Vector2(safe_l + 20, 98), 16)
-		_txt(f_zh, "本机车辆数据异常（自查），本机纪录已停用", Vector2(safe_l + 34, 104), 17, ORANGE)
 
 func _draw_lan_modal() -> void:
 	var w := size.x

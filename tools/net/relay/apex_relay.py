@@ -102,7 +102,6 @@ class Session:
         self.detached = None
         self.pending: list[bytes] = []
         self.over = None
-        self.cooldown = 0.0   # 当房主时因多数玩家举报被关房：到这个时刻前不能再 OPEN（规格13 §4.4）
         self.set_rate(relay.cfg.rate)
 
     def set_rate(self, r):
@@ -118,8 +117,6 @@ class Room:
         self.info = info
         self.proto = host.proto
         self.c = host.c
-        self.banned_tok: set[str] = set()
-        self.banned_ip: set[str] = set()
         self.reports: dict[int, float] = {}   # 举报过房主的会话 sid -> 举报时刻（一个会话在一个房间只算一次）
 
 
@@ -536,10 +533,6 @@ class Relay:
             self.send(r.host, frame(S_DATA, bytes((s.peer,)) + payload), rt=True)
 
     def op_open(self, s: Session, j: dict):
-        # 刚因为多数玩家举报作弊被关了房（规格13 §4.4）：这个会话 10 分钟内不能再建房
-        if time.monotonic() < s.cooldown:
-            self.stat["open_cooldown"] += 1
-            return self.err(s, "cooldown", OPEN)
         if s.room is not None:  # 自愈：客户端以为自己已经离开了（比如断线时没发出去的 LEAVE），先离开旧房间
             self.leave_room(s, "left")
         mine = sum(1 for r in self.rooms.values() if r.host.ip == s.ip)
@@ -583,8 +576,6 @@ class Relay:
             e = "no_room"
         elif r.proto != s.proto or r.c != s.c:
             e = "version"
-        elif s.tok in r.banned_tok or s.ip in r.banned_ip:
-            e = "banned"
         elif r.info["lock"]:
             e = "locked"
         elif len(r.members) >= r.info["max"]:
@@ -605,7 +596,7 @@ class Relay:
         """举报自己所在房间的房主作弊（规格13 §4.4，客户端查房主到 20 分时在 LEAVE 之前发）。
         不在房间里的、房主自己发的都不理，不回应；一个会话在一个房间只算一次。按举报这一刻算：房间里 60 秒内举报过的不同客户端
         （举报完已经离开的也算，规格13 §4.2 里举报的人马上就离开）≥ max(1, ceil(当前客户端数 / 2)) → 关房：所有成员（含房主）
-        收到 CLOSED {"why":"host_cheat"}，房主的这个会话 10 分钟内不能再 OPEN。日志只记计数"""
+        收到 CLOSED {"why":"host_cheat"}，房主可以立即重新 OPEN。日志只记计数"""
         r = s.room
         if r is None or s.peer == 0 or s.sid in r.reports:
             return
@@ -615,7 +606,6 @@ class Relay:
         n = sum(1 for t in r.reports.values() if now - t <= self.cfg.report_window)
         clients = len(r.members) - 1
         if n >= max(1, math.ceil(clients / 2)):
-            r.host.cooldown = now + self.cfg.cheat_cooldown
             self.close_room(r, "host_cheat")
             self.stat["closed_host_cheat"] += 1
             log(f"房间因多数玩家举报房主作弊关闭（举报 {n}，客户端 {clients}）")
@@ -645,10 +635,6 @@ class Relay:
         m = r.members.get(peer)
         if peer == 0 or m is None:
             return
-        if j.get("ban"):
-            r.banned_tok.add(m.tok)
-        if j.get("ban") == "ip":
-            r.banned_ip.add(m.ip)
         del r.members[peer]
         m.room, m.peer = None, -1
         m.set_rate(self.cfg.rate)
@@ -765,7 +751,7 @@ def parse_args(argv=None):
     ap.add_argument("--rooms-per-ip", type=int, default=2)
     ap.add_argument("--log-every", type=float, default=600.0)
     ap.add_argument("--report-window", type=float, default=60.0, help="举报房主：多少秒内的举报一起算（规格13 §4.4）")
-    ap.add_argument("--cheat-cooldown", type=float, default=600.0, help="因多数玩家举报被关房的房主多少秒内不能再建房")
+    ap.add_argument("--cheat-cooldown", type=float, help=argparse.SUPPRESS)  # 兼容旧启动参数，忽略该值
     cfg = ap.parse_args(argv)
     cfg.max_players = 8
     cfg.rate = (90, 180, 128 * 1024, 256 * 1024)        # 帧/秒、帧突发、字节/秒、字节突发

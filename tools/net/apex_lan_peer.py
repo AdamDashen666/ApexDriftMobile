@@ -1278,9 +1278,9 @@ RELAY_UDP_STALE = 1.5       # 这么久没收到任何 UDP 包 → 在 WebSocket
 RELAY_WS_STALE = 10.0       # 这么久没在 WebSocket 上收到任何帧 → 当作半断，带 resume 重连
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 RELAY_ERR = {"no_room": "没有这个房间号", "full": "房间已满（最多 8 人）", "locked": "房间正在比赛，结束后再加入",
-             "version": "游戏版本不同，不能一起玩", "banned": "你已被这个房间移出，不能再加入", "limit": "服务器忙，稍后再试",
+             "version": "游戏版本不同，不能一起玩", "banned": "中转服务器拒绝了本次加入请求", "limit": "服务器忙，稍后再试",
              "bad": "请求格式不对", "not_host": "只有房主能这样做", "in_room": "已经在房间里了", "relay_version": "中转协议版本不同",
-             "cooldown": "你的房间刚被多数玩家举报作弊而关闭，10 分钟内不能再建房"}
+             "cooldown": "中转服务器拒绝了本次建房请求"}
 
 
 def rframe(op, body=b""):
@@ -3484,7 +3484,7 @@ class Host(Peer):
                     self.log("timeout", slot=s)
                     if self.relay is not None and p["addr"] and p["addr"][0] == RELAY_IP and not self.a.no_timeout_kick:
                         # 联网房间：也让中转把他从房间里去掉（不封），不然中转那边还挂着这个人（切后台回来的人成了“幽灵成员”）
-                        self.relay.send_json(R["KICK"], {"peer": p["addr"][1], "ban": False})
+                        self.relay.send_json(R["KICK"], {"peer": p["addr"][1]})
                     del self.players[s]
                     self.touch()
             # 状态机
@@ -3567,8 +3567,8 @@ class Host(Peer):
             for _ in range(3):
                 self.send_to(p, T["LEAVE"], jbytes(dict(kick=True, reason=why)))
             if self.relay is not None and p["addr"] and p["addr"][0] == RELAY_IP:
-                # 中转模式：LEAVE 走 WebSocket，先到；再让中转把他断开（反作弊踢的这个房间以后不让他再进）
-                self.relay.send_json(R["KICK"], {"peer": p["addr"][1], "ban": bool(anti)})
+                # 中转模式：LEAVE 走 WebSocket，先到；再让中转把他断开
+                self.relay.send_json(R["KICK"], {"peer": p["addr"][1]})
             if anti:
                 self.notice_rev += 1
                 self.room["notice"] = dict(text="%s 因反作弊检测被移出（%s）" % (p["name"], why.replace("反作弊：", "")), rev=self.notice_rev)

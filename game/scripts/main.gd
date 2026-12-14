@@ -1496,10 +1496,7 @@ func _lan_action(id: String, v: int) -> void:
 			if ui.lan_tab == 1:
 				if v >= 0 and v < net.relay_rooms.size():
 					var rr: Dictionary = net.relay_rooms[v]
-					# 这个房主刚被检测到作弊（本机屏蔽表，30 分钟）：不让加入（规格13 §4.2）
-					if HostWatch.is_blocked_relay(rr):
-						ui.lan_show(HostWatch.BLOCKED_JOIN)
-					elif int(rr.get("players", 0)) >= int(rr.get("max", 8)):
+					if int(rr.get("players", 0)) >= int(rr.get("max", 8)):
 						ui.lan_show("房间已满（最多 8 人）")
 					elif bool(rr.get("lock", false)):
 						ui.lan_show("房间正在比赛，等这一局结束再加入")
@@ -1508,9 +1505,7 @@ func _lan_action(id: String, v: int) -> void:
 						net.relay_join(String(rr.get("code", "")), rr)
 			elif v >= 0 and v < net.rooms.size():
 				var r: Dictionary = net.rooms[v]
-				if HostWatch.is_blocked_lan(r):
-					ui.lan_show(HostWatch.BLOCKED_JOIN)
-				elif String(r.get("c", "")) != Net.CONTENT:
+				if String(r.get("c", "")) != Net.CONTENT:
 					ui.lan_show("对方的游戏版本不同，不能一起玩（两边更新到同一版本）")
 				elif int(r.get("players", 0)) >= int(r.get("max", 8)):
 					ui.lan_show("房间已满（最多 8 人）")
@@ -1584,8 +1579,6 @@ func _lan_action(id: String, v: int) -> void:
 				if code == "":
 					if txt != "":
 						ui.lan_show("房间号是 4 位字母或数字，例如 K7QX（房主的房间界面上有显示）")
-				elif HostWatch.is_blocked_code(code):
-					ui.lan_show(HostWatch.BLOCKED_JOIN)
 				else:
 					_net_profile()
 					net.relay_join(code)
@@ -5263,17 +5256,15 @@ func _hc_kill() -> void:
 		OS.kill(lan_peer_pid)
 	await _lan_wait_sec(0.8)
 
-# 房间列表上这个房主的房间标着“刚被检测到作弊”，点加入不让进（本机屏蔽表 30 分钟，§4.2 / §4.5）
-func _hc_blocked(room: String) -> void:
+# 被移出或主动离开后，仍可通过列表重新发起申请。批准与否由房主决定。
+func _hc_rejoin(room: String) -> void:
 	var ok: bool = await _lan_until(func(): return _lan_room_index(room) >= 0, 12.0, "列表里还看得到 %s" % room)
 	if not ok:
 		return
-	var r: Dictionary = net.rooms[_lan_room_index(room)]
-	_ck(HostWatch.is_blocked_lan(r), "屏蔽表里有这个房主（%s %s）：列表上标“%s”" % [String(r.get("ip", "")), String(r.get("host_name", "")), HostWatch.BLOCKED_TEXT])
 	ui.lan_close_modal()
 	_on_action("lan_join:%d" % _lan_room_index(room))
-	_ck(ui.lan_modal == "msg" and ui.lan_msg == HostWatch.BLOCKED_JOIN and not net.joining() and not net.active(), "点加入不让进：%s" % ui.lan_msg)
-	ui.lan_close_modal()
+	_ck(net.joining() and ui.lan_modal == "", "可以立即向同一房主重新申请加入")
+	_on_action("lan_join_cancel")
 
 # 一轮：Python 房主带 extra（作弊 / 测试开关）开竞速房（不带道具），本机加入、开跑，等本机离开（want_msg = 提示的开头）
 func _hc_round(peer: String, plog: String, n: int, extra: Array, want_msg: String, sec := 30.0) -> String:
@@ -5294,7 +5285,7 @@ func _hc_round(peer: String, plog: String, n: int, extra: Array, want_msg: Strin
 	return logn
 
 # --lantest=hostcheat_client（规格13 §4.2 / §4.6）：Python 当作弊房主（--no-self-check：改过游戏、去掉了自查的房主），本机当客户端查房主，
-# host_flag 到 20 自动离开、原因对、房主记进屏蔽表（列表上标出来、不让进）：
+# host_flag 到 20 自动离开、原因对、可以重新申请加入：
 # 1) --cheat speed（报 1.5 倍极速）→ 车速异常；2) --cheat teleport（每 1.5 秒平移 60 米）→ 瞬移；3) --finish-after 6（不可能的成绩）→ 成绩不可能；
 # 4) 正常的 Python 房主（自己捡箱子用掉超级氮气、无敌星、幽灵、氮气、护盾：转发来的 use 给效果位核对）跑完一局：host_flag 最高 < 10、不离开
 func _lantest_hostcheat_client(peer: String, plog: String) -> void:
@@ -5316,7 +5307,7 @@ func _lantest_hostcheat_client(peer: String, plog: String) -> void:
 			_ck(net.watch.pend_n == 0, "成绩不可能：当场离开，没有走待确认（待确认 %d 次）" % net.watch.pend_n)
 		else:
 			_ck(net.watch.pend_n >= 1, "%s：先待确认 2 秒仍 ≥ 20 才离开（待确认 %d 次、取消 %d 次）" % [why, net.watch.pend_n, net.watch.cancel_n])
-		await _hc_blocked("Py 房主 %d" % int(c[0]))
+		await _hc_rejoin("Py 房主 %d" % int(c[0]))
 		await _lan_wait_sec(1.0)
 		var ev := _lan_events(logn)
 		_ck(ev.has("leave") and not ev.has("host_cheat_close"), "Python 房主那边：本机正常离开（leave），它自己没有自查关房（--no-self-check）")
@@ -5354,7 +5345,7 @@ func _lantest_hostcheat_client(peer: String, plog: String) -> void:
 # --lantest=host_selfclose（规格13 §4.1 / §4.5）：Python 当房主，本机当客户端
 # 1) --cheat speed（房主自查开着）：房主对自己的车检查到 20 → 关房，LEAVE 带 reason host_cheat、why 车速异常 → 本机提示“房主被反作弊检测到（车速异常）”
 #    （这一轮本机不查房主，免得本机先查到、抢先离开）；2) --self-tamper 3：模拟房主本机自检发现 tamper → 关房（数值被修改）；
-# 3) --false-kick 3：房主以“反作弊：车速异常”踢掉本机，本机自检干净 → 提示可以换个房间，房主记进屏蔽表（列表上标出来、不让进）
+# 3) --false-kick 3：房主以“反作弊：车速异常”踢掉本机，本机自检干净 → 提示可以换个房间，可以重新申请加入
 func _lantest_host_selfclose(peer: String, plog: String) -> void:
 	var mi := GameData.map_index("KuroshioCircuit")
 	Save.map = mi
@@ -5378,8 +5369,16 @@ func _lantest_host_selfclose(peer: String, plog: String) -> void:
 	await _hc_kill()
 	await _hc_round(peer, plog, 3, ["--false-kick", "3"], "被房主以‘车速异常’踢出。本机自检没有发现问题；如果怀疑房主作弊，可以换个房间。")
 	_ck(Guard.tampered == "" and net.watch.sac.get_score(1) < HostWatch.CLEAN_BELOW, "本机自检干净（没有 tamper，自己对自己的车检查分 %.1f < 10）" % net.watch.sac.get_score(1))
-	await _hc_blocked("Py 房主 3")
+	await _hc_rejoin("Py 房主 3")
 	await _hc_kill()
+	# 同一进程内关房、立刻重建，检查后续单机纪录资格。
+	_ck(net.host("自查", "KuroshioCircuit", "race", 0), "可以创建房间")
+	net._self_flag("车速异常")
+	_ck(not net.active() and net.take_end_reason().contains("房间已关闭"), "车辆异常仍会关闭当前房间")
+	net.end_to_menu = false
+	_ck(net.host("重新创建", "KuroshioCircuit", "race", 0) and net.is_host(), "关房后可以立即重新建房")
+	_ck(not net.self_flagged and not Guard.records_off, "新房间状态和后续纪录正常")
+	net.leave()
 
 # --lantest=hostfx_client（规格13 §4.2 放宽信息兜底）：Python 房主每 5 秒给自己放一个火箭（极速 × 6，放宽 × 6.6），
 # 但 --drop-effect 一份 EFFECT 都不发，本机只能靠 ROOM_STATE 的 fx 放宽。本机当客户端查房主：

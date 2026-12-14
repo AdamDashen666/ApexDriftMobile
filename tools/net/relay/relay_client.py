@@ -229,7 +229,7 @@ class Client:
     def room(self, **info):
         self.send(jframe(ROOM, info))
 
-    def kick(self, peer, ban=True):
+    def kick(self, peer, ban=False):
         self.send(jframe(KICK, {"peer": peer, "ban": ban}))
 
     def leave(self):
@@ -319,7 +319,7 @@ def free_port(kind):
 def start_relay(extra):
     ws, udp = free_port(socket.SOCK_STREAM), free_port(socket.SOCK_DGRAM)
     relay = Path(__file__).with_name("apex_relay.py")
-    p = subprocess.Popen([sys.executable, "-I", str(relay), "--ws-port", str(ws), "--udp-host", "127.0.0.1",
+    p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(relay), "--ws-port", str(ws), "--udp-host", "127.0.0.1",
                           "--udp-port", str(udp)] + extra, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     deadline = time.time() + 10
     while time.time() < deadline:
@@ -466,7 +466,16 @@ async def selftest_async():
         ck.ok(await E.event() == (CLOSED, {"why": "kicked"}), "被踢的人收到 CLOSED kicked")
         ck.ok((await A.event())[1] == {"peer": j["peer"], "in": False, "why": "kicked"}, "房主收到 PEER kicked")
         op, j = await E.join(code)
-        ck.ok(op == ERROR and j["e"] == "banned", "被踢（ban）后不能再进")
+        ck.ok(op == JOINED, "旧版房主发 ban 后，同一会话可以立即重新加入")
+        ck.ok((await A.event())[1]["in"], "房主收到重新加入通知")
+        A.kick(j["peer"], ban="ip")
+        ck.ok(await E.event() == (CLOSED, {"why": "kicked"}), "旧版按 IP 移出仍结束本次连接")
+        await A.event()
+        op, j = await E.join(code)
+        ck.ok(op == JOINED, "同一 IP 可以立即重新加入")
+        await A.event()
+        E.leave()
+        await A.event()
         A.room(lock=True, phase="race")
         F = await connected(url, "F")
         op, j = await F.join(code)
@@ -555,7 +564,7 @@ async def selftest_async():
         ck.ok(all(e == (CLOSED, {"why": "host_cheat"}) for e in evs), f"3 个里 2 个举报（≥ ceil(3/2)）：所有成员（含房主）收到 CLOSED host_cheat {evs}")
         ck.ok(not any(r["code"] == code3 for r in await R3.list()), "被举报关掉的房间不在列表里")
         op, j = await Hh.req(OPEN, {"name": "H 再开一个"})
-        ck.ok(op == ERROR and j == {"e": "cooldown", "op": OPEN}, f"被举报关房的房主 10 分钟内再 OPEN：ERROR cooldown（{j}）")
+        ck.ok(op == OPENED and j.get("code"), "被举报关房后同一会话可以立即重新建房")
         Ho = await connected(url, "房主O")
         code4 = await Ho.open(name="O 的房间", max=8)
         S1 = await connected(url, "S1")
@@ -572,7 +581,7 @@ async def selftest_async():
         ck.ok(all(e == (CLOSED, {"why": "host_cheat"}) for e in evs),
               f"2 个客户端的房间 1 个举报就够（max(1, ceil(2/2)) = 1）：举报的人（紧接着离开）、另一个客户端、房主都收到 CLOSED host_cheat {evs}")
         op, j = await Ho.req(OPEN, {"name": "O 再开"})
-        ck.ok(op == ERROR and j.get("e") == "cooldown", "这个房主同样 10 分钟内不能再建房")
+        ck.ok(op == OPENED and j.get("code"), "举报人立即离开时，原房主也能马上建房")
         h = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{wsp}/relay/health", timeout=3).read())
         ck.ok(h.get("ok"), f"举报关房后服务正常：{h}")
         for cl in [B2, C, E, F, H, L, Kb, big, bad, Hh, Ho, S1, S2, Zr] + extra + reps:

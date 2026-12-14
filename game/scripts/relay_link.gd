@@ -51,10 +51,10 @@ const ERR_TEXT := {
 	"full": "房间已满（最多 8 人）",
 	"locked": "房间正在比赛，结束后再加入",
 	"version": "游戏版本不同，不能一起玩（都更新到同一版本）",
-	"banned": "你已被这个房间移出，不能再加入",
+	"banned": "中转服务器拒绝了本次加入请求",
 	"limit": "服务器忙，稍后再试",
 	"relay_version": "联网服务器版本不同，请更新游戏",
-	"cooldown": "你的房间刚被多数玩家举报作弊而关闭，10 分钟内不能再建联网房间",
+	"cooldown": "中转服务器拒绝了本次建房请求",
 }
 
 static var url_override := ""    # 测试：--relay-url=ws://127.0.0.1:端口/ws
@@ -484,8 +484,8 @@ func join_room(c: String) -> void:
 func room_info(info: Dictionary) -> void:
 	_ws_send(jframe(ROOM, info))
 
-func kick(p: int, ban: bool) -> void:
-	_ws_send(jframe(KICK, {"peer": p, "ban": ban}))
+func kick(p: int) -> void:
+	_ws_send(jframe(KICK, {"peer": p}))
 
 # 举报所在房间的房主（客户端查房主到 20 分时，在 LEAVE 之前发，规格13 §4.4）。原因最多 60 个字
 func report(reason: String) -> void:

@@ -14,7 +14,7 @@ const _SA := [199, 189, 120, 83, 182, 181, 74, 101, 17, 185, 148, 43, 170, 13, 2
 
 static var tampered := ""            # "" / "memory" / "clock"
 static var tamper_what := ""         # 具体哪一项（日志用）
-static var records_off := false      # 本次运行不写纪录（自检发现问题、或房主自查发现自己的车数据异常）
+static var records_off := false      # 本次运行不写纪录（本机自检发现修改）
 static var save_reset := false       # 启动时发现存档纪录被改、已清掉（界面提示一次）
 static var _secret := PackedByteArray()
 static var _k0 := PackedByteArray()
