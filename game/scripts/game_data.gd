@@ -102,6 +102,12 @@ static func load_all() -> void:
 	atlas = _json("res://assets/flora/atlas.json")
 	sky_info = _json("res://assets/sky/sky.json")
 
+static func car_index(id: String, fallback := -1) -> int:
+	for i in cars.size():
+		if cars[i].id == id:
+			return i
+	return fallback
+
 static func map_index(id: String, fallback := 0) -> int:
 	for i in MAPS.size():
 		if MAPS[i]["id"] == id:

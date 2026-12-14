@@ -641,6 +641,11 @@ func _nav_page(dir: int) -> void:
 			action.emit("map_step:%d" % dir)
 		"tuning":
 			action.emit("tune_slot:%d" % posmod(tune_slot + dir, CarTune.SLOTS.size()))
+		"lan":
+			var index: int = main.lobby_car()
+			if index >= 0 and lan_modal == "":
+				var slot := Save.tuning_slot(GameData.cars[index].id)
+				action.emit("lan_tune:%d:%d" % [index, posmod(slot + dir, CarTune.SLOTS.size())])
 		"settings":
 			var n := 4 if Desk.active else 3
 			action.emit("set_tab:%d" % posmod(set_tab + dir, n))
@@ -676,7 +681,7 @@ func _nav_input(ev: InputEvent) -> bool:
 				_nav_activate()
 				return true
 			KEY_Q, KEY_E:
-				if screen in ["menu", "tuning"] and not quit_modal and not k.echo:
+				if screen in ["menu", "tuning", "lan"] and not quit_modal and not k.echo:
 					_nav_page(-1 if code == KEY_Q else 1)
 					return true
 			KEY_Z, KEY_C:
@@ -746,7 +751,7 @@ func _nav_tick(rdt: float) -> void:
 			_nav_rep = 0.14
 			_nav_dir(dir)
 	var tgi := 1 if trig > 0.6 else (-1 if trig < -0.6 else 0)
-	if tgi != _trig_prev and tgi != 0 and (screen == "menu" or screen == "lan") and not quit_modal:
+	if tgi != _trig_prev and tgi != 0 and (screen == "menu" or (screen == "lan" and lan_modal == "")) and not quit_modal:
 		nav_on = true
 		action.emit("car:%d" % tgi)
 	_trig_prev = tgi
@@ -3125,10 +3130,8 @@ static func _plat_name(p: String) -> String:
 	return p
 
 static func _car_name(id: String) -> String:
-	for c in GameData.cars:
-		if c["id"] == id:
-			return String(c["name"])
-	return id
+	var index := GameData.car_index(id)
+	return String(GameData.cars[index].name) if index >= 0 else id
 
 static func _ms(v: int) -> String:
 	if v < 0:
@@ -3366,7 +3369,10 @@ func _draw_lan_players(r: Rect2, results: bool) -> void:
 			tag += " · 房主"
 		if me:
 			tag += " · 你"
-		_txt(f_body, "%s · %s" % [_car_name(String(p.get("car", ""))), tag], Vector2(xx, q.position.y + (34 if results else 41)), 12, Color(PAPER, 0.7))
+		var model := _car_name(String(p.get("car", "")))
+		if not results and net.rules().car != "":
+			model = "开赛随机分车" if net.rules().car == "random" else _car_name(net.rules().car)
+		_txt(f_body, "%s · %s" % [model, tag], Vector2(xx, q.position.y + (34 if results else 41)), 12, Color(PAPER, 0.7))
 		if results:
 			var fin := int(p.get("finish_ms", -1))
 			var txt := _ms(fin) if fin >= 0 else ("未完成" if net.phase() == "results" else "比赛中")
@@ -3385,44 +3391,48 @@ func _draw_lan_room_side(rx: float) -> void:
 	var mi := GameData.map_index(String(room.get("map", "")))
 	var m: Dictionary = GameData.MAPS[mi]
 	var tr := Rect2(rx, 104, 288, 110)
-	if thumbs[mi]:
-		var tx: Texture2D = thumbs[mi]
-		var ts := tx.get_size()
-		var sw := ts.y * tr.size.x / tr.size.y
-		cb.flush()
-		draw_texture_rect_region(tx, tr, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y))
-	cb.rect(Rect2(tr.position.x, tr.end.y - 40, tr.size.x, 40), Color(INK, 0.75))
-	_txt(f_zh, m["name"], Vector2(tr.position.x + 12, tr.end.y - 12), 24, PAPER)
+	_thumb(mi, tr)
+	cb.rect(Rect2(tr.position.x, tr.end.y - 40, tr.size.x, 40), Color(INK, 0.80))
+	_txt_fit(f_zh, m["name"], Vector2(rx + 144, tr.end.y - 12), 22, 172, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	var mode_free: bool = room.get("mode", "") == "free"
 	var items_on: bool = room.get("items", false) and not mode_free
 	var chaos_on: bool = room.get("chaos", false)
 	var wi := clampi(int(room.get("weather", 0)), 0, 2)
 	if net.is_host():
-		_btn("lan_map:-1", "‹", Rect2(rx, 222, 52, 36), false, 26)
-		_btn("lan_map:1", "›", Rect2(rx + 236, 222, 52, 36), false, 26)
-		_txt(f_body, "换地图", Vector2(rx + 144, 246), 14, Color(PAPER, 0.75), HORIZONTAL_ALIGNMENT_CENTER)
-		_btn("lan_mode", "模式：%s" % ("自由驾驶" if mode_free else "竞速 %d 圈" % int(room.get("laps", 3))), Rect2(rx, 264, 176, 36), false, 17)
+		_btn("lan_map:-1", "‹", Rect2(rx, 174, 52, 40), false, 26)
+		_btn("lan_map:1", "›", Rect2(rx + 236, 174, 52, 40), false, 26)
+		_btn("lan_mode", "模式：%s" % ("自由驾驶" if mode_free else "竞速 %d 圈" % int(room.get("laps", 3))), Rect2(rx, 222, 176, 36), false, 17)
 		if mode_free:
-			_skew(Rect2(rx + 184, 264, 104, 36), Color(1, 1, 1, 0.05))
-			_txt(f_zh, "无道具", Rect2(rx + 184, 264, 104, 36).get_center() + Vector2(4, 6), 15, Color(PAPER, 0.4), HORIZONTAL_ALIGNMENT_CENTER)
+			_skew(Rect2(rx + 184, 222, 104, 36), Color(1, 1, 1, 0.05))
+			_txt(f_zh, "无道具", Rect2(rx + 184, 222, 104, 36).get_center() + Vector2(4, 6), 15, Color(PAPER, 0.4), HORIZONTAL_ALIGNMENT_CENTER)
 		else:
-			_btn("lan_items", "道具 %s" % ("开" if items_on else "关"), Rect2(rx + 184, 264, 104, 36), items_on, 16)
-		_btn("lan_chaos", "随机效果 " + ("开" if chaos_on else "关"), Rect2(rx, 306, 140, 34), chaos_on, 15)
+			_btn("lan_items", "道具 %s" % ("开" if items_on else "关"), Rect2(rx + 184, 222, 104, 36), items_on, 16)
+		_btn("lan_chaos", "随机效果 " + ("开" if chaos_on else "关"), Rect2(rx, 264, 140, 34), chaos_on, 15)
 		var boundary: bool = room.get("boundary_lock", false)
-		_btn("lan_boundary", "禁止出图 " + ("开" if boundary else "关"), Rect2(rx + 148, 306, 140, 34), boundary, 15)
-		_seg("lan_weather", m["weathers"], wi, Rect2(rx, 346, 288, 34))
+		_btn("lan_boundary", "禁止出图 " + ("开" if boundary else "关"), Rect2(rx + 148, 264, 140, 34), boundary, 15)
+		_seg("lan_weather", m["weathers"], wi, Rect2(rx, 304, 288, 34))
 	else:
-		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 %d 圈" % int(room.get("laps", 3))), Vector2(rx + 4, 244), 19, PAPER)
-		_txt(f_zh, "天气：%s" % m["weathers"][wi], Vector2(rx + 4, 270), 19, PAPER)
-		var itx := ("道具：开（45 种：导弹、无敌星、瞬移、路障墙…）" if items_on else "道具：关") if not mode_free else "道具：自由驾驶没有道具"
-		_txt_fit(f_zh, itx, Vector2(rx + 4, 296), 17, 288.0, PAPER)
-		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(net.rules().every)) if chaos_on else "随机效果：关", Vector2(rx + 4, 322), 17, GOLD if chaos_on else PAPER)
-		_txt(f_body, "禁止出图：" + ("开（%d 秒后复位）" % int(net.rules().limit) if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 346), 13, Color(PAPER, 0.8))
-	_btn("car:-1", "‹", Rect2(rx, 385, 52, 30), false, 24)
-	_btn("car:1", "›", Rect2(rx + 236, 385, 52, 30), false, 24)
-	_txt(f_num, GameData.cars[Save.car]["name"], Vector2(rx + 144, 407), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+		_txt(f_zh, "模式：%s" % ("自由驾驶" if mode_free else "竞速 %d 圈" % int(room.get("laps", 3))), Vector2(rx + 4, 236), 18, PAPER)
+		_txt(f_zh, "天气：%s" % m["weathers"][wi], Vector2(rx + 4, 260), 18, PAPER)
+		var itx := ("道具开启 · 共 %d 种" % (ItemTable.IDS.size() - 1) if items_on else "道具：关") if not mode_free else "自由驾驶无道具"
+		_txt(f_zh, itx, Vector2(rx + 4, 284), 17, PAPER)
+		_txt(f_zh, ("随机效果：开（每 %d 秒一个）" % int(net.rules().every)) if chaos_on else "随机效果：关", Vector2(rx + 4, 308), 17, GOLD if chaos_on else PAPER)
+		_txt(f_body, "禁止出图：" + ("开（%d 秒后复位）" % int(net.rules().limit) if room.get("boundary_lock", false) else "关"), Vector2(rx + 4, 332), 14, Color(PAPER, 0.8))
+	var index: int = main.lobby_car()
+	if index >= 0:
+		var factory: Dictionary = GameData.cars[index]
+		if net.rules().car == "":
+			_btn("car:-1", "‹", Rect2(rx, 344, 52, 34), false, 24)
+			_btn("car:1", "›", Rect2(rx + 236, 344, 52, 34), false, 24)
+			_txt(f_num, factory.name, Vector2(rx + 144, 369), 22, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+		else:
+			_txt(f_zh, "房主指定 · " + factory.name, Vector2(rx + 144, 369), 19, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+		_seg("lan_tune:%d" % index, ["方案 A", "方案 B", "方案 C"], Save.tuning_slot(factory.id), Rect2(rx, 384, 288, 36))
+	else:
+		_txt(f_zh, "开赛随机分车", Vector2(rx + 144, 370), 20, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+		_txt(f_body, "自动套用该车当前方案", Vector2(rx + 144, 402), 15, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	var label := ("开始自由驾驶" if mode_free else "开始比赛") if net.is_host() else ("取消准备" if net.local["ready"] else "准备")
-	_btn("lan_start", label, Rect2(rx, 420, 288, 56), net.is_host() or not net.local["ready"], 28)
+	_btn("lan_start", label, Rect2(rx, 426, 288, 50), net.is_host() or not net.local["ready"], 27)
 	var sub := ("%d 人 · %s" % [net.room.get("players", []).size(), m["name"]]) if net.is_host() else "准备好了告诉房主"
 	_txt(f_body, sub, Vector2(rx + 144, 490), 12, Color(PAPER, 0.6), HORIZONTAL_ALIGNMENT_CENTER)
 	_btn("lan_leave", "关闭房间" if net.is_host() else "离开房间", Rect2(rx, 498, 288, 40))
@@ -3469,7 +3479,7 @@ func _draw_lan_modal() -> void:
 			_txt(f_body, "模式", Vector2(x0, pr3.position.y + 86), 14, Color(PAPER, 0.75))
 			_seg("lan_c_mode", ["竞速 3 圈", "自由驾驶"], 1 if lan_c["free"] else 0, Rect2(x0, pr3.position.y + 96, 420, 42))
 			if not lan_c["free"]:
-				_txt(f_body, "竞速道具（45 种：导弹、无敌星、瞬移…）", Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.75))
+				_txt(f_body, "竞速道具 · 共 %d 种" % (ItemTable.IDS.size() - 1), Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.75))
 				_seg("lan_c_items", ["关", "开"], 1 if lan_c.get("items", true) else 0, Rect2(x0 + 450, pr3.position.y + 96, 220, 42))
 			else:
 				_txt(f_body, "道具（自由驾驶没有）", Vector2(x0 + 450, pr3.position.y + 86), 14, Color(PAPER, 0.45))
@@ -3482,12 +3492,7 @@ func _draw_lan_modal() -> void:
 				var q := Rect2(x0 + i * (cw + 12), pr3.position.y + 178, cw, 120)
 				var ok: bool = lan_c["free"] or GameData.MAPS[i]["id"] != "TrainingPark"
 				var dn := _b("lan_c_map:%d" % i, q)
-				if thumbs[i]:
-					var tx: Texture2D = thumbs[i]
-					var ts := tx.get_size()
-					var sw := ts.y * q.size.x / q.size.y
-					cb.flush()
-					draw_texture_rect_region(tx, q, Rect2((ts.x - sw) * 0.5, 0, sw, ts.y), Color(1, 1, 1, 1.0 if ok else 0.35))
+				_thumb(i, q, Color(1, 1, 1, 1.0 if ok else 0.35))
 				cb.rect(Rect2(q.position.x, q.end.y - 36, q.size.x, 36), Color(INK, 0.8))
 				_txt_fit(f_zh, GameData.MAPS[i]["name"], Vector2(q.position.x + 10, q.end.y - 10), 20, q.size.x - 16.0, Color(PAPER, 1.0 if ok else 0.5))
 				var sel := int(lan_c["map"]) == i

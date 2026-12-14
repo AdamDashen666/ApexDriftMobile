@@ -172,6 +172,7 @@ func check_room_garage() -> void:
 	var net: Net = game.net
 	var own: Dictionary = GameData.cars[0]
 	var assigned: Dictionary = GameData.cars[-1]
+	var fixed := GameData.cars.size() - 1
 	Save.car = 0
 	Save.paints[0] = 3
 	Save.paints[-1] = 5
@@ -197,15 +198,52 @@ func check_room_garage() -> void:
 	game._tick_net(0.016)
 	net._host_sync_self()
 	check(me.car == own.id and me.paint == 3 and me.kit == 341, "大厅恢复个人资料")
-	check(game.car.info.id == own.id and game.car.paint_i == 3 and game.car.kit == 341
-		and is_equal_approx(game.car.performance.accel, own.accel * 1.04), "大厅恢复个人 B 和车漆")
-	check(net.host_change_rule(5, 1) == "" and net.host_start(), "解除车型限制后再次开赛")
+	check(game.car.info.id == assigned.id and game.car.paint_i == 5 and game.car.kit == 682, "指定车大厅显示指定车 C 和车漆")
+	game._on_action("car:1")
+	game._on_action("lan_tune:0:0")
+	check(Save.tuning_slot(own.id) == 1 and Save.tuning_slot(assigned.id) == 2, "按下后更换车型，丢弃旧车的点击")
+	game._on_action("lan_tune:%d:0" % fixed)
+	check(Save.car == 0 and game.car.kit == 0 and net.local.kit == 341 and Save.tuning_slot(assigned.id) == 0, "指定车型只切换该车的方案")
+	game._on_action("lan_tune:%d:2" % fixed)
+	check(net.host_change_rule(5, 1) == "" and net.host_change_rule(5, 1) == "", "切换随机车型")
 	game._tick_net(0.016)
+	game._on_action("lan_tune:%d:0" % fixed)
+	game._on_action("car:1")
+	check(game.lobby_car() == -1 and Save.car == 0 and Save.tuning_slot(own.id) == 1 and Save.tuning_slot(assigned.id) == 2, "随机分车忽略切换快捷键")
+	check(game.car.info.id == own.id and game.car.paint_i == 3 and game.car.kit == 341
+		and is_equal_approx(game.car.performance.accel, own.accel * 1.04), "取消指定车型恢复个人 B 和车漆")
+	check(net.host_change_rule(5, -1) == "", "解除车型限制")
+	var cfg_path := Save.path
+	Save.path = "user://missing-dir/invalid.cfg"
+	game._on_action("lan_tune:0:0")
+	check(game.ui.lan_modal == "msg" and game.car.kit == 341 and Save.tuning_slot(own.id) == 1, "写入失败提示并保留原方案")
+	Save.path = cfg_path
+	game._on_action("lan_tune:0:0")
+	check(Save.tuning_slot(own.id) == 1, "存储失败弹窗打开时禁止切换")
+	game._on_action("lan_msg_ok")
+	game._on_action("lan_tune:0:0")
+	check(game.car.kit == 0 and net.local.kit == 0 and is_equal_approx(game.car.performance.accel, own.accel), "自选车方案立即应用并同步")
+	game._on_action("lan_tune:0:1")
+	check(game.car.kit == 341 and net.local.kit == 341, "切回 B")
+	check(net.host_change_rule(5, -1) == "", "重新指定固定车型")
+	game._tick_net(0.016)
+	check(game.car.info.id == assigned.id and game.car.kit == 682, "切回固定车型展示已保存的 C")
+	check(net.host_change_rule(5, 1) == "" and net.host_start(), "解除固定的同一帧开赛")
+	game._tick_net(0.016)
+	game._on_action("lan_tune:0:0")
 	check(game.car.info.id == own.id and game.car.kit == 341, "下一局自由选车使用原车")
 	game.car.set_paint(1)
 	game.car.apply_kit(0)
 	game.net_leave()
 	check(game.car.paint_i == 3 and game.car.kit == 341, "同车型退房也还原改装和漆色")
+	net.role = Net.Role.HOST
+	net._host_init("test", MAP, "free", 0, false, false)
+	check(net.host_change_rule(5, -1) == "", "新大厅指定车型")
+	game._tick_net(0.016)
+	check(game.car.info.id == assigned.id and net.local.car == own.id, "重进大厅的展示车和个人资料独立")
+	net.leave()
+	game._tick_net(0.016)
+	check(game.car.info.id == own.id and game.car.kit == 341 and game.lobby_car() == -1, "开赛前断线也恢复个人车型")
 	Save.load_cfg()
 	check(Save.car == 0 and Save.kit_for(own.id) == 341 and Save.kit_for(assigned.id) == 682, "重读存档车辆及两车方案独立")
 

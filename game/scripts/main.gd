@@ -1140,6 +1140,10 @@ func _on_action(id: String) -> void:
 		"shift_down":
 			car.shift_down()
 		"car":
+			if net.joining() or net_loading or (ui.screen == "lan" and ui.lan_modal != ""):
+				return
+			if net.active() and (ui.screen != "lan" or net.phase() != "lobby" or net.rules().car != ""):
+				return
 			Save.car = posmod(Save.car + v, GameData.cars.size())
 			car.set_car(Save.car, int(Save.paints[Save.car]))
 			_light_fx()
@@ -1246,6 +1250,9 @@ func _on_action(id: String) -> void:
 			watch_auto = not watch_auto
 		"lan_rules":
 			ui.rule_page = v
+		"lan_tune":
+			if p.size() == 3:
+				_select_room_tune(v, int(p[2]))
 		"rule_more", "rule_less":
 			ui.lan_show(net.host_change_rule(v, 1 if p[0] == "rule_more" else -1))
 		"lan", "lan_back", "lan_join", "lan_create", "lan_c_ok", "lan_c_cancel", "lan_c_mode", "lan_c_map", "lan_c_weather", "lan_c_items", "lan_name", "lan_ip", "lan_text_ok", "lan_text_cancel", "lan_msg_ok", "lan_start", "lan_leave", "lan_map", "lan_mode", "lan_weather", "lan_items", "lan_return", "lan_join_cancel", "lan_tab", "lan_code", "lan_c_priv", "lan_c_chaos", "lan_chaos", "lan_boundary", "lan_join_approve", "lan_join_refuse":
@@ -1647,8 +1654,31 @@ func net_leave() -> void:
 	net.browse_again()
 	ui.screen = "lan"
 
-# 房间分配只在本局生效。对手收到的外观和自己实际驾驶的车使用同一个调校方案。
-func _apply_room_car(index: int) -> void:
+# 随机车型要等开赛才知道，届时读取对应车辆已启用的方案。
+func lobby_car() -> int:
+	if not net.active() or net.phase() != "lobby":
+		return -1
+	var rule := String(net.rules().car)
+	return Save.car if rule.is_empty() else GameData.car_index(rule)
+
+func _select_room_tune(index: int, slot: int) -> void:
+	if ui.screen != "lan" or ui.lan_modal != "" or net_loading:
+		return
+	# 房主可能在触摸按下和松开之间更改车型。只操作按下时显示的那辆车。
+	if index < 0 or index != lobby_car() or slot < 0 or slot >= CarTune.SLOTS.size():
+		return
+	var factory: Dictionary = GameData.cars[index]
+	if Save.tuning_slot(factory.id) == slot:
+		return
+	if not Save.save_tuning_set(factory, Save.tuning_set_for(factory), slot):
+		ui.lan_show("方案切换失败，请检查存储空间后重试")
+		return
+	auto_cache.clear()
+	_apply_car_setup(index)
+	_net_profile()
+
+# 展示车和参赛车共用车库的外观、性能。个人资料只在实际参赛时上报分配的车型。
+func _apply_car_setup(index: int) -> void:
 	var info: Dictionary = GameData.cars[index]
 	var paint := int(Save.paints[index])
 	if car.info.get("id") != info.id:
@@ -1660,7 +1690,7 @@ func _apply_room_car(index: int) -> void:
 		if car.kit != kit:
 			car.apply_kit(kit)
 		car.performance = CarTune.new(info, Save.tune_for(info))
-	_net_profile(index)
+	_apply_lights()
 
 func _restore_room_car() -> void:
 	if world != null and loaded_map >= 0 and loaded_map < Save.weather.size() and (world.blend_sample >= 0 or world.weather_i != int(Save.weather[loaded_map])):
@@ -1671,8 +1701,9 @@ func _restore_room_car() -> void:
 		return
 	car.room_gravity = 1.0
 	car.gravity_scale = 1.0
-	_apply_room_car(Save.car)
-	_apply_lights()
+	var display := lobby_car()
+	_apply_car_setup(Save.car if display < 0 else display)
+	_net_profile()
 
 func _net_cleanup() -> void:
 	replay.close(self)
@@ -1758,6 +1789,11 @@ func _tick_net(dt: float) -> void:
 		if net_seen != "lobby" and net_seen != "":
 			_net_enter_room()
 		else:
+			var display := lobby_car()
+			if display < 0:
+				display = Save.car
+			if car.info.id != GameData.cars[display].id:
+				_apply_car_setup(display)
 			_net_profile()
 	elif not net_loading:
 		var mi := GameData.map_index(String(room.get("map", "")), -1)
@@ -1787,13 +1823,10 @@ func _tick_net(dt: float) -> void:
 				var me := net._player(net.slot)
 				if me.is_empty():
 					return
-				for i in GameData.cars.size():
-					if GameData.cars[i].id == me.car:
-						index = i
-						break
+				index = GameData.car_index(me.car, Save.car)
 			goto_menu()
-			_apply_room_car(index)
-			_apply_lights()
+			_apply_car_setup(index)
+			_net_profile(index)
 			car.room_gravity = Net.Rules.GRAVITY[config.gravity]
 			car.gravity_scale = car.room_gravity
 			_net_place(net.slot)
