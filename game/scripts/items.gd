@@ -180,7 +180,7 @@ var hazards: Array = []           # 地上的东西 {owner, id, kind, pos, dir, 
 var shots: Array = []             # 沿赛道跑的（保龄球 / 小旋风）{kind, owner, id, t0, s0, lat0, phi, hit, node, pos}
 var pend: Array = []              # 自己要中招的（打人的道具飞到了）[真实时刻, kind, 使用者槽]
 var dead := {}                    # 已经被吃掉的地上道具 "owner/id"（对方的放置事件晚到也不再生成）
-var tow_by := {}                  # 槽 -> [牵引的目标槽, 到期时刻]（别人用牵引光束：画光束）
+var tow_by := {}                  # 使用者槽 -> 牵引目标、过期时间和车帧标志要求
 var no_bump_until := 0.0          # 瞬移 / 时光弹刚换了位置：这之前本机车不和别人的车碰撞（只影响本机，不发幽灵位）
 var stats := {"picked": 0, "used": 0, "hit": 0, "blocked": 0, "immune": 0, "pulse_rx": 0, "use_rx": 0, "target_rx": 0, "echo": 0, "miss": 0}
 var last_hit := ""                # 最近一次中招的道具（测试看）
@@ -301,7 +301,7 @@ func start(tr: Track, _hw := 0.0) -> void:
 	fx.warmup(_box_mesh, _box_mat)
 	x.start()
 
-func stop() -> void:
+func stop(keep_tows := false) -> void:
 	on = false
 	held = ""
 	wait_t = 0.0
@@ -317,7 +317,8 @@ func stop() -> void:
 	shots.clear()
 	pend.clear()
 	dead.clear()
-	tow_by.clear()
+	if not keep_tows:
+		tow_by.clear()
 	_star_cd.clear()
 	_tow_tgt = -1
 	_prev_pos = Vector3.INF
@@ -337,7 +338,7 @@ func tick(dt: float, ghost: bool) -> void:
 	clear_t = 0.0 if ghost else clear_t + dt
 	if wait_t > 0.0:
 		wait_t = maxf(0.0, wait_t - dt)
-	_consume_net()
+	consume_net()
 	for i in range(hazards.size() - 1, -1, -1):
 		var h: Dictionary = hazards[i]
 		h["age"] = float(h["age"]) + dt
@@ -460,7 +461,10 @@ func use() -> bool:
 		car.use_tow(float(p["max_s"]), float(p["cap_top"]))
 		held = ""
 		stats["used"] += 1
-		_send_use(k, {"to": [tg]})
+		var tow := {"to": [tg]}
+		if car.mega_t > 0.0:
+			tow["after_mega"] = true
+		_send_use(k, tow)
 		message.emit("牵引光束 → %s" % _who(tg), 1)
 		return true
 	held = ""
@@ -585,11 +589,14 @@ static func _slots(a) -> Array:
 	return out
 
 # ------------------------------------------------------------------ 收到的事件
-func _consume_net() -> void:
+func consume_net(watching := false) -> void:
 	if net == null:
 		return
 	while not net.item_in.is_empty():
 		var j: Dictionary = net.item_in.pop_front()
+		# 观战只更新远端车的牵引目标，不执行本车的拾取、受击等逻辑。
+		if watching and (j.get("kind") != "use" or j.get("item") not in ["tow", "mega_nitro"]):
+			continue
 		on_event(j)
 
 # 一个道具事件（房主转发来的 / 房主本机的；测试直接调）：画出来，作用到自己的车就中招
@@ -648,10 +655,17 @@ func _on_use(j: Dictionary) -> void:
 				fx.flash(q0 + Vector3(0, 0.8, 0), COLORS["warp"], 3.5, 0.5)
 		"spring":
 			fx.spring_at(owner)
+		"mega_nitro":
+			# 牵引可能比超级氮气更晚结束。保留目标，等独立牵引位再出现。
+			if tow_by.has(owner):
+				tow_by[owner].require_bit = true
 		"tow":
 			var to := _slots(j.get("to"))
-			if not to.is_empty():
-				tow_by[owner] = [int(to[0]), Net.now() + pf("tow", "max_s", 4.0) + 0.5]
+			tow_by[owner] = {
+				"target": int(to[0]) if not to.is_empty() else -1,
+				"until": Net.now() + pf("tow", "max_s", 4.0) + 0.5,
+				"require_bit": j.get("after_mega", false) == true,
+			}
 		_:
 			x.on_use(j)                   # v2.14：反弹镜、安全气囊、侧闪、哑炮
 

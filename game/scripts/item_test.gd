@@ -283,7 +283,9 @@ static func _case(m, id: String) -> String:
 			await _place(m, 80.0)
 			_give(items, id)
 			items.use()
-			await _frames(m, 3)
+			# 半透明由 Items._process 应用。慢帧时多个物理步会挤在同一画面帧内。
+			await m.get_tree().process_frame
+			await m.get_tree().physics_frame
 			var a1 := _alpha(car.vis)
 			var bits3 := car.fx_bits()
 			var ho0 := int(items.stats.get("hit_oil", 0))         # 统计是整场累计的：看这一项里加了几次

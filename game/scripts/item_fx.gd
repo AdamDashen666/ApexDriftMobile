@@ -10,7 +10,7 @@ const VIS_FAR := 300.0
 const SPARK_N := 256
 const MAX_SLOTS := 8
 const INK_N := 10
-const STAR_SPARK_DT := 0.03     # 无敌星 / 超级氮气的拖尾火花间隔
+const STAR_SPARK_DT := 0.03     # 无敌星 / 爆胎的火花间隔
 
 # 发光球（护盾 / 闪光 / 电磁脉冲 / 冰冻弹 / 时光弹 / 无敌星的彩虹壳 / 保龄球）：边缘亮的加色，里外两面都画（镜头在球里也看得见）
 const GLOW2_SHADER := """
@@ -42,7 +42,10 @@ uniform int mode = 0;
 void fragment() {
 	float k = 1.0;
 	if (mode == 1) {
-		k = 0.55 + 0.45 * sin(UV.y * 40.0 - TIME * 18.0);
+		float edge = 1.0 - abs(UV.x * 2.0 - 1.0);
+		float pulse = 0.5 + 0.5 * sin(UV.y * 31.4 + TIME * 13.0);
+		float ends = smoothstep(0.0, 0.10, min(UV.y, 1.0 - UV.y));
+		k = edge * edge * (0.35 + 0.55 * pulse) * ends * smoothstep(0.6, 2.8, -VERTEX.z);
 	} else if (mode == 2) {
 		float s = sin(UV.x * 18.85 + UV.y * 9.0 - TIME * 7.0);
 		k = (0.25 + 0.75 * smoothstep(0.1, 1.0, s)) * (1.0 - UV.y * 0.5);
@@ -122,6 +125,44 @@ void fragment() {
 	float n = 0.5 + 0.5 * sin(lp.x * 5.0 + TIME * 0.5) * sin(lp.y * 6.0 - TIME * 0.4) * sin(lp.z * 4.5 + TIME * 0.45);
 	ALBEDO = vec3(0.56, 0.57, 0.59) * (0.85 + 0.25 * n);
 	ALPHA = clamp(pow(f, 1.4) * (0.6 + 0.4 * n), 0.0, 1.0) * 0.82 * a;
+}
+"""
+
+# 每个喷口一张面片，实例的 +X 指向喷射方向。沿喷口轴观察时也给焰心留出宽度。
+const BOOST_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled, fog_disabled, blend_add;
+uniform vec3 tint : source_color = vec3(0.20, 0.58, 1.0);
+uniform float mega = 0.0;
+varying float phase;
+varying float intensity;
+void vertex() {
+	vec3 nozzle = MODELVIEW_MATRIX[3].xyz;
+	vec3 axis = MODELVIEW_MATRIX[0].xyz;
+	vec3 eye = -nozzle / max(length(nozzle), 0.001);
+	vec3 side = cross(eye, axis);
+	float span = length(side);
+	side = span > 0.0001 ? side / span : vec3(0.0, 1.0, 0.0);
+	phase = TIME * 29.0 + float(INSTANCE_ID) * 2.4;
+	float reach = (0.84 + 0.55 * mega) * (1.0 + 0.065 * sin(phase) + 0.04 * sin(phase * 1.7));
+	float radius = (0.105 + 0.038 * mega) * length(MODELVIEW_MATRIX[1].xyz);
+	float head_on = 1.0 - smoothstep(0.0, 0.28, span / max(length(axis), 0.001));
+	vec3 along = axis * reach + cross(side, eye) * radius * head_on;
+	vec3 p = nozzle + along * (UV.x - 0.07) + side * (VERTEX.y * 2.0 * radius);
+	intensity = smoothstep(0.65, 2.25, -p.z) * (1.0 - 0.35 * head_on);
+	POSITION = PROJECTION_MATRIX * vec4(p, 1.0);
+}
+void fragment() {
+	float u = UV.x;
+	float ripple = sin(19.0 * u - phase) * u;
+	float r = abs(UV.y * 2.0 - 1.0 + ripple * 0.12);
+	float tail = 1.0 - smoothstep(0.05, 1.0, u);
+	float envelope = smoothstep(0.0, 0.11, u) * tail;
+	float halo = 1.0 - smoothstep(0.0, 0.95 - u * 0.42, r);
+	float core = 1.0 - smoothstep(0.0, 0.48 - u * 0.37, r);
+	vec3 flame = tint * (halo * 0.68 + core * (0.60 + 0.26 * ripple));
+	flame += vec3(0.50, 0.57, 0.65) * core * core * (1.0 - smoothstep(0.1, 0.47, u));
+	ALBEDO = flame * envelope * intensity;
 }
 """
 
@@ -236,10 +277,12 @@ void fragment() {
 	if (speed > 0.0) {
 		float r = length(q);
 		float ang = atan(q.y, q.x);
-		float k = floor((ang + 3.1416) / 6.2832 * 90.0);
-		float h = hash(vec2(k, 1.7));
+		float sector = (ang + 3.1416) / 6.2832 * 128.0;
+		float h = hash(vec2(floor(sector), 1.7));
 		float mv = fract(r * 2.5 - TIME * 3.5 + h * 7.0);
-		float la = clamp(speed * step(0.72, h) * smoothstep(0.28, 0.75, r) * smoothstep(0.0, 0.25, mv) * smoothstep(0.7, 0.3, mv) * 0.5, 0.0, 1.0);
+		float line = 1.0 - smoothstep(0.0, 0.12, abs(fract(sector) - 0.5));
+		float trail = smoothstep(0.0, 0.30, mv) * (1.0 - smoothstep(0.30, 0.52, mv));
+		float la = speed * step(0.60, h) * smoothstep(0.32, 0.69, r) * line * trail * 0.44;
 		c = c * (1.0 - la) + vec3(0.78, 0.65, 1.0) * la;
 		a = la + a * (1.0 - la);
 	}
@@ -287,7 +330,7 @@ var _over: ColorRect
 var _omat: ShaderMaterial
 var _m_glow: ShaderMaterial       # 护盾（v2.12 的 item_glow）
 var _flame_colors: Array[ShaderMaterial] = []
-var _m_flame: ShaderMaterial
+var _exhausts: Dictionary = {}
 var _m_mega: ShaderMaterial
 var _m_star: ShaderMaterial
 var _m_spring: ShaderMaterial
@@ -338,6 +381,24 @@ func release(nd: Variant) -> void:
 		return
 	n.visible = false
 	n.set_meta("busy", false)
+
+# 每款车只建一份喷口布局，所有玩家共用。无排气车型从车尾中央喷射。
+func _build_exhausts() -> void:
+	var quad := QuadMesh.new()
+	for info in GameData.cars:
+		var ports: Array = info.get("exhaust", [])
+		var layout := MultiMesh.new()
+		layout.transform_format = MultiMesh.TRANSFORM_3D
+		layout.mesh = quad
+		layout.instance_count = maxi(1, ports.size())
+		for i in layout.instance_count:
+			var pos := Vector3(-float(info.get("length", 4.5)) * 0.5, 0.35, 0.0)
+			if not ports.is_empty():
+				var port: Array = ports[i]
+				pos = Vector3(port[0], port[1], port[2])
+			var yaw := -signf(pos.z) * PI * 0.5 if pos.x > -0.6 else PI
+			layout.set_instance_transform(i, Transform3D(Basis(Vector3.UP, yaw), pos))
+		_exhausts[info.id] = layout
 
 func _build() -> void:
 	_sphere = SphereMesh.new()
@@ -523,14 +584,11 @@ func _build() -> void:
 		return root)
 	# ---- 每个槽一套车身特效
 	_m_glow = Mats.make("item_glow", Items.GLOW_SHADER)
-	_m_flame = Mats.make("item_flame", Items.FLAME_SHADER)
-	_flame_colors = [_m_flame]
+	_build_exhausts()
+	_flame_colors = [Mats.make("item_boost", BOOST_SHADER)]
 	for i in range(1, 4):
-		var flame := _m_flame.duplicate() as ShaderMaterial
-		flame.set_shader_parameter("tint", Car.KIT_COLORS[i])
-		_flame_colors.append(flame)
-	_m_mega = _m_flame.duplicate() as ShaderMaterial
-	_m_mega.set_shader_parameter("tint", Color(0.55, 0.25, 1.0))
+		_flame_colors.append(Mats.make("item_boost", BOOST_SHADER, {"tint": Car.KIT_COLORS[i]}))
+	_m_mega = Mats.make("item_boost", BOOST_SHADER, {"tint": Color(0.59, 0.29, 1.0), "mega": 1.0})
 	_m_star = glow2.duplicate() as ShaderMaterial
 	_m_star.set_shader_parameter("rainbow", 1.0)
 	_m_star.set_shader_parameter("core", 0.22)
@@ -541,12 +599,7 @@ func _build() -> void:
 	_m_beam.set_shader_parameter("col", Items.COLORS["tow"])
 	_m_beam.set_shader_parameter("mode", 1)
 	_m_ice = Mats.make("chaos_ice", Chaos.ICE_SHADER)
-	var fl_mesh := CylinderMesh.new()
-	fl_mesh.top_radius = 0.0
-	fl_mesh.bottom_radius = 0.17
-	fl_mesh.height = 1.2
-	fl_mesh.radial_segments = 10
-	fl_mesh.rings = 1
+	var beam_mesh := QuadMesh.new()
 	var box1 := BoxMesh.new()
 	box1.size = Vector3.ONE
 	for s in MAX_SLOTS:
@@ -562,23 +615,17 @@ func _build() -> void:
 		star.scale = Vector3(3.0, 1.35, 1.7)
 		star.position = Vector3(0, 0.75, 0)
 		root.add_child(star)
-		var flames: Array = []
-		var megas: Array = []
-		for side in [-0.38, 0.38]:
-			var fl := _mi(fl_mesh, _m_flame)
-			fl.rotation.z = PI * 0.5        # 圆柱轴 +Y 转到 −X（车尾方向）：粗的一头贴着排气口，细的一头朝后
-			fl.position = Vector3(-2.85, 0.42, float(side))
-			root.add_child(fl)
-			flames.append(fl)
-			var mg := _mi(fl_mesh, _m_mega)
-			mg.rotation.z = PI * 0.5
-			mg.position = Vector3(-3.4, 0.45, float(side) * 1.2)
-			root.add_child(mg)
-			megas.append(mg)
+		var boost := MultiMeshInstance3D.new()
+		boost.multimesh = _exhausts[GameData.cars[0].id]
+		boost.material_override = _flame_colors[0]
+		boost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		boost.visibility_range_end = VIS_FAR
+		boost.custom_aabb = AABB(Vector3(-4.5, -0.3, -2.7), Vector3(5.0, 1.6, 5.4))
+		root.add_child(boost)
 		var spr := _mi(_cyl, _m_spring)
 		spr.visible = false
 		root.add_child(spr)
-		var beam := _mi(_cyl, _m_beam)
+		var beam := _mi(beam_mesh, _m_beam)
 		beam.top_level = true
 		beam.visible = false
 		add_child(beam)
@@ -586,7 +633,7 @@ func _build() -> void:
 		ice.top_level = true
 		ice.visible = false
 		add_child(ice)
-		_sets.append({"root": root, "shield": sh, "star": star, "flames": flames, "mega": megas, "spring": spr, "spring_t": -1.0,
+		_sets.append({"root": root, "shield": sh, "star": star, "boost": boost, "spring": spr, "spring_t": -1.0,
 			"beam": beam, "ice": ice, "puff": 0.0})
 	# ---- 火花（MultiMesh，环形缓冲）
 	_sp = MultiMesh.new()
@@ -740,6 +787,7 @@ func clear() -> void:
 
 func _set_off(st: Dictionary) -> void:
 	(st["root"] as Node3D).visible = false
+	(st["boost"] as Node3D).visible = false
 	(st["beam"] as Node3D).visible = false
 	(st["ice"] as Node3D).visible = false
 
@@ -1195,6 +1243,8 @@ func cars_tick(dt: float) -> void:
 		var xf := Transform3D.IDENTITY
 		var bits := 0
 		var kit := 0
+		var body: MeshInstance3D
+		var car_id := ""
 		var rear := 2.25
 		var ok := false
 		var ice_on := false
@@ -1203,6 +1253,8 @@ func cars_tick(dt: float) -> void:
 			xf = car.visual_xf()
 			bits = car.fx_bits()
 			kit = car.kit
+			body = car.body_mesh
+			car_id = car.info.get("id", "")
 			ok = true
 			ice_on = car.ice_t > 0.0
 			rear = float(car.info.get("length", 4.5)) * 0.5
@@ -1213,6 +1265,8 @@ func cars_tick(dt: float) -> void:
 				xf = pz.global_transform
 				bits = pz.fx
 				kit = pz.kit
+				body = pz.body_mesh
+				car_id = pz.info.get("id", "")
 				ok = true
 				var sc := Vector3.ONE
 				if _vict.has(s):
@@ -1235,34 +1289,40 @@ func cars_tick(dt: float) -> void:
 			sp_t += dt
 			st["spring_t"] = sp_t if sp_t < 0.6 else -1.0
 		var tow_to := -1
+		var mega := false
 		if ok and (bits & 8) != 0:
 			if s == me:
-				tow_to = items.tow_target()
-			elif items.tow_by.has(s) and t < float(items.tow_by[s][1]):
-				tow_to = int(items.tow_by[s][0])
-		var any := ok and ((bits & (1 | 2 | 8 | 16)) != 0 or spring_on)
+				mega = car.mega_t > 0.0
+				if not mega:
+					tow_to = items.tow_target()
+			else:
+				var towing := (bits & Car.FX_TOW) != 0
+				if items.tow_by.has(s):
+					var tow: Dictionary = items.tow_by[s]
+					if towing:
+						tow.require_bit = true
+					# 旧版用事件区分共同的加速位，新版在叠加期间以车帧为准。
+					if t < float(tow.until) and (towing or not tow.require_bit):
+						towing = true
+						tow_to = int(tow.target)
+				mega = not towing
+		var boost: MultiMeshInstance3D = st["boost"]
+		var boosting := mega or (bits & 1) != 0
+		boost.visible = boosting and body != null and body.is_visible_in_tree() and _exhausts.has(car_id)
+		var any := ok and ((bits & (2 | 16)) != 0 or spring_on or boost.visible)
 		root.visible = any
 		if any:
 			root.global_transform = xf
 			(st["shield"] as Node3D).visible = (bits & 2) != 0
 			(st["star"] as Node3D).visible = (bits & 16) != 0
-			for fl in st["flames"]:
-				var nf: MeshInstance3D = fl
-				var flame := _flame_colors[(kit >> 6) & 3]
-				if nf.material_override != flame:
-					nf.material_override = flame
-				nf.visible = (bits & 1) != 0
-				nf.position.x = -rear - 0.6
-				var kk := 0.8 + 0.35 * sin(Time.get_ticks_msec() * 0.05 + nf.position.z * 9.0)
-				nf.scale = Vector3(1.0, kk, 1.0)
-			var mega := (bits & 8) != 0 and tow_to < 0
-			for mg in st["mega"]:
-				var nm: Node3D = mg
-				nm.visible = mega
-				if mega:
-					var k2 := 1.9 * (0.85 + 0.3 * sin(Time.get_ticks_msec() * 0.06 + nm.position.z * 7.0))
-					nm.scale = Vector3(1.9, k2, 1.9)
-					nm.position.x = -rear - 0.6 * k2
+			if boost.visible:
+				var layout: MultiMesh = _exhausts[car_id]
+				if boost.multimesh != layout:
+					boost.multimesh = layout
+				var flame := _m_mega if mega else _flame_colors[(kit >> 6) & 3]
+				if boost.material_override != flame:
+					boost.material_override = flame
+				boost.global_transform = body.global_transform
 			spr.visible = spring_on
 			if spring_on:
 				var hh := sin(clampf(sp_t / 0.6, 0.0, 1.0) * PI) * 1.4
@@ -1270,14 +1330,12 @@ func cars_tick(dt: float) -> void:
 				spr.position = Vector3(0, -hh * 0.5 + 0.25, 0)
 			if (bits & 16) != 0 and emit:
 				spark(xf * Vector3(-rear, 0.6, _rng.randf_range(-0.8, 0.8)), Vector3(0, _rng.randf_range(0.5, 2.0), 0), Color.from_hsv(_rng.randf(), 0.5, 1.0), 0.35, 0.6)
-			if mega and emit:
-				spark(xf * Vector3(-rear - 0.5, 0.45, _rng.randf_range(-0.5, 0.5)), -xf.basis.x * 8.0, Color(0.6, 0.45, 1.0), 0.3, 0.3)
 		# 牵引光束：连到前车
 		var beam: Node3D = st["beam"]
 		var bt := _car_pos(tow_to) if tow_to >= 0 else Vector3.INF
 		beam.visible = ok and bt != Vector3.INF
 		if beam.visible:
-			_beam(beam, xf.origin + Vector3(0, 0.8, 0), bt + Vector3(0, 0.8, 0))
+			_beam(beam, xf.origin + Vector3(0, 1.0, 0), bt + Vector3(0, 1.0, 0))
 		# 冰冻弹的冰块
 		var ice: Node3D = st["ice"]
 		ice.visible = ok and ice_on
@@ -1297,14 +1355,17 @@ func cars_tick(dt: float) -> void:
 func _beam(n: Node3D, a: Vector3, b: Vector3) -> void:
 	var d := b - a
 	var l := d.length()
-	if l < 0.1:
+	var cam := get_viewport().get_camera_3d()
+	if l < 0.1 or cam == null:
 		n.visible = false
 		return
 	var y := d / l
-	var x := y.cross(Vector3.UP)
-	x = x.normalized() if x.length() > 0.01 else Vector3.RIGHT
-	var z := x.cross(y).normalized()
-	n.global_transform = Transform3D(Basis(x * 0.12, y * l, z * 0.12), (a + b) * 0.5)
+	var x := y.cross(cam.global_position - a)
+	if x.length_squared() < 0.0001:
+		n.visible = false
+		return
+	x = x.normalized()
+	n.global_transform = Transform3D(Basis(x * 0.20, y * l, x.cross(y)), (a + b) * 0.5)
 
 # 自己的车：幽灵半透明、超级氮气的视野和速度线、断电车灯、烟幕 / 墨汁 / 时光倒流 / 白闪的全屏盖层
 func _self_tick(dt: float) -> void:

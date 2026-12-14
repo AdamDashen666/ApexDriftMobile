@@ -36,6 +36,7 @@ func run() -> void:
 	check_weather()
 	await check_loading()
 	await check_warmup()
+	check_boost()
 	game.queue_free()
 	for frame in 5:
 		await process_frame
@@ -483,6 +484,7 @@ func check_room_garage() -> void:
 	check(Save.car == 0 and Save.tuning_slot(own.id) == 1 and Save.paints[0] == 3, "临时车型保留个人车库选择")
 	net.set_loaded(MAP)
 	net.room.players.append({"slot": 1, "loaded": MAP, "spectator": true})
+	check(net._chaos_racers() == [0] and not net._in_race(1), "观战者不进入道具雨和随机效果名单")
 	net.host_return_lobby()
 	check(net.local.loaded == "" and net._player(1).loaded == "" and not net._player(1).get("spectator", false), "回大厅清空双方加载标记和观战身份")
 	net.room.players.pop_back()
@@ -587,4 +589,73 @@ func check_warmup() -> void:
 	check(beam.get_meta("busy"), "上一局的预热提前释放了下一局的特效")
 	await process_frame
 	check(items.x.fx.idle() == "", "预热结束后回收特效")
+	items.stop()
+
+func check_boost() -> void:
+	var items: Items = game.items
+	var car := items.car
+	var fx := items.fx
+	var local: MultiMeshInstance3D = fx._sets[items.my_slot()].boost
+	car.use_tow(4.0, 1.1)
+	var tow_bits := car.item_fx_bits()
+	check(tow_bits == (8 | Car.FX_TOW), "牵引帧包含兼容加速位与独立牵引位")
+	fx.cars_tick(0.016)
+	check(not local.is_visible_in_tree(), "牵引丢失目标时误画超级氮气")
+	car.clear_items()
+	car.use_nitro()
+	car.use_mega(4.0, 14.0, 1.25)
+	fx.cars_tick(0.016)
+	check(local.is_visible_in_tree() and local.material_override == fx._m_mega, "同时加速时使用超级氮气喷焰")
+	car.clear_items()
+	var peer := Puppet.new()
+	game.add_child(peer)
+	peer.global_position = car.visual_xf().origin + Vector3(8, 0, 3)
+	items.test_pups[1] = peer
+	var remote: MultiMeshInstance3D = fx._sets[1].boost
+	peer.fx = 1
+	for info in GameData.cars:
+		peer.set_car(info.id, 2, 160)
+		fx.cars_tick(0.016)
+		check(remote.is_visible_in_tree() and remote.material_override == fx._flame_colors[2], "远端氮气配色 " + info.id)
+		check(remote.global_transform.is_equal_approx(peer.body_mesh.global_transform), "喷口随车高 " + info.id)
+		check(remote.multimesh.instance_count == maxi(1, info.exhaust.size()), "排气数量 " + info.id)
+	peer.fx = tow_bits | Car.FX_COLLISION
+	fx.cars_tick(0.016)
+	check(not remote.is_visible_in_tree() and not fx._sets[1].beam.visible, "中途加入仅收到牵引车帧时不喷焰")
+	peer.fx = 8  # 旧版车帧靠道具事件区分
+	items.on_event({"kind": "use", "item": "tow", "slot": 1, "to": []})
+	fx.cars_tick(0.016)
+	check(not remote.is_visible_in_tree() and not fx._sets[1].beam.visible, "远端无目标时收起光束和喷焰")
+	items.net.item_in.append({"kind": "give", "item": "nitro", "to": items.net.slot})
+	items.net.item_in.append({"kind": "use", "item": "tow", "slot": 1, "to": [items.my_slot()]})
+	items.consume_net(true)
+	check(items.net.item_in.is_empty() and items.held.is_empty(), "观战只消费画面信息，不能获得道具")
+	items.stop(true)
+	fx.cars_tick(0.016)
+	check(not remote.is_visible_in_tree() and fx._sets[1].beam.visible, "冲线转观战保留远端牵引光束")
+	items.net.item_in.append({"kind": "use", "item": "mega_nitro", "slot": 1})
+	items.consume_net(true)
+	fx.cars_tick(0.016)
+	check(remote.is_visible_in_tree() and remote.material_override == fx._m_mega and not fx._sets[1].beam.visible, "切超级氮气后收起旧光束")
+	items.on_event({"kind": "use", "item": "tow", "slot": 1, "to": [items.my_slot()], "after_mega": true})
+	fx.cars_tick(0.016)
+	check(remote.is_visible_in_tree() and remote.material_override == fx._m_mega and not fx._sets[1].beam.visible, "超级氮气中接牵引保持超级喷焰")
+	peer.fx = tow_bits
+	fx.cars_tick(0.016)
+	check(not remote.is_visible_in_tree() and fx._sets[1].beam.visible, "超级氮气结束恢复未到期的牵引")
+	peer.fx = 8
+	fx.cars_tick(0.016)
+	check(remote.is_visible_in_tree() and not fx._sets[1].beam.visible, "再次超级加速以车帧为准")
+	peer.body_mesh.hide()
+	fx.cars_tick(0.016)
+	check(not remote.is_visible_in_tree(), "车身隐藏时收起喷焰")
+	peer.body_mesh.show()
+	peer.fx = 1
+	fx.cars_tick(0.016)
+	check(remote.is_visible_in_tree() and remote.material_override == fx._flame_colors[2], "超级氮气到期后恢复普通氮气配色")
+	peer.fx = 0
+	fx.cars_tick(0.016)
+	check(not remote.is_visible_in_tree() and not local.is_visible_in_tree(), "加速结束收回全部喷焰")
+	items.test_pups.clear()
+	peer.queue_free()
 	items.stop()

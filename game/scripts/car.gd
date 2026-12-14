@@ -437,6 +437,7 @@ var room_gravity := 1.0
 
 # 四个受力方向单独累计，车轮、碰撞盒和轮胎抓地仍取物理车身。
 const FX_COLLISION := 64   # 独立的观战与回放提示，有效期 0.65 秒
+const FX_TOW := 128        # 观战中途加入时，首个车帧就能区分牵引和超级氮气
 var _crush := Vector4.ZERO
 var _crush_shift := Vector3.ZERO
 var _last_body_hit := -10.0
@@ -969,6 +970,8 @@ func item_fx_bits() -> int:
 		b |= 4
 	if mega_t > 0.0 or tow_t > 0.0:
 		b |= 8
+	if tow_t > 0.0 and mega_t <= 0.0:
+		b |= FX_TOW
 	if star_t > 0.0:
 		b |= 16
 	if ghost_t > 0.0:

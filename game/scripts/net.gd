@@ -2163,7 +2163,7 @@ func _chaos_racers() -> Array:
 	var out: Array = []
 	var race_mode := String(room.get("mode", "")) == "race"
 	for p in room.get("players", []):
-		if not race_mode or int(p.get("finish_ms", -1)) < 0:
+		if not p.get("spectator", false) and (not race_mode or int(p.get("finish_ms", -1)) < 0):
 			out.append(int(p["slot"]))
 	return out
 
@@ -2337,7 +2337,7 @@ func _dist_of(s: int) -> float:
 # 还在比赛里（在房间里、没冲线）
 func _in_race(s: int) -> bool:
 	var pl := _player(s)
-	if pl.is_empty() or int(pl.get("finish_ms", -1)) >= 0:
+	if pl.is_empty() or pl.get("spectator", false) or int(pl.get("finish_ms", -1)) >= 0:
 		return false
 	var rec := _car_of(s)
 	return rec.is_empty() or (int(rec["flags"]) & F_FINISHED) == 0
@@ -2437,7 +2437,7 @@ func _item_rain(t: float) -> void:
 	if not items_on() or phase() != "race":
 		log_line("item_rain：这局没开道具 / 不在比赛中，不发")
 		return
-	var n: int = room["players"].size()
+	var n := active_racers()
 	for p in room["players"]:
 		var s := int(p["slot"])
 		if not _in_race(s) or String(held_by.get(s, "")) != "":

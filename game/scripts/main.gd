@@ -1858,6 +1858,8 @@ func _tick_net(dt: float) -> void:
 			ui.screen = "lanwait"
 			net_seen = ph
 			_update_puppets(dt, true, true)
+			if ph == "race" and net.items_on():
+				items.consume_net(true)
 			if ph != "results":
 				_watch()
 			return
@@ -1892,9 +1894,11 @@ func _tick_net(dt: float) -> void:
 	if want_items and not items.on:
 		items.start(world.track)
 	elif not want_items and items.on:
-		items.stop()
+		items.stop(net_done and ph == "race")
 	if items.on and ph != "loading":
 		items.tick(dt, ghost or st != St.PLAY)
+	elif net_done and ph == "race" and net.items_on():
+		items.consume_net(true)
 	if net_placed and ph != "lobby":
 		var fl := 0
 		if ghost:
@@ -5113,7 +5117,7 @@ func _lantest_items_host(peer: String, plog: String) -> void:
 			pup_rise = maxf(pup_rise, pz.global_position.y - b0.y)
 			pup_far = maxf(pup_far, Vector2(pz.global_position.x - b0.x, pz.global_position.z - b0.z).length())
 		if items.tow_by.has(1):
-			tow_to = int(items.tow_by[1][0])
+			tow_to = int(items.tow_by[1].target)
 		ac_max = maxf(ac_max, maxf(net.ac.get_score(0), net.ac.get_score(1)))
 		if warp_t < 0.0 and int(items.stats.get("use_rx_warp", 0)) >= 1:
 			warp_t = Net.now()
