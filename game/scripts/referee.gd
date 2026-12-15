@@ -140,7 +140,7 @@ func tick(dt: float, playing: bool, paused: bool) -> void:
 	if gt - _last < SAMPLE - 1e-6:
 		return
 	_last = gt
-	var relax := {}
+	var relax := {"accel": car.performance.accel}
 	if gt < _reset_until:
 		relax["teleport"] = true
 	if gt - _launch_t < LAUNCH_GRACE or gt - _air_t < LAND_GRACE:

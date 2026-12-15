@@ -203,7 +203,7 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 	# 车速：水平速度 > 该车极速 × 1.12（× 随机效果的放宽倍率）+ 8 m/s，每条 +2
 	if hs > top_ms * 1.12 * rk + 8.0:
 		out.append(["车速异常", 2.0])
-	# 加速：水平速度在 ≥ 0.25 秒的窗口里平均增加率 > 32 m/s²，且窗口里 8 米内没有别的车（被撞），每次 +3。
+	# 加速：水平速度在 ≥ 0.25 秒的窗口里平均增加率超过本车加速上限，且窗口里 8 米内没有别的车（被撞），每次 +3。
 	# 只看增加：减速不算（撞墙一下扣掉 85% 车速，一帧里的减速度能上千 m/s²）。
 	# 只在竞速比赛中查：游乐场的翻滚环 / 半管 / 碗池壁上竖直和水平速度互相转换，水平速度零点几秒能涨几十 m/s，会误报（赛道上没有这种地形）。
 	# 随机效果放宽速度 / 空中 / 传送的窗口里也不查（效果本身就是突然加速 / 弹起；乾坤大挪移连车速一起换成对方的）；
@@ -229,7 +229,9 @@ func check(slot: int, r: Dictionary, recv_t: float, top_ms: float, track_len: fl
 		while i >= 0:
 			var t0 := float(win[i][0])
 			if ut - t0 >= 0.25:
-				if (hs - float(win[i][1])) / (ut - t0) > 32.0 and float(s["near"]) < t0:
+				# 与 Windows 一致，覆盖高加速调校的起步峰值与坡度余量。
+				var accel_limit := maxf(32.0, 12.0 * float(relax.get("accel", 1.0)) + 4.0)
+				if (hs - float(win[i][1])) / (ut - t0) > accel_limit and float(s["near"]) < t0:
 					out.append(["加速异常", 3.0])
 					s["win"] = [[ut, hs]]
 				break

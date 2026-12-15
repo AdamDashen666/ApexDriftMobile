@@ -2070,10 +2070,7 @@ func edit_tuning(cmd: String, index: int) -> void:
 		"tune_minus", "tune_plus":
 			var step := 1 if cmd == "tune_plus" else -1
 			if not CarTune.adjust(draft.points, index, step, GameData.cars[Save.car].top):
-				if step < 0:
-					tune_error = "这项已到下限"
-				else:
-					tune_error = "先降低另一项，再加点" if CarTune.available(draft.points) == 0 else "已到最高挡红线 376 km/h"
+				tune_error = "这项已降至原厂的 50%" if step < 0 else "先降低另一项，再加点"
 
 func save_tuning(factory: Dictionary) -> bool:
 	for i in tune_drafts.size():
@@ -2132,7 +2129,7 @@ func _frame_tuning() -> void:
 
 func _draw_tune_help() -> void:
 	const HELP := [
-		"提高直道上的最高车速。长直道更有用，最高挡红线为 376 km/h。",
+		"提高直道上的最高车速。长直道更容易发挥优势。",
 		"增加驱动力，起步和出弯提速更快。",
 		"增强轮胎的侧向抓地，过弯更稳，车尾更难滑出。",
 		"增大漂移时的甩尾角度，手动控制时更容易甩动车尾。",
@@ -2147,7 +2144,7 @@ func _draw_tune_help() -> void:
 	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.97))
 	_title(x, y + 40, "属性说明", GameData.cars[Save.car].name)
 	_btn("tune_resume", "返回调校", Rect2(page.end.x - 165, y + 2, 165, 50), true, 21)
-	_txt_fit(f_body, "降低一项可把点数转给其他项。每项最低 -10，剩余点数用完后即可保存。", Vector2(x, y + 89), 20, width, faded)
+	_txt_fit(f_body, "每项最低为原厂的 50%，最后一步减到下限为止。将点数分配完即可保存。", Vector2(x, y + 89), 20, width, faded)
 	for i in CarTune.LABELS.size():
 		var cy := y + 147 + i * 67
 		cb.rect(Rect2(x, cy - 34, width, 1), Color(PAPER, 0.14))
@@ -2190,7 +2187,7 @@ func _draw_tuning() -> void:
 		_btn("tune_slot:%d" % i, label, Rect2(x + width * 0.35 + slot_step * i, y + 2, slot_step - 12, 44), i == tune_slot, 18)
 	_txt(f_zh, "可用点数   %d" % left, Vector2(edge - 154, y + 33), 23, accent, HORIZONTAL_ALIGNMENT_RIGHT)
 	_btn("tune_help", "属性说明", Rect2(edge - 119, y + 2, 119, 44), false, 18)
-	var tip := "每减 1 点可转给其他项，单项最低 -10。"
+	var tip := "每项最低为原厂的 50%，减点可转给其他项。"
 	if _last_pad or Desk.active:
 		tip = ("LB / RB 切方案，LT / RT 查赛道" if _last_pad else "Q / E 切方案，Z / C 查赛道") + "   ·   " + tip
 	_txt_fit(f_body, tip if tune_error == "" else tune_error, Vector2(stats, y + 78), 16, edge - stats, faded if tune_error == "" else Color(1, 0.55, 0.4))
@@ -2209,12 +2206,16 @@ func _draw_tuning() -> void:
 		var bar_x := stats + 59
 		var bar_w := edge - 430 - bar_x
 		# 灰色上条是基准，下条显示草稿，白线固定在原厂位置。
+		var stock := float(factory.top) if i == CarTune.SPEED else 100.0
+		var span := stock * 0.5 + CarTune.limit(i, factory.top) * float(CarTune.STEPS[i])
+		var stock_mark := 0.05 + 0.95 * stock * 0.5 / span
 		for row in 2:
-			var pts := int(before[i]) if row == 0 else int(tune_draft[i])
+			var value := CarTune.value(before if row == 0 else tune_draft, i, factory.top)
+			var fraction := 0.05 + 0.95 * (value - stock * 0.5) / span
 			var bar_y := cy - 11 + row * 14
 			cb.rect(Rect2(bar_x, bar_y, bar_w, 8), Color(PAPER, 0.11))
-			cb.rect(Rect2(bar_x, bar_y, bar_w * (0.2 + 0.8 * pts / CarTune.TRANSFERABLE), 8), Color(PAPER, 0.50) if row == 0 else col)
-		cb.rect(Rect2(bar_x + bar_w * 0.2 - 1, cy - 14, 2, 28), faded)
+			cb.rect(Rect2(bar_x, bar_y, bar_w * fraction, 8), Color(PAPER, 0.50) if row == 0 else col)
+		cb.rect(Rect2(bar_x + bar_w * stock_mark - 1, cy - 14, 2, 28), faded)
 		_txt(f_num2, CarTune.number(before, i, factory.top), Vector2(edge - 362, cy + 7), 21, faded, HORIZONTAL_ALIGNMENT_CENTER)
 		_icon("arrow_r", Vector2(edge - 301, cy), faded, 13.0)
 		_txt(f_num, CarTune.number(tune_draft, i, factory.top), Vector2(edge - 240, cy + 8), 22, col, HORIZONTAL_ALIGNMENT_CENTER)
@@ -2326,7 +2327,7 @@ func _draw_menu() -> void:
 		cb.rect(Rect2(px + 40, yy - 3, bw, 7), Color(1, 1, 1, 0.14))
 		cb.rect(Rect2(px + 40, yy - 3, bw * clampf(float(st5[i][1]), 0.1 if i < 4 else 0.0, 1.0), 7), accent)
 		if i == 0:
-			_txt(f_num2, "%d km/h" % int(perf.top), Vector2(rx - 8, yy + 6), 16, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+			_txt(f_num2, CarTune.speed_text(perf.top), Vector2(rx - 8, yy + 6), 16, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 	var nc := GameData.cars.size()
 	var dw := (290.0 - (nc - 1) * 5.0) / nc
 	for i in nc:

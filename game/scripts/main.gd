@@ -1525,7 +1525,7 @@ func _net_profile(index := -1) -> void:
 	if index < 0:
 		index = Save.car
 	var id := String(GameData.cars[index].id)
-	net.set_profile(Save.net_name, id, int(Save.paints[index]), Save.kit_for(id))
+	net.set_profile(Save.net_name, id, int(Save.paints[index]), Save.kit_for(id), Save.tune_for(GameData.cars[index]))
 
 func _lan_action(id: String, v: int) -> void:
 	match id:
@@ -2802,14 +2802,35 @@ func _test_tune_menu() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	var base_top := float(factory.top)
 	var presets_ok := true
+	var limits_ok := true
 	for model in GameData.cars:
 		for style in CarTune.PRESETS.size():
 			var points := CarTune.preset(style, model.top)
-			presets_ok = presets_ok and CarTune.valid(points, model.top) and CarTune.new(model, points).top <= 376.0
-	_ck(presets_ok, "全车型直线、弯道、漂移预设均点数平衡且符合极速上限")
+			presets_ok = presets_ok and CarTune.valid(points, model.top) and points == CarTune.PRESETS[style]
+		for stat in CarTune.COUNT:
+			var points := CarTune.STOCK.duplicate()
+			var other := (stat + 1) % CarTune.COUNT
+			for n in -CarTune.minimum(stat, model.top):
+				limits_ok = limits_ok and CarTune.adjust(points, stat, -1, model.top) and CarTune.adjust(points, other, 1, model.top)
+			var half := float(model.top) * 0.5 if stat == CarTune.SPEED else 50.0
+			limits_ok = limits_ok and CarTune.valid(points, model.top) and CarTune.value(points, stat, model.top) == half
+			limits_ok = limits_ok and not CarTune.adjust(points, stat, -1, model.top)
+			points[stat] -= 1
+			points[other] += 1
+			limits_ok = limits_ok and not CarTune.valid(points, model.top)
+	_ck(presets_ok, "全车型三种预设均点数平衡，直线方案增加 6 km/h")
+	_ck(limits_ok, "全车型六项均可降到原厂的 50%，再减一点无效")
 	_ck(not CarTune.valid([0, 1], base_top) and not CarTune.valid([0, 1, 0, 0, 0, 0], base_top)
-		and not CarTune.valid([-11, 6, 5, 0, 0, 0], base_top)
-		and not CarTune.valid([2, -2, 0, 0, 0, 0], 375.0), "调校拒绝缺项、透支、越界和超过红线的方案")
+		and not CarTune.valid([-1, 1.0, 0, 0, 0, 0], base_top), "调校拒绝缺项、透支和非整数点数")
+	var top_points := [184, -50, -50, -34, -25, -25]
+	var fastest := CarTune.new(factory, top_points)
+	_ck(CarTune.from_network(JSON.parse_string(JSON.stringify(top_points)), factory.id) == top_points
+		and CarTune.from_network([185, -51, -50, -34, -25, -25], factory.id) == CarTune.STOCK
+		and CarTune.from_network([0.5, -0.5, 0, 0, 0, 0], factory.id) == CarTune.STOCK
+		and CarTune.from_network([-179, 179, 0, 0, 0, 0], "Falco") == CarTune.STOCK,
+		"联机调校整点往返，拒绝低于本车型下限的配点和小数")
+	_ck(fastest.top == base_top + 184.0 and fastest.brake == 0.5 and is_equal_approx(fastest.drift, float(factory.drift) * 0.5),
+		"其余五项降到一半，极速增加 184 km/h")
 	await _tap("tuning")
 	await _tap("tune_plus:1")
 	_ck(ui.tune_drafts[0].points == CarTune.STOCK, "原厂不可直接加点")
@@ -3312,7 +3333,7 @@ func _autotest() -> void:
 	Save.load_cfg()
 	_ck(Save.tune_for(tuned_factory)[0] == -1 and Save.kit_for(tuned_factory.id) == 4, "调校按车型写盘重读")
 	var drafts := Save.tuning_set_for(tuned_factory)
-	drafts[1] = {"points": CarTune.preset(1, tuned_factory.top), "kit": 341}
+	drafts[1] = {"points": [184, -50, -50, -34, -25, -25], "kit": 341}
 	drafts[2] = {"points": [-10, 50, -10, -10, -10, -10], "kit": 682}
 	_ck(Save.save_tuning_set(tuned_factory, drafts, 2), "三套调校一起写入")
 	Save.set_training(tuned_factory, 2, 0, false, Vector2(2.5, 32.75))

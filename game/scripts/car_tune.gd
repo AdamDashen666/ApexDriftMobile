@@ -5,9 +5,6 @@ enum { SPEED, ACCEL, GRIP, DRIFT, STEERING, BRAKE, COUNT }
 const LABELS := ["极速", "加速", "抓地", "漂移", "转向", "制动"]
 const STEPS := [1.0, 1.0, 1.0, 1.5, 2.0, 2.0]
 const STOCK := [0, 0, 0, 0, 0, 0]
-const MIN_POINTS := -10
-# 可以把其余五项让出的全部点数集中在一项上。
-const TRANSFERABLE := -MIN_POINTS * (COUNT - 1)
 const SLOTS := ["A", "B", "C"]
 const PRESET_NAMES := ["直线", "弯道", "漂移"]
 const PRESETS := [
@@ -23,19 +20,22 @@ var drift: float
 var agility: float
 var brake: float
 
+static func minimum(stat: int, factory_top: float) -> int:
+	# 奇数极速与漂移的最后一步只扣到原厂的一半，存档仍使用整数点。
+	var stock := factory_top if stat == SPEED else 100.0
+	return -ceili(stock * 0.5 / float(STEPS[stat]))
+
 static func limit(stat: int, factory_top: float) -> int:
-	# 最高挡红线约 376.8 km/h。
-	return clampi(floori(376.0 - factory_top), 0, TRANSFERABLE) if stat == SPEED else TRANSFERABLE
+	var total := 0
+	for i in COUNT:
+		if i != stat:
+			total -= minimum(i, factory_top)
+	return total
 
 static func preset(style: int, factory_top: float) -> Array:
-	if style < 0 or style >= PRESETS.size():
+	if style < 0 or style >= PRESETS.size() or not valid(PRESETS[style], factory_top):
 		return STOCK.duplicate()
-	var points: Array = PRESETS[style].duplicate()
-	# 直线方案离红线不足 6 km/h 时，把剩下的点给加速。
-	if style == 0:
-		points[SPEED] = mini(points[SPEED], limit(SPEED, factory_top))
-		points[ACCEL] = 10 - points[SPEED]
-	return points
+	return PRESETS[style].duplicate()
 
 static func available(points: Array) -> int:
 	var left := 0
@@ -47,25 +47,45 @@ static func valid(points: Variant, factory_top: float) -> bool:
 	if not points is Array or points.size() != STOCK.size():
 		return false
 	for i in STOCK.size():
-		if not points[i] is int or points[i] < MIN_POINTS or points[i] > limit(i, factory_top):
+		if not points[i] is int or points[i] < minimum(i, factory_top) or points[i] > limit(i, factory_top):
 			return false
 	return available(points) == 0
+
+# JSON 数字可能解码成浮点数。只接收整点并按本局的实际车型校验。
+static func from_network(raw: Variant, car_id: String) -> Array:
+	if not raw is Array or raw.size() != COUNT:
+		return STOCK
+	var index := GameData.car_index(car_id)
+	if index < 0:
+		return STOCK
+	var points := []
+	for p in raw:
+		if not (p is float or p is int) or not is_finite(p) or p != int(p):
+			return STOCK
+		points.append(int(p))
+	return points if valid(points, GameData.cars[index].top) else STOCK
 
 static func adjust(points: Array, stat: int, step: int, factory_top: float) -> bool:
 	if stat < 0 or stat >= STOCK.size() or absi(step) != 1:
 		return false
 	var next := int(points[stat]) + step
-	if next < MIN_POINTS or next > limit(stat, factory_top) or (step > 0 and available(points) <= 0):
+	if next < minimum(stat, factory_top) or (step > 0 and available(points) <= 0):
 		return false
 	points[stat] = next
 	return true
 
 static func value(points: Array, stat: int, factory_top: float) -> float:
-	return (factory_top if stat == SPEED else 100.0) + float(points[stat]) * float(STEPS[stat])
+	var stock := factory_top if stat == SPEED else 100.0
+	return maxf(stock * 0.5, stock + float(points[stat]) * float(STEPS[stat]))
 
 static func number(points: Array, stat: int, factory_top: float) -> String:
 	var v := value(points, stat, factory_top)
-	return "%.0f km/h" % v if stat == SPEED else "%.1f%%" % v
+	if stat == SPEED:
+		return speed_text(v)
+	return "%.1f%%" % v
+
+static func speed_text(kmh: float) -> String:
+	return "%.0f km/h" % kmh if kmh == floorf(kmh) else "%.1f km/h" % kmh
 
 func _init(factory: Dictionary = {}, points: Array = STOCK) -> void:
 	var base_top := float(factory.get("top", 360.0))

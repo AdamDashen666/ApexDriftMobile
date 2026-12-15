@@ -10,6 +10,7 @@ extends Node
 #   （ip = RELAY_IP、端口 = peer 号），上面这一整套 v2 不变；找房间改成 LIST，房间号 4 位。via_relay = 当前会话走中转。
 # 坐标：协议用 UE 世界坐标（米，Z 向上）；Godot 里点和方向都按 (x, z, y) 互换，和地图导出一致。
 
+const CarTune = preload("res://scripts/car_tune.gd")
 const PROTO := 2
 const BASE_PORT := 47820         # 房主：47820–47827
 const CLIENT_PORT := 47830       # 找房间 / 加入的人：47830–47837（都占用才用随机端口）
@@ -56,7 +57,7 @@ var sock: PacketPeerUDP = null
 var port := 0
 var slot := -1
 var token := 0
-var local := {"name": "车手", "car": "HeroCar", "paint": 0, "kit": 0, "plat": "", "ready": false, "loaded": "", "finish_ms": -1, "best_ms": -1, "drift": 0}
+var local := {"name": "车手", "car": "HeroCar", "paint": 0, "kit": 0, "tune": CarTune.STOCK, "plat": "", "ready": false, "loaded": "", "finish_ms": -1, "best_ms": -1, "drift": 0}
 var room := {}                 # 和 ROOM_STATE 同结构，players 是数组
 var race_id := 0
 var go_time := 0.0             # 本地时钟上 GO 的时刻
@@ -1148,6 +1149,10 @@ func _host_sync_self() -> void:
 		if me.get(k) != local[k]:
 			me[k] = local[k]
 			ch = true
+	var tune: Array = local.tune if me.car == local.car else CarTune.STOCK
+	if me.get("tune", CarTune.STOCK) != tune:
+		me.tune = tune
+		ch = true
 	if ch:
 		_touch()
 
@@ -1197,6 +1202,7 @@ func host_start() -> bool:
 	for p in room["players"]:
 		if config.car != "":
 			p.car = Rules.assign_car(config.car)
+			p.erase("tune")
 		p["finish_ms"] = -1
 		p["best_ms"] = -1
 		p["drift"] = 0
@@ -1522,6 +1528,8 @@ func _host_join(j: Dictionary, ip: String, p: int, approved := false) -> void:
 	room["players"].append({"slot": s, "name": _clean(String(j.get("name", ""))), "car": car_id, "paint": int(j.get("paint", 0)), "kit": clampi(int(j.get("kit", 0)), 0, 1023),
 		"plat": String(j.get("plat", "")), "ready": false, "loaded": "", "ping": 0, "finish_ms": -1, "best_ms": -1, "drift": 0, "rank": 0, "dnf": false, "flag": 0,
 		"spectator": spectator})
+	if car_id == j.get("car") and j.has("tune"):
+		room.players[-1].tune = CarTune.from_network(j.tune, car_id)
 	room["players"].sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
 	# room：客户端核对（局域网：和 ROOM 摘要的房间号对不上 = 这个地址上换了一个房间）；中转模式没有 ROOM 摘要，客户端直接用它
 	_send_json(ip, p, JOIN_RESULT, {"ok": true, "slot": s, "token": tok, "hn": hn, "room": room["room"]}, Guard.k0())
@@ -1541,8 +1549,9 @@ func _host_player(j: Dictionary, ip: String, p: int, s: int) -> void:
 	var pl := _player(s)
 	pl["ping"] = int(j.get("ping", pl.get("ping", 0)))
 	var ch := false
+	var can_set_car: bool = phase() == "lobby" or (pl.loaded == "" and int(j.get("race", -1)) == race_id and j.get("loaded") == room.map)
 	for k in ["name", "car", "paint", "kit", "ready"]:
-		if k == "car" and phase() != "lobby" and rules().car != "":
+		if k == "car" and (not can_set_car or (phase() != "lobby" and rules().car != "")):
 			continue
 		if j.has(k):
 			var v = _clean(String(j[k])) if k == "name" else j[k]
@@ -1553,6 +1562,11 @@ func _host_player(j: Dictionary, ip: String, p: int, s: int) -> void:
 			if pl.get(k) != v:
 				pl[k] = v
 				ch = true
+	if can_set_car:
+		var tune := CarTune.from_network(j.get("tune"), pl.car) if j.get("car") == pl.car else CarTune.STOCK
+		if pl.get("tune", CarTune.STOCK) != tune:
+			pl.tune = tune
+			ch = true
 	if int(j.get("race", -1)) == race_id and phase() != "lobby":
 		var ld := String(j.get("loaded", ""))
 		if ld != pl["loaded"]:
@@ -1597,10 +1611,10 @@ func _host_car(pl: PackedByteArray, s: int) -> void:
 
 # 车型极速（m/s）：按这人的车型查车表，查不到按 400 km/h
 func _top_ms(s: int) -> float:
-	var id := String(_player(s).get("car", ""))
-	for c in GameData.cars:
-		if String(c.get("id", "")) == id:
-			return float(c.get("top", 400.0)) / 3.6
+	var driver := _player(s)
+	var index := GameData.car_index(String(driver.get("car", "")))
+	if index >= 0:
+		return CarTune.value(driver.get("tune", CarTune.STOCK), CarTune.SPEED, GameData.cars[index].top) / 3.6
 	return 400.0 / 3.6
 
 # 房主：检查一条车辆记录（槽 0 = 自查自己的车，不查时钟），违规记分、到 20 踢人
@@ -2525,6 +2539,12 @@ func _relax_add(slots: Array, e: Dictionary, act: float) -> void:
 # 本机开的（EFFECT / 道具事件）和房主在 ROOM_STATE 的 fx 里给的（客户端，规格13 §4.2）一起算
 func _relax_for(s: int, t: float) -> Dictionary:
 	var out := {}
+	var driver := _player(s)
+	if driver.has("tune"):
+		var index := GameData.car_index(String(driver.car))
+		if index >= 0:
+			var model: Dictionary = GameData.cars[index]
+			out.accel = float(model.accel) * CarTune.value(driver.tune, CarTune.ACCEL, model.top) / 100.0
 	for src in [relax_w, fx_w]:
 		for w in (src as Dictionary).get(s, []):
 			if t < float(w[0]) or t > float(w[1]):
@@ -2604,6 +2624,8 @@ func _join_init(r: Dictionary) -> void:
 func _player_json() -> Dictionary:
 	var d := {"slot": slot, "token": token, "race": race_id, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "plat": local["plat"],
 		"ready": local["ready"], "loaded": local["loaded"], "ping": roundi(rtt_ms), "finish_ms": local["finish_ms"], "best_ms": local["best_ms"], "drift": local["drift"]}
+	if local.tune != CarTune.STOCK:
+		d.tune = local.tune
 	# 本机自检发现被修改：带上原因（房主会踢）
 	if Guard.tampered != "":
 		d["tamper"] = Guard.tampered
@@ -2618,7 +2640,7 @@ func _client_tick(t: float, dt: float) -> void:
 			return
 		if t - last_join >= 0.3:
 			last_join = t
-			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true, "prank_v1": true}, Guard.k0())
+			_send_json(host_ip, host_port, JOIN, {"token": token, "name": local["name"], "car": local["car"], "paint": local["paint"], "kit": local.kit, "tune": local.tune, "plat": local["plat"], "c": CONTENT, "cn": cn, "join_approval_v1": true, "boundary_lock_v1": true, "rules_v1": true, "prank_v1": true}, Guard.k0())
 		if approval_until > 0.0:
 			if t >= approval_until:
 				_end("等待房主同意超时，可以重新申请")
@@ -2764,6 +2786,8 @@ func _client_state(j: Dictionary) -> void:
 	var keep := {}
 	for p in j.get("players", []):
 		keep[int(p["slot"])] = true
+		if p.has("tune"):
+			p.tune = CarTune.from_network(p.tune, String(p.get("car", "")))
 	for s in tracks.keys():
 		if not keep.has(s):
 			tracks.erase(s)
@@ -2773,9 +2797,10 @@ func _client_state(j: Dictionary) -> void:
 	room = j
 
 # ------------------------------------------------------------------ 本地玩家
-func set_profile(n: String, car_id: String, paint: int, kit := 0) -> void:
+func set_profile(n: String, car_id: String, paint: int, kit := 0, tune: Array = CarTune.STOCK) -> void:
 	var c := _clean(n)
-	if c != local["name"] or car_id != local["car"] or paint != int(local["paint"]) or kit != local.kit:
+	if c != local["name"] or car_id != local["car"] or paint != int(local["paint"]) or kit != local.kit or tune != local.tune:
+		local.tune = tune.duplicate()
 		local.kit = clampi(kit, 0, 1023)
 		local["name"] = c
 		local["car"] = car_id
