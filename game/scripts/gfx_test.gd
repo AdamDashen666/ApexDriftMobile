@@ -330,6 +330,8 @@ static func shots(m, dir: String) -> void:
 						_check_scatter(w)
 					if on and vn == "chase":
 						_check_env(m, w, mi, wi)
+						if w.map_id == "HoshishioBay" and wi == 1:
+							_check_rain_night(m.get_viewport().get_texture().get_image())
 					if ab_v214 and vn == "chase":
 						_check_real(m, w, mi, wi, on)
 			if m.car.auto != null:
@@ -411,6 +413,16 @@ static func _unit() -> void:
 			if glow != want_glow or not is_equal_approx(float(w["snow"]), want_snow) or float(lk["hf"]) > 0.0 and (id == "GinreiPass" or id == "HoshishioBay"):
 				bad.append("%s/%d 泛光 %s 降雪 %.1f 高度雾 %.3f" % [id, wi, glow, float(w["snow"]), float(lk["hf"])])
 	_ck(bad.is_empty(), "%d 张图 × 3 种天气的天空 / 雾色补偿 / 泛光 / 降雪数据：%s" % [GameData.MAPS.size(), "都对" if bad.is_empty() else str(bad)])
+
+# 检查画面中下方的车和路，避开天空。体积雾贴图创建失败时，环境参数仍能通过检查。
+static func _check_rain_night(frame: Image) -> void:
+	frame.resize(10, 10, Image.INTERPOLATE_LANCZOS)
+	var lit := 0
+	for y in range(5, 9):
+		for x in range(2, 8):
+			if frame.get_pixel(x, y).v > 0.07:
+				lit += 1
+	_ck(lit >= 6, "星汐湾雨夜：车身和路面可见，亮区 %d/24" % lit)
 
 # 雾、调色、泛光在新画面里的设定（每张图每种天气的追车机位后查一次）
 static func _check_env(m, w: World, mi: int, wi: int) -> void:

@@ -253,6 +253,17 @@ static func fplus_ok() -> bool:
 static func fplus_heavy() -> bool:
 	return not (OS.get_name() == "iOS" and apple_gen() < 99) and not OS.has_feature("android")
 
+# Godot 4.7 的体积雾在没有图像原子操作时使用存储缓冲区。部分 Metal 设备报告支持
+# 图像原子操作，却不支持雾贴图的 R32_UINT 格式，创建失败会让雨夜的路面和车身全黑。
+static func volumetric_fog_supported() -> bool:
+	var rd := RenderingServer.get_rendering_device()
+	if rd == null:
+		return false
+	if not rd.has_feature(RenderingDevice.SUPPORTS_IMAGE_ATOMIC_32_BIT):
+		return true
+	const USAGE := RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT | RenderingDevice.TEXTURE_USAGE_STORAGE_ATOMIC_BIT
+	return rd.texture_is_format_supported_for_usage(RenderingDevice.DATA_FORMAT_R32_UINT, USAGE)
+
 # 下次启动用不用 Forward+：写 / 删 RENDER_CFG。返回“要重启才生效”（想要的和现在跑的不一样）。path 给测试用
 static func want_fplus(on: bool, path := RENDER_CFG) -> bool:
 	if on:

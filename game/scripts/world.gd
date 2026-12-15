@@ -1747,7 +1747,7 @@ func _fplus_env() -> void:
 	# 体积雾：只在有雾 / 朝阳散射的天气开（look 的 sun、hf 或天气雾够浓：富士湖雾、红枫晨雾、夕照、雨雾），雾里有光柱；晴天不开（近处会发灰）。
 	# 随机效果“大雾”开着时不开（那边按天气原值还原雾）
 	var mist: bool = float(look.get("sun", 0.0)) > 0.0 or float(look.get("hf", 0.0)) > 0.0 or float(wx.get("fog_d", 0.0)) >= 0.0009
-	env.volumetric_fog_enabled = heavy and mist and cx_fog_k <= 0.0
+	env.volumetric_fog_enabled = heavy and mist and cx_fog_k <= 0.0 and Gfx.volumetric_fog_supported()
 	if env.volumetric_fog_enabled:
 		env.volumetric_fog_density = clampf(float(wx.get("fog_d", 0.0)) * 5.0, 0.002, 0.012)
 		env.volumetric_fog_albedo = env.fog_light_color
