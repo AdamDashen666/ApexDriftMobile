@@ -360,7 +360,9 @@ jobs:
           G=~/godot/Godot.app/Contents/MacOS/Godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包；见 UE 工程 Tools/update/README.md）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.20", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          V=$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")
+          printf '{"build": %s, "content": "%s", "native": "%s", "plat": "ios", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$V" "$N" "${GITHUB_SHA::7}" > game/build.json
+          python3 scripts/mac_linux.py preset game/export_presets.cfg "$GITHUB_RUN_NUMBER" "$V" iOS
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           mkdir -p build/ios "$OUT/update"
@@ -393,6 +395,8 @@ jobs:
         run: |
           P="$DEVICE_APP/Info.plist"
           plutil -convert xml1 -o "$OUT/logs/Info.plist" "$P"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$P")" = "$GITHUB_RUN_NUMBER"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$P")" = "$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")"
           V=$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$P")
           echo "CADisableMinimumFrameDurationOnPhone=$V"
           [ "$V" = "true" ] || { echo "::error::没有解除 60fps 限制"; exit 1; }
@@ -626,12 +630,14 @@ jobs:
           mkdir -p build/android "$OUT/update"
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.20", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          V=$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")
+          printf '{"build": %s, "content": "%s", "native": "%s", "plat": "android", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$V" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           if grep -q -E "Parse Error|Compile Error" "$OUT/logs/import.log"; then grep -E -A1 "SCRIPT ERROR|Parse Error" "$OUT/logs/import.log" | head -40; exit 1; fi
           # versionCode 用构建序号，保证一次比一次大（用同一个证书时才能直接覆盖安装）
-          sed -i "s/^version\/code=.*/version\/code=${GITHUB_RUN_NUMBER}/" game/export_presets.cfg
+          sed -i -e "s/^version\/code=.*/version\/code=${GITHUB_RUN_NUMBER}/" \
+            -e "s/^version\/name=.*/version\/name=\"$V\"/" game/export_presets.cfg
           "$G" --headless --path game --install-android-build-template --export-release "Android" "$PWD/build/android/ApexDriftMobile.apk" > "$OUT/logs/export.log" 2>&1 || true
           # 联网更新用的 pck（同一个 native 的已装版本下载它就能更新，不用重装、也不用管签名）
           "$G" --headless --path game --export-pack "Android" "$OUT/update/apex-android-$GITHUB_RUN_NUMBER.pck" > "$OUT/logs/export-pck.log" 2>&1 || true
@@ -688,6 +694,8 @@ jobs:
           cp "$A" "$OUT/ApexDriftMobile.apk"
           (cd "$OUT" && sha256sum ApexDriftMobile.apk > ApexDriftMobile.apk.sha256 && cat ApexDriftMobile.apk.sha256)
           VC=$(grep -oP "versionCode='\K[0-9]+" "$L/badging.txt"); VN=$(grep -oP "versionName='\K[^']+" "$L/badging.txt")
+          test "$VC" = "$GITHUB_RUN_NUMBER"
+          test "$VN" = "$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")"
           printf '包名 %s\n版本 %s（versionCode %s）\n最低 Android 10（API 29）\nABI arm64-v8a\n大小 %s 字节\n签名 %s\n' "$PKG" "$VN" "$VC" "$SZ" "$SIGN_MODE" > "$OUT/apk-info.txt"
           cat "$OUT/apk-info.txt"
 
@@ -824,10 +832,11 @@ jobs:
           G=~/godot/godot
           # 版本信息（联网更新按 build 比新旧，native 不同要装完整包）
           N=$(python3 -c "import json;print(json.load(open('game/build.json'))['native'])")
-          printf '{"build": %s, "content": "2.20", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$N" "${GITHUB_SHA::7}" > game/build.json
+          V=$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")
+          printf '{"build": %s, "content": "%s", "native": "%s", "plat": "mac", "commit": "%s"}\n' "$GITHUB_RUN_NUMBER" "$V" "$N" "${GITHUB_SHA::7}" > game/build.json
           cat game/build.json
           # CFBundleVersion = 构建序号、显示版本 = 内容版本：导出前写进预设（导出后再改 Info.plist 会让签名失效，Linux 上没法重签）
-          python3 scripts/mac_linux.py preset game/export_presets.cfg "$GITHUB_RUN_NUMBER" "$(python3 -c "import json;print(json.load(open('game/build.json'))['content'])")"
+          python3 scripts/mac_linux.py preset game/export_presets.cfg "$GITHUB_RUN_NUMBER" "$V"
           "$G" --headless --path game --import > "$OUT/logs/import.log" 2>&1 || true
           "$G" --headless --path game --export-release "macOS" "$PWD/build/mac/ApexDrift.zip" > "$OUT/logs/export.log" 2>&1 || true
           tail -25 "$OUT/logs/export.log"

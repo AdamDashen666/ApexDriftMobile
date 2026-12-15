@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """在 Linux 上打 Mac 版用的小工具（CI 的 mac 任务调用；check 在 Windows 上也能跑，用来自查）。
 
-  python3 scripts/mac_linux.py preset game/export_presets.cfg <构建序号> <显示版本>
-      导出前改 macOS 预设的 CFBundleVersion（application/version）和 CFBundleShortVersionString（application/short_version）。
+  python3 scripts/mac_linux.py preset game/export_presets.cfg <构建序号> <显示版本> [macOS|iOS]
+      导出前改所选平台的 CFBundleVersion（application/version）和 CFBundleShortVersionString（application/short_version）。
       不能导出后再改 Info.plist：Godot 导出时已经用内置临时签名（预设 codesign/codesign=1）签好整个 .app，
       改了 plist 签名就失效，而 Linux 上没有 codesign 可以重签。
   python3 scripts/mac_linux.py check "<APEX DRIFT.app>" [构建序号]
@@ -23,17 +23,19 @@ LC_CODE_SIGNATURE = 0x1D
 HASHES = {1: hashlib.sha1, 2: hashlib.sha256, 3: hashlib.sha256}   # CodeDirectory 的 hashType（3 = SHA-256 截到 20 字节）
 
 
-def preset(cfg, build, short):
+def preset(cfg, build, short, platform="macOS"):
+    if platform not in ("macOS", "iOS"):
+        raise SystemExit("只支持 macOS 或 iOS 预设")
     s = open(cfg, encoding="utf-8").read()
-    # platform="macOS" 的 [preset.N]，改它的 [preset.N.options] 段（iOS 预设也有同名的键，不能全文替换）
+    # 两个平台共用这些键，只改所选平台的 [preset.N.options] 段。
     n = None
     for m in re.finditer(r"^\[preset\.(\d+)\]$", s, re.M):
         end = s.find("\n[", m.end())
-        if re.search(r'^platform="macOS"$', s[m.end():len(s) if end < 0 else end], re.M):
+        if re.search(rf'^platform="{platform}"$', s[m.end():len(s) if end < 0 else end], re.M):
             n = m.group(1)
             break
     if n is None:
-        raise SystemExit("export_presets.cfg 里没有 macOS 预设")
+        raise SystemExit(f"export_presets.cfg 里没有 {platform} 预设")
     head = "[preset.%s.options]" % n
     i = s.index(head)
     j = s.find("\n[", i + len(head))
@@ -42,10 +44,10 @@ def preset(cfg, build, short):
     for k, v in (("application/version", str(build)), ("application/short_version", short)):
         sec, c = re.subn(r'^%s=".*"$' % re.escape(k), '%s="%s"' % (k, v), sec, flags=re.M)
         if c != 1:
-            raise SystemExit("macOS 预设里找不到 %s" % k)
+            raise SystemExit(f"{platform} 预设里找不到 {k}")
     with open(cfg, "w", encoding="utf-8", newline="\n") as f:
         f.write(s[:i] + sec + s[j:])
-    print("macOS 预设（preset.%s）：application/version=%s，application/short_version=%s" % (n, build, short))
+    print(f"{platform} 预设（preset.{n}）版本 {short}，构建 {build}")
 
 
 def slices(path):
@@ -191,8 +193,8 @@ def check(app, build=""):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "preset":
-        preset(sys.argv[2], sys.argv[3], sys.argv[4])
+    if len(sys.argv) in (5, 6) and sys.argv[1] == "preset":
+        preset(*sys.argv[2:])
     elif len(sys.argv) in (3, 4) and sys.argv[1] == "check":
         check(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else "")
     else:
