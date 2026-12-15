@@ -189,15 +189,19 @@ static func _glove(m) -> String:
 	r = Vector3(r.x, 0.0, r.z).normalized()
 	var p0 := car.global_position
 	var h0 := _hit(items, "glove")
+	var t0 := Net.now()
 	items.on_event(_ev_at("glove", fp, r, {"side": 1}))
-	await ItemTest._sec(m, 0.1)
-	var early := _hit(items, "glove") - h0
-	await ItemTest._sec(m, 0.12)
+	# 出拳延迟按真实时间算，慢帧时固定数量的物理步可能已越过命中时刻。
+	var first := -1.0
+	while Net.now() - t0 < 0.22:
+		await m.get_tree().physics_frame
+		if first < 0.0 and _hit(items, "glove") > h0:
+			first = Net.now() - t0
 	var lv := car.linear_velocity.dot(r)
 	await ItemTest._sec(m, 0.85)
 	var dx := (car.global_position - p0).dot(r)
-	_msg("左边 6 米出拳：0.1 秒时没中（%d），0.22 秒横向速度 %.1f m/s（要 ≥ 15），1 秒横移 %.1f 米（要 > 6）" % [early, lv, dx])
-	if not (early == 0 and _hit(items, "glove") - h0 == 1 and lv >= 15.0 and dx > 6.0):
+	_msg("左边 6 米出拳：%.3f 秒首次命中，横向速度 %.1f m/s（要 ≥ 15），1 秒横移 %.1f 米（要 > 6）" % [first, lv, dx])
+	if not (first >= Items.pf("glove", "delay", 0.15) and _hit(items, "glove") - h0 == 1 and lv >= 15.0 and dx > 6.0):
 		return "拳击手套不对"
 	return ""
 
@@ -985,8 +989,13 @@ static func _trigger(m, k: String) -> void:
 			await ItemTest._sec(m, Items.pf(k, "charge", 0.25) + 0.15)
 		"boomerang":
 			var fp2 := _fake(m, 50.0, 0.0, true)
+			var blocked := _blk(items, k)
+			var hits := _hit(items, k)
 			items.on_event(_ev_at(k, fp2, -ItemTest._fwd(m), {"v": 0.0}))
-			await ItemTest._sec(m, 0.95)
+			# 护盾只挡去程。第一下结算就检查，回程另由 _boomerang 测试。
+			var deadline := Net.now() + Items.pf(k, "out_s", 0.9)
+			while Net.now() < deadline and _blk(items, k) == blocked and _hit(items, k) == hits:
+				await m.get_tree().physics_frame
 		"glove":
 			var fp3 := _fake(m, 0.0, -6.0)
 			var r := car.global_transform.basis.z

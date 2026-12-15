@@ -2843,6 +2843,31 @@ func _test_tune_menu() -> void:
 	await _tap("tune_save")
 	_ck(car.performance.top == base_top and car.kit == 0, "确认恢复原厂")
 
+# 桌面包使用键盘输入，手机包模拟油门触点和第二根手指滑动。
+func _test_drive_input(pressed: bool, steer := false) -> void:
+	if Desk.active:
+		_key(KEY_UP, pressed)
+		if steer:
+			_key(KEY_RIGHT, pressed)
+		return
+	var gas := InputEventScreenTouch.new()
+	gas.index = 0
+	gas.pressed = pressed
+	gas.position = ui._rects()["gas"][0]
+	ui._input(gas)
+	if not steer:
+		return
+	var touch := InputEventScreenTouch.new()
+	touch.index = 1
+	touch.pressed = pressed
+	touch.position = Vector2(200, 400)
+	ui._input(touch)
+	if pressed:
+		var drag := InputEventScreenDrag.new()
+		drag.index = 1
+		drag.position = Vector2(280, 400)
+		ui._input(drag)
+
 func _autotest() -> void:
 	external = true
 	Save.sound = false
@@ -3166,17 +3191,19 @@ func _autotest() -> void:
 	perf.fps = 118.0
 	perf._decide()
 	_ck(perf.target == 120.0 and sc60 > 0.6, "恢复高刷：目标 %.0f 比例 %.2f" % [perf.target, sc60])
-	# v2.15 极致档（规格15 §7）：手机跟随刷新率、两级阴影、全天泛光、4 倍 MSAA、散布 64 米；换回精致全部还原。
+	# 极致档跟随刷新率。手机和 Mac 分别检查各自的散布距离、档位说明和精致档阴影。
 	# 测试跑的是无头 / Mobile 渲染器：不提供 Forward+、不开它的效果；覆盖文件的写 / 删用测试路径（不碰真正的 user://apex_render.cfg）
 	var q_keep := Save.quality
+	var tier_label := "极致 · 两级阴影" if Desk.active else "极致 · 跟随刷新率"
+	var fine_shadow := DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if Desk.active else DirectionalLight3D.SHADOW_ORTHOGONAL
 	_on_action("set_q:3")
 	var q3 := [Save.quality == 3, world.quality == 3, perf.quality == 3, Engine.max_fps == 0, perf.target == perf.native,
 		world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, world.env.glow_enabled, perf.msaa() == Viewport.MSAA_4X,
-		Gfx.scatter_radius(3) == 64.0, not world.env.ssao_enabled, not world.env.ssr_enabled, not Gfx.fplus_ok(), Ui._q_desc().begins_with("极致 · 跟随刷新率")]
+		Gfx.scatter_radius(3) == (72.0 if Desk.active else 64.0), not world.env.ssao_enabled, not world.env.ssr_enabled, not Gfx.fplus_ok(), Ui._q_desc().begins_with(tier_label)]
 	_on_action("set_q:2")
-	var q2 := [Engine.max_fps == 0, world.sun.directional_shadow_mode == DirectionalLight3D.SHADOW_ORTHOGONAL, is_equal_approx(world.sun.directional_shadow_max_distance, 70.0),
+	var q2 := [Engine.max_fps == 0, world.sun.directional_shadow_mode == fine_shadow, is_equal_approx(world.sun.directional_shadow_max_distance, 180.0 if Desk.active else 70.0),
 		perf.msaa() == Viewport.MSAA_4X]
-	_ck(not q3.has(false) and not q2.has(false), "极致画质（手机）：%s；换回精致 %s" % [str(q3), str(q2)])
+	_ck(not q3.has(false) and not q2.has(false), "极致画质（%s）：%s；换回精致 %s" % ["Mac" if Desk.active else "手机", str(q3), str(q2)])
 	# 模拟 120 Hz 设备长时间过载，再恢复。检查渲染状态和实际视口，不只看比例。
 	perf.setup(3)
 	perf.native = 120.0
@@ -3361,48 +3388,34 @@ func _autotest() -> void:
 	go_back()
 	await ticks(10)
 	_ck(st == St.PLAY and ui.screen == "play", "返回键：暂停里继续")
-	# 触控：按油门 + 左滑
-	var e := InputEventScreenTouch.new()
-	e.index = 0
-	e.pressed = true
-	e.position = ui._rects()["gas"][0]
-	ui._input(e)
-	var e2 := InputEventScreenTouch.new()
-	e2.index = 1
-	e2.pressed = true
-	e2.position = Vector2(200, 400)
-	ui._input(e2)
-	var d := InputEventScreenDrag.new()
-	d.index = 1
-	d.position = Vector2(280, 400)
-	ui._input(d)
+	_test_drive_input(true, true)
 	await ticks(60)
-	_ck(ui.thr_out > 0.9 and ui.steer_out > 0.6 and car.in_throttle > 0.9, "触控：油门 %.1f 方向 %.2f" % [ui.thr_out, ui.steer_out])
-	e.pressed = false
-	ui._input(e)
-	e2.pressed = false
-	ui._input(e2)
+	_ck(ui.thr_out > 0.9 and ui.steer_out > 0.6 and car.in_throttle > 0.9, "%s：油门 %.1f 方向 %.2f" % ["键盘" if Desk.active else "触控", ui.thr_out, ui.steer_out])
+	_test_drive_input(false, true)
 	await ticks(4)
 	_ck(ui.thr_out < 0.1 and absf(ui.steer_out) < 0.05, "松手归零")
 	_on_action("auto")
 	await ticks(120 * 3 + 200)
 	_ck(car.auto != null, "菜单启动自动漂移")
-	e.pressed = true
-	ui._input(e)
+	_test_drive_input(true)
 	await ticks(10)
 	_ck(car.auto == null, "碰油门接管")
-	e.pressed = false
-	ui._input(e)
+	_test_drive_input(false)
 	_on_action("menu")
 	await ticks(5)
-	# 返回键：帮助 → 菜单；主菜单只提示不退出
+	# 返回键：帮助 → 菜单；主菜单上桌面版弹确认框，手机提示再按一次。
 	_on_action("help")
 	go_back()
 	await ticks(2)
 	_ck(ui.screen == "menu", "返回键：帮助回菜单")
 	go_back()
 	await ticks(2)
-	_ck(st == St.MENU and ui.toast != "" and not get_tree().quit_on_go_back, "返回键：主菜单只提示不退出")
+	if Desk.active:
+		_ck(st == St.MENU and ui.quit_modal, "主菜单返回键打开退出确认框")
+		go_back()
+		_ck(st == St.MENU and not ui.quit_modal, "再次返回取消退出")
+	else:
+		_ck(st == St.MENU and ui.toast != "" and not get_tree().quit_on_go_back, "返回键：主菜单只提示不退出")
 	await _v214_ui_tests()
 	# 本机裁判（规格13 §3.6）：整个 autotest 里单机 PLAY 的部分裁判都在查（四张图静置 / 加速 / 乱开 / 撞墙、操控、拟真、
 	# 坡道和游乐场跳台、撞道具、复位、菜单开赛……；摆车都走 teleport，算复位），裁判分最高要 < 10，没判过无效；本机自检没有误报
@@ -3484,14 +3497,9 @@ func _v214_ui_tests() -> void:
 	_on_action("auto")
 	await ticks(120 * 3 + 120)
 	_ck(car.auto != null and cur_mode == 0 and auto_session, "三分钟挑战里开自动漂移：按自由漂移开局（模式 %d）" % cur_mode)
-	var e := InputEventScreenTouch.new()
-	e.index = 0
-	e.pressed = true
-	e.position = ui._rects()["gas"][0]
-	ui._input(e)
+	_test_drive_input(true)
 	await ticks(6)
-	e.pressed = false
-	ui._input(e)
+	_test_drive_input(false)
 	_ck(car.auto == null and score.total == 0 and ui.callout.contains("已接管"), "接管：自动取消、得分清零（%s）" % ui.callout)
 	score.total = 99999
 	_on_action("menu")

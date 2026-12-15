@@ -79,11 +79,6 @@ static func run(m) -> void:
 		bl_n += 1
 		if e != "":
 			bl_bad += "%s：%s；" % [k, e]
-	ntot += 1
-	if bl_bad == "":
-		npass += 1
-	else:
-		fails += 1
 	# v2.14 的新“中招”（规格14 §8.1）
 	for k3 in ["laser", "boomerang", "glove", "sticky", "harpoon", "remote", "bumper", "cows"]:
 		var e3: String = await ItemTest214.shield_case(m, String(k3))
@@ -91,6 +86,11 @@ static func run(m) -> void:
 		bl_n += 1
 		if e3 != "":
 			bl_bad += "%s：%s；" % [k3, e3]
+	ntot += 1
+	if bl_bad == "":
+		npass += 1
+	else:
+		fails += 1
 	print("[ITEM] shield %s 护盾挡下 %d 种中招、挡一次就消失、没有效果%s" % ["PASS" if bl_bad == "" else "FAIL", bl_n, "" if bl_bad == "" else "（" + bl_bad + "）"])
 	# ---- 无敌星 / 幽灵免疫（不消失）：油渍、导弹、电磁脉冲
 	var im_bad := ""
@@ -100,16 +100,16 @@ static func run(m) -> void:
 			await _restore(m)
 			if e2 != "":
 				im_bad += "%s/%s：%s；" % [who, k2, e2]
-	ntot += 1
-	if im_bad == "":
-		npass += 1
-	else:
-		fails += 1
 	for k4 in ["laser", "glove", "sticky", "bumper", "cows"]:
 		var e4: String = await ItemTest214.immune_case(m, String(k4))
 		await _restore(m)
 		if e4 != "":
 			im_bad += "star/%s：%s；" % [k4, e4]
+	ntot += 1
+	if im_bad == "":
+		npass += 1
+	else:
+		fails += 1
 	print("[ITEM] immune %s 无敌星 / 幽灵对油渍、导弹、电磁脉冲，无敌星对激光、拳击手套、粘弹、弹力蘑菇、牛群免疫，自己不消失%s" % ["PASS" if im_bad == "" else "FAIL", "" if im_bad == "" else "（" + im_bad + "）"])
 	# ---- 房主账本（规格14 §8.5：顺手牵羊 / 恶作剧 / 反弹镜 / 粘弹引爆 / 活体道具箱的竞态）
 	ItemTest._msg = ""
