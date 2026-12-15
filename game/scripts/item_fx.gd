@@ -1224,7 +1224,10 @@ func _sparks_tick(dt: float) -> void:
 	_sp.visible_instance_count = n
 
 # ------------------------------------------------------------------ 车身上的（自己的车 + 别人的傀儡），Items._process 每帧调
+var preview_nitro := 0.0
+
 func cars_tick(dt: float) -> void:
+	preview_nitro = maxf(0.0, preview_nitro - dt)
 	var car := items.car
 	var me := items.my_slot()
 	var t := Net.now()
@@ -1307,7 +1310,7 @@ func cars_tick(dt: float) -> void:
 						tow_to = int(tow.target)
 				mega = not towing
 		var boost: MultiMeshInstance3D = st["boost"]
-		var boosting := mega or (bits & 1) != 0
+		var boosting := mega or (bits & 1) != 0 or (s == me and preview_nitro > 0.0)
 		boost.visible = boosting and body != null and body.is_visible_in_tree() and _exhausts.has(car_id)
 		var any := ok and ((bits & (2 | 16)) != 0 or spring_on or boost.visible)
 		root.visible = any

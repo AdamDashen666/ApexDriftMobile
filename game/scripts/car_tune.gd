@@ -1,10 +1,13 @@
 extends RefCounted
 
 # 与 Windows 版 FApexTuning 同序。极速按 km/h 计，其余按本车原厂的百分比计。
-enum { SPEED, ACCEL, GRIP, DRIFT, STEERING, BRAKE }
+enum { SPEED, ACCEL, GRIP, DRIFT, STEERING, BRAKE, COUNT }
 const LABELS := ["极速", "加速", "抓地", "漂移", "转向", "制动"]
 const STEPS := [1.0, 1.0, 1.0, 1.5, 2.0, 2.0]
 const STOCK := [0, 0, 0, 0, 0, 0]
+const MIN_POINTS := -10
+# 可以把其余五项让出的全部点数集中在一项上。
+const TRANSFERABLE := -MIN_POINTS * (COUNT - 1)
 const SLOTS := ["A", "B", "C"]
 const PRESET_NAMES := ["直线", "弯道", "漂移"]
 const PRESETS := [
@@ -22,7 +25,7 @@ var brake: float
 
 static func limit(stat: int, factory_top: float) -> int:
 	# 最高挡红线约 376.8 km/h。
-	return clampi(floori(376.0 - factory_top), 0, 10) if stat == SPEED else 10
+	return clampi(floori(376.0 - factory_top), 0, TRANSFERABLE) if stat == SPEED else TRANSFERABLE
 
 static func preset(style: int, factory_top: float) -> Array:
 	if style < 0 or style >= PRESETS.size():
@@ -44,7 +47,7 @@ static func valid(points: Variant, factory_top: float) -> bool:
 	if not points is Array or points.size() != STOCK.size():
 		return false
 	for i in STOCK.size():
-		if not points[i] is int or points[i] < -10 or points[i] > limit(i, factory_top):
+		if not points[i] is int or points[i] < MIN_POINTS or points[i] > limit(i, factory_top):
 			return false
 	return available(points) == 0
 
@@ -52,7 +55,7 @@ static func adjust(points: Array, stat: int, step: int, factory_top: float) -> b
 	if stat < 0 or stat >= STOCK.size() or absi(step) != 1:
 		return false
 	var next := int(points[stat]) + step
-	if next < -10 or next > limit(stat, factory_top) or (step > 0 and available(points) == 0):
+	if next < MIN_POINTS or next > limit(stat, factory_top) or (step > 0 and available(points) <= 0):
 		return false
 	points[stat] = next
 	return true

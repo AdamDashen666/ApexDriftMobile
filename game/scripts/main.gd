@@ -1043,6 +1043,8 @@ func go_back() -> void:
 			_on_action("resume")
 		"tuning":
 			_on_action("tune_back")
+		"tune_help":
+			_on_action("tune_resume")
 		"settings", "help":
 			_on_action("back")
 		"credits":
@@ -1065,7 +1067,20 @@ func go_back() -> void:
 				back_t = now
 				ui.show_toast("再按一次返回键退出")
 
+func _preview_tuning(part := -1) -> void:
+	var kit: int = ui.tune_drafts[ui.tune_slot].kit
+	if car.kit != kit:
+		car.apply_kit(kit)
+	items.fx.preview_nitro = 2.5 if part == 3 else 0.0
+	fx.clear_smoke()
+	if part >= 0:
+		cam.tuning_view(part)
+	if part == 4:
+		fx.preview_smoke()
+
 func _on_action(id: String) -> void:
+	if ui.screen == "tune_help" and id != "tune_resume":
+		return
 	if id == "replay" and ui.screen in ["pause", "result"]:
 		replay.open(self)
 		return
@@ -1173,19 +1188,30 @@ func _on_action(id: String) -> void:
 			Save.store()
 		"tuning":
 			ui.open_tuning()
-		"tune_back":
-			ui.screen = "menu"
-			ui.nav_focus("tuning")
-		"tune_save":
-			if not ui.save_tuning(car.info):
-				return
-			car.performance = CarTune.new(car.info, Save.tune_for(car.info))
-			auto_cache.clear()
+			cam.tuning_view()
+		"tune_help":
+			ui.screen = "tune_help"
+			ui.nav_focus("tune_resume")
+		"tune_resume":
+			ui.screen = "tuning"
+			ui.nav_focus("tune_help")
+		"tune_back", "tune_save":
+			if p[0] == "tune_save":
+				if not ui.save_tuning(car.info):
+					_preview_tuning()
+					return
+				car.performance = CarTune.new(car.info, Save.tune_for(car.info))
+				auto_cache.clear()
+			items.fx.preview_nitro = 0.0
+			fx.clear_smoke()
+			cam.end_tuning()
 			car.apply_kit(Save.kit_for(car.info.id))
 			ui.screen = "menu"
 			ui.nav_focus("tuning")
 		"tune_minus", "tune_plus", "tune_kit", "tune_compare", "tune_stock", "tune_undo", "tune_slot", "tune_preset", "tune_map":
 			ui.edit_tuning(p[0], v)
+			if p[0] in ["tune_kit", "tune_stock", "tune_undo", "tune_slot"]:
+				_preview_tuning(v if p[0] == "tune_kit" else -1)
 		"paint":
 			Save.paints[Save.car] = v
 			car.set_paint(v)
@@ -2791,9 +2817,15 @@ func _test_tune_menu() -> void:
 	await _tap("tune_slot:1")
 	await _tap("tune_preset:1")
 	await _tap("tune_kit:0")
+	_ck(car.kit == 1 and Save.kit_for(factory.id) == 0 and car.performance.top == base_top, "外观即时预览，性能与存档等待保存")
+	await _tap("tune_help")
+	await ticks(4)
+	_ck(ui.screen == "tune_help" and not ui._has_btn("tune_save"), "属性说明独占输入")
+	go_back()
+	_ck(ui.screen == "tuning" and ui.tune_slot == 1 and car.kit == 1, "返回调校保留当前草稿")
 	await _tap("tune_save")
 	_ck(ui.screen == "tuning" and ui.tune_slot == 0 and car.performance.top == base_top
-		and ui.tune_drafts[0].points[0] == -1 and Save.tune_for(factory, 1) == CarTune.STOCK,
+		and car.kit == 0 and ui.tune_drafts[0].points[0] == -1 and Save.tune_for(factory, 1) == CarTune.STOCK,
 		"保存定位余点未分完的组，保留草稿和当前实车参数")
 	await _tap("tune_plus:1")
 	await _tap("tune_kit:1")
@@ -3281,7 +3313,7 @@ func _autotest() -> void:
 	_ck(Save.tune_for(tuned_factory)[0] == -1 and Save.kit_for(tuned_factory.id) == 4, "调校按车型写盘重读")
 	var drafts := Save.tuning_set_for(tuned_factory)
 	drafts[1] = {"points": CarTune.preset(1, tuned_factory.top), "kit": 341}
-	drafts[2] = {"points": CarTune.preset(2, tuned_factory.top), "kit": 682}
+	drafts[2] = {"points": [-10, 50, -10, -10, -10, -10], "kit": 682}
 	_ck(Save.save_tuning_set(tuned_factory, drafts, 2), "三套调校一起写入")
 	Save.set_training(tuned_factory, 2, 0, false, Vector2(2.5, 32.75))
 	Save.store()
@@ -3291,7 +3323,7 @@ func _autotest() -> void:
 	Save.active_tunes = {}
 	Save.load_cfg()
 	_ck(Save.tuning_set_for(tuned_factory) == drafts and Save.tuning_slot(tuned_factory.id) == 2
-		and Save.kit_for(tuned_factory.id) == 682, "三组与启用项重读")
+		and Save.kit_for(tuned_factory.id) == 682, "三组与启用项重读，保留超过 10 点的配点")
 	_ck(Save.training_for(tuned_factory, 2, 0, false) == Vector2(2.5, 32.75), "游乐场实测写盘重读")
 	var invalid := drafts.duplicate(true)
 	invalid[1].points[1] = 12
@@ -3576,6 +3608,11 @@ func _desktest() -> void:
 	_ck(ui.tune_slot == 2, "Q 从方案 A 切到 C")
 	await _press(KEY_E)
 	_ck(ui.tune_slot == 0, "E 从方案 C 切回 A")
+	await _tap("tune_help")
+	await _press(KEY_E)
+	_ck(ui.screen == "tune_help" and ui.tune_slot == 0, "说明页屏蔽方案快捷键")
+	await _press(KEY_ESCAPE)
+	_ck(ui.screen == "tuning", "Esc 从属性说明回到调校")
 	await _press(KEY_ESCAPE)
 	ui.nav_on = false
 	# Mac 画质（均衡档）：两级阴影、泛光 / 色彩调整、更远的可见距离、更高的起步分辨率
@@ -6211,6 +6248,9 @@ func _uishots(dir: String) -> void:
 		_on_action("tune_plus:1" if i < 4 else "tune_plus:5")
 	_on_action("tune_kit:1")
 	await _cap(dir, "ui_tuning", 3)
+	_on_action("tune_help")
+	await _cap(dir, "ui_tuning_help", 3)
+	_on_action("tune_resume")
 	_on_action("tune_slot:1")
 	_on_action("tune_preset:1")
 	_on_action("tune_kit:0")

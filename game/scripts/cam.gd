@@ -9,6 +9,8 @@ var mode := 0                # 0 动态追车 1 近追车 2 引擎盖 3 保险�
 var orbit := false
 var orbit_yaw := 2.5
 var orbit_h := 1.25          # 菜单环绕的镜头高度（拖动可调）
+var tuning_window := Rect2() # 相对整个视口的预览区域
+var _menu_angle := Vector2.ZERO
 var director := false
 var look_back := false       # 按住“向后看”（键盘 B / 手柄右摇杆按下 / 触屏长按视角键）
 var fov_off := 0.0           # 设置“视野”：相对默认的水平视野（度）。手机横屏默认水平视野已经很宽，只做相对调整（important.md 第 31 条）
@@ -67,6 +69,19 @@ func orbit_drag(d: Vector2) -> void:
 	orbit_yaw += d.x * 0.008
 	orbit_h = clampf(orbit_h + d.y * 0.012, 0.35, 3.4)
 
+func tuning_view(part := -1) -> void:
+	if part == -1:
+		_menu_angle = Vector2(orbit_yaw, orbit_h)
+	var forward := car.visual_xf().basis.x
+	orbit_yaw = atan2(forward.z, forward.x) + (1.72 if part in [0, 2] else 2.39)
+	orbit_h = 0.62 if part in [0, 2] else 1.32
+
+func end_tuning() -> void:
+	tuning_window = Rect2()
+	orbit_yaw = _menu_angle.x
+	orbit_h = _menu_angle.y
+	set_perspective(46.0, near, far)
+
 func kick(s: float) -> void:
 	_shake = minf(1.0, _shake + s)
 
@@ -78,15 +93,28 @@ func _process(dt: float) -> void:
 	var vel := spectator.vel if watching else car.visual_vel()
 	var pos := xf.origin
 	if orbit and not watching:
-		orbit_yaw += dt * 0.16
+		if not tuning_window.has_area():
+			orbit_yaw += dt * 0.16
 		# 高车（OGRE）环绕半径和看的高度跟着加（同 UE 展厅弹簧臂：臂长 +1.2 ×、支点 +0.3 × 高出的米数）
 		var r := 6.4 + 1.2 * _tall()
 		var c := pos + Vector3(0, 0.62 + 0.3 * _tall(), 0)
 		global_position = _above_ground(c + Vector3(cos(orbit_yaw) * r, orbit_h, sin(orbit_yaw) * r))
-		look_at(c + Vector3(0, 0.15, 0), Vector3.UP)
-		# 给右侧面板让位
+		var target := c + Vector3(0, 0.15, 0)
+		if tuning_window.has_area():
+			target.y = pos.y + float(car.info.height) * 0.44
+		look_at(target, Vector3.UP)
 		h_offset = 0.0
-		fov = 46.0
+		if tuning_window.has_area():
+			# 用非对称视锥把同一辆车投到预览窗，横屏手机和平板共用取景。
+			var aspect := Chaos.view_aspect(self)
+			var span := maxf(float(car.info.length) * 1.32, 5.9)
+			var projected_height := float(car.info.height) + absf(global_basis.z.y) * float(car.info.length) + 0.6
+			var height := maxf(span / (aspect * tuning_window.size.x), projected_height / tuning_window.size.y)
+			var plane := height * near / global_position.distance_to(target)
+			var shift := (Vector2(0.5, 0.5) - tuning_window.get_center()) * Vector2(aspect, -1.0)
+			set_frustum(plane, shift * plane, near, far)
+		else:
+			fov = 46.0
 		_init_done = false
 		return
 	h_offset = 0.0

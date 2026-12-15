@@ -14,7 +14,7 @@ var f_num: Font
 var f_num2: Font
 var f_body: Font
 var credits := PackedStringArray()
-var screen := "loading"      # loading menu tuning play settings pause result help credits lan lanwait
+var screen := "loading"      # loading menu tuning tune_help play settings pause result help credits lan lanwait
 var back_to := "menu"
 var accent := Color(1, 0.5, 0.2)
 var msg := "正在载入"
@@ -266,6 +266,8 @@ func _process(dt: float) -> void:
 		_safe()
 	if size.x < 10.0:
 		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if screen == "tuning":
+		_frame_tuning()
 	if screen == "play":
 		_read_controls(dt)
 		_hud_tick(dt)
@@ -378,7 +380,7 @@ func _input(ev: InputEvent) -> void:
 				tt["role"] = "left" if d.position.x < mid else "right"
 			elif tt["role"] == "slider":
 				_slide(d.position)
-			elif tt["role"] == "orbit" and screen == "menu":
+			elif tt["role"] == "orbit" and screen in ["menu", "tuning"]:
 				# 菜单里拖动环视赛车（手机单指拖空白处、Mac 鼠标拖）
 				main.cam.orbit_drag(d.position - last)
 
@@ -402,7 +404,7 @@ func _down(i: int, p: Vector2) -> void:
 				drag_slider = String(b[0]).substr(7)
 				_slide(p)
 			return
-	if screen == "menu" and not quit_modal:
+	if (screen == "menu" and not quit_modal) or (screen == "tuning" and _tune_window().has_point(p)):
 		touches[i] = {"pos": p, "start": p, "role": "orbit"}
 		return
 	# 桌面版游戏中鼠标只点按钮，不当触屏方向盘 / 踏板
@@ -558,7 +560,7 @@ func any_drive_input() -> bool:
 # ------------------------------------------------------------------ 键盘 / 手柄菜单导航（B4，同 UE ApexScreen：方向键 / 十字键 / 左摇杆移动焦点，回车 / A 确认，Esc / B 返回；
 # 主菜单 Q·E / LB·RB 换赛道、Z·C / LT·RT 换车）。焦点框只在用键盘 / 手柄操作过以后出现（摸屏、点鼠标就收起）
 func _nav_screen() -> bool:
-	return lan_edit == null and (quit_modal or screen in ["menu", "tuning", "settings", "pause", "result", "help", "credits", "lan", "lanwait"])
+	return lan_edit == null and (quit_modal or screen in ["menu", "tuning", "tune_help", "settings", "pause", "result", "help", "credits", "lan", "lanwait"])
 
 func _has_btn(id: String) -> bool:
 	for b in btns:
@@ -585,6 +587,8 @@ func _nav_default() -> String:
 			return "start"
 		"tuning":
 			return "tune_minus:0"
+		"tune_help":
+			return "tune_resume"
 		"pause":
 			return "resume"
 		"result":
@@ -960,6 +964,7 @@ func _draw_all() -> void:
 		"loading": _draw_loading()
 		"menu": _draw_menu()
 		"tuning": _draw_tuning()
+		"tune_help": _draw_tune_help()
 		"play": _draw_hud()
 		"settings": _draw_settings()
 		"pause": _draw_pause()
@@ -2004,7 +2009,7 @@ func _icon_seg(id: String, names: Array, icons: Array, descs: Array, sel: int, r
 		if sub:
 			_txt_fit(f_body, desc, Vector2(tx, q.get_center().y + 17.0), 10, q.end.x - tx - 6.0, Color(INK, 0.7) if on else Color(PAPER, 0.55))
 
-# 独立调校页。修改只落到草稿，保存成功后才套到车上。
+# 调校草稿实时预览外观，保存后启用性能。
 var tune_saved := []
 var tune_drafts := []
 var tune_results: Array[Vector2] = []
@@ -2025,6 +2030,7 @@ func open_tuning() -> void:
 	tune_factory = false
 	tune_error = ""
 	screen = "tuning"
+	_frame_tuning()
 	nav_focus("tune_minus:0")
 
 func _load_tuning_results(map_index: int) -> void:
@@ -2067,7 +2073,7 @@ func edit_tuning(cmd: String, index: int) -> void:
 				if step < 0:
 					tune_error = "这项已到下限"
 				else:
-					tune_error = "先降低另一项，再加点" if CarTune.available(draft.points) == 0 else "这项已到上限"
+					tune_error = "先降低另一项，再加点" if CarTune.available(draft.points) == 0 else "已到最高挡红线 376 km/h"
 
 func save_tuning(factory: Dictionary) -> bool:
 	for i in tune_drafts.size():
@@ -2111,80 +2117,134 @@ func _draw_tuning_results(x: float, y: float, width: float) -> void:
 		var result := "%s    %s" % [CarTune.SLOTS[i], value]
 		_txt_fit(f_body, result, Vector2(x + width * (0.33 + 0.225 * i), y + 7), 17, width * 0.218, accent if tune_slot == i else PAPER)
 
+func _tune_page() -> Rect2:
+	var width := minf(1230.0, size.x - safe_l - safe_r - 32.0)
+	return Rect2(safe_l + (size.x - safe_l - safe_r - width) * 0.5, (size.y - safe_b - 574.0) * 0.5, width, 574)
+
+func _tune_window() -> Rect2:
+	var page := _tune_page()
+	var width := minf(page.size.x * 0.414, page.size.x - 604.0)
+	return Rect2(page.position + Vector2(0, 63), Vector2(width, 270))
+
+func _frame_tuning() -> void:
+	var view := _tune_window()
+	main.cam.tuning_window = Rect2(view.position / size, view.size / size)
+
+func _draw_tune_help() -> void:
+	const HELP := [
+		"提高直道上的最高车速。长直道更有用，最高挡红线为 376 km/h。",
+		"增加驱动力，起步和出弯提速更快。",
+		"增强轮胎的侧向抓地，过弯更稳，车尾更难滑出。",
+		"增大漂移时的甩尾角度，手动控制时更容易甩动车尾。",
+		"加快打方向和回正的速度，连续变向更灵敏。",
+		"增强脚刹的减速力度，入弯前可以更晚刹车。",
+	]
+	var page := _tune_page()
+	var x := page.position.x
+	var y := page.position.y
+	var width := page.size.x
+	var faded := Color(PAPER, 0.75)
+	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.97))
+	_title(x, y + 40, "属性说明", GameData.cars[Save.car].name)
+	_btn("tune_resume", "返回调校", Rect2(page.end.x - 165, y + 2, 165, 50), true, 21)
+	_txt_fit(f_body, "降低一项可把点数转给其他项。每项最低 -10，剩余点数用完后即可保存。", Vector2(x, y + 89), 20, width, faded)
+	for i in CarTune.LABELS.size():
+		var cy := y + 147 + i * 67
+		cb.rect(Rect2(x, cy - 34, width, 1), Color(PAPER, 0.14))
+		_txt(f_zh, CarTune.LABELS[i], Vector2(x + 6, cy + 8), 24, PAPER)
+		var change := "+1 km/h" if i == CarTune.SPEED else "+%s%%" % str(CarTune.STEPS[i])
+		_txt(f_body, "每点 " + change, Vector2(x + 104, cy + 7), 19, accent)
+		_txt_fit(f_body, HELP[i], Vector2(x + 270, cy + 7), 20, width - 276, PAPER)
+	_txt_fit(f_body, "百分比以原厂为 100%。上条显示对比值，下条显示调校后数值，白线标记原厂。", Vector2(x, y + 563), 18, width, faded)
+
 func _draw_tuning() -> void:
 	var factory: Dictionary = GameData.cars[Save.car]
 	var before: Array = CarTune.STOCK if tune_factory else tune_saved[tune_active].points
 	var tune_draft: Array = tune_drafts[tune_slot].points
 	var tune_kit: int = tune_drafts[tune_slot].kit
 	var left := CarTune.available(tune_draft)
-	var width := minf(1230.0, size.x - safe_l - safe_r - 32.0)
-	var x := safe_l + (size.x - safe_l - safe_r - width) * 0.5
-	var y := (size.y - safe_b - 574.0) * 0.5
-	var right := x + width
-	var kit_w := minf(300.0, width * 0.26)
-	var kit_x := right - kit_w
-	var edge := kit_x - 38.0
-	var faded := Color(PAPER, 0.70)
-	cb.rect(Rect2(Vector2.ZERO, size), Color(INK_DEEP, 0.94))
-	_title(x, y + 36, "车辆调校", factory.name)
+	var page := _tune_page()
+	var x := page.position.x
+	var y := page.position.y
+	var width := page.size.x
+	var edge := page.end.x
+	var view := _tune_window()
+	var stats := view.end.x + 29
+	var faded := Color(PAPER, 0.75)
+	var bg := Color(INK_DEEP, 0.95)
+	cb.rect(Rect2(0, 0, size.x, view.position.y), bg)
+	cb.rect(Rect2(0, view.end.y, size.x, size.y - view.end.y), bg)
+	cb.rect(Rect2(0, view.position.y, x, view.size.y), bg)
+	cb.rect(Rect2(view.end.x, view.position.y, size.x - view.end.x, view.size.y), bg)
+	cb.rect(Rect2(x, view.end.y - 31, 125, 31), Color(INK_DEEP, 0.76))
+	_txt(f_body, "拖动旋转视角", Vector2(x + 12, view.end.y - 10), 16, PAPER)
+	_title(x, y + 36, "车辆调校", factory.name, 34)
 	var ready_to_save := true
-	var slot_step := minf(126, width * 0.13)
+	var slot_step := minf(120, width * 0.105)
 	for i in CarTune.SLOTS.size():
 		var label := ("当前 " if i == tune_active else "方案 ") + String(CarTune.SLOTS[i])
 		if tune_saved[i] != tune_drafts[i]:
 			label += " *"
 		if CarTune.available(tune_drafts[i].points) != 0:
 			ready_to_save = false
-		_btn("tune_slot:%d" % i, label, Rect2(x + width * 0.39 + slot_step * i, y - 1, slot_step - 12, 43), i == tune_slot, 18)
-	_txt(f_zh, "可用点数    %d" % left, Vector2(right, y + 34), 25, accent, HORIZONTAL_ALIGNMENT_RIGHT)
-	var tip := "减 1 点可加到另一项，单项最多调 10 点，极速上限 376 km/h。百分比以原厂为 100%。"
+		_btn("tune_slot:%d" % i, label, Rect2(x + width * 0.35 + slot_step * i, y + 2, slot_step - 12, 44), i == tune_slot, 18)
+	_txt(f_zh, "可用点数   %d" % left, Vector2(edge - 154, y + 33), 23, accent, HORIZONTAL_ALIGNMENT_RIGHT)
+	_btn("tune_help", "属性说明", Rect2(edge - 119, y + 2, 119, 44), false, 18)
+	var tip := "每减 1 点可转给其他项，单项最低 -10。"
 	if _last_pad or Desk.active:
-		tip = ("LB / RB 切换方案，LT / RT 查看赛道实测。" if _last_pad else "Q / E 切换方案，Z / C 查看赛道实测。") + tip
-	_txt_fit(f_body, tip if tune_error == "" else tune_error, Vector2(x, y + 74), 17, width, faded if tune_error == "" else Color(1, 0.55, 0.4))
-	_txt(f_zh, "性能", Vector2(x, y + 111), 19, PAPER)
-	_txt(f_zh, "原厂" if tune_factory else "调校前 %s" % CarTune.SLOTS[tune_active], Vector2(edge - 373, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
-	_txt(f_zh, "调校后 %s" % CarTune.SLOTS[tune_slot], Vector2(edge - 245, y + 111), 17, accent, HORIZONTAL_ALIGNMENT_CENTER)
+		tip = ("LB / RB 切方案，LT / RT 查赛道" if _last_pad else "Q / E 切方案，Z / C 查赛道") + "   ·   " + tip
+	_txt_fit(f_body, tip if tune_error == "" else tune_error, Vector2(stats, y + 78), 16, edge - stats, faded if tune_error == "" else Color(1, 0.55, 0.4))
+	_txt(f_zh, "性能", Vector2(stats, y + 111), 19, PAPER)
+	_txt(f_zh, "原厂" if tune_factory else "调校前 %s" % CarTune.SLOTS[tune_active], Vector2(edge - 362, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
+	_txt(f_zh, "调校后 %s" % CarTune.SLOTS[tune_slot], Vector2(edge - 240, y + 111), 17, accent, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(f_zh, "点数", Vector2(edge - 85, y + 111), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
-	_txt(f_zh, "外观改装", Vector2(kit_x, y + 111), 19, PAPER)
 	for i in CarTune.LABELS.size():
 		var cy := y + 150 + i * 58
 		var diff := int(tune_draft[i]) - int(before[i])
 		var col := accent
 		if diff != 0:
 			col = Color(0.36, 1, 0.73) if diff > 0 else Color(1, 0.52, 0.39)
-		cb.rect(Rect2(x, cy - 30, edge - x + 6, 1), Color(PAPER, 0.14))
-		_txt(f_zh, CarTune.LABELS[i], Vector2(x, cy + 7), 21, PAPER)
-		var bar_x := x + 68
-		var bar_w := edge - 444 - bar_x
+		cb.rect(Rect2(stats, cy - 28, edge - stats, 1), Color(PAPER, 0.14))
+		_txt(f_zh, CarTune.LABELS[i], Vector2(stats, cy + 7), 21, PAPER)
+		var bar_x := stats + 59
+		var bar_w := edge - 430 - bar_x
 		# 灰色上条是基准，下条显示草稿，白线固定在原厂位置。
 		for row in 2:
 			var pts := int(before[i]) if row == 0 else int(tune_draft[i])
 			var bar_y := cy - 11 + row * 14
 			cb.rect(Rect2(bar_x, bar_y, bar_w, 8), Color(PAPER, 0.11))
-			cb.rect(Rect2(bar_x, bar_y, bar_w * (0.5 + pts * 0.045), 8), Color(PAPER, 0.50) if row == 0 else col)
-		cb.rect(Rect2(bar_x + bar_w * 0.5 - 1, cy - 14, 2, 28), faded)
-		_txt(f_num2, CarTune.number(before, i, factory.top), Vector2(edge - 373, cy + 7), 21, faded, HORIZONTAL_ALIGNMENT_CENTER)
-		_icon("arrow_r", Vector2(edge - 309, cy), faded, 13.0)
-		_txt(f_num, CarTune.number(tune_draft, i, factory.top), Vector2(edge - 245, cy + 8), 22, col, HORIZONTAL_ALIGNMENT_CENTER)
+			cb.rect(Rect2(bar_x, bar_y, bar_w * (0.2 + 0.8 * pts / CarTune.TRANSFERABLE), 8), Color(PAPER, 0.50) if row == 0 else col)
+		cb.rect(Rect2(bar_x + bar_w * 0.2 - 1, cy - 14, 2, 28), faded)
+		_txt(f_num2, CarTune.number(before, i, factory.top), Vector2(edge - 362, cy + 7), 21, faded, HORIZONTAL_ALIGNMENT_CENTER)
+		_icon("arrow_r", Vector2(edge - 301, cy), faded, 13.0)
+		_txt(f_num, CarTune.number(tune_draft, i, factory.top), Vector2(edge - 240, cy + 8), 22, col, HORIZONTAL_ALIGNMENT_CENTER)
 		_btn("tune_minus:%d" % i, "-", Rect2(edge - 170, cy - 23, 50, 46), false, 26)
 		var points := "0" if tune_draft[i] == 0 else "%+d" % int(tune_draft[i])
 		_txt(f_num2, points, Vector2(edge - 85, cy + 8), 23, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 		_btn("tune_plus:%d" % i, "+", Rect2(edge - 50, cy - 23, 50, 46), false, 26)
+	var col_w := (view.size.x + 14) / 3.0
+	var font_size := mini(18, int((col_w - 25.0) / 6.5))
 	for i in Car.KIT_LABELS.size():
 		var style := (tune_kit >> (i * 2)) & 3
-		var label := "%s     %s   ›" % [Car.KIT_LABELS[i], Car.KIT_OPTIONS[i][style]]
-		_btn("tune_kit:%d" % i, label, Rect2(kit_x, y + 130 + i * 60, kit_w, 46), false, 19)
-	_btn("tune_compare", "对比当前方案" if tune_factory else "对比原厂", Rect2(kit_x, y + 430, kit_w, 46), false, 19)
+		var label := "%s  %s" % [Car.KIT_LABELS[i], Car.KIT_OPTIONS[i][style]]
+		var r := Rect2(x + (i % 3) * col_w, y + (347 if i < 3 else 407), col_w - 14, 46)
+		_btn("tune_kit:%d" % i, label, r, false, font_size)
+		if i >= 3:
+			var tint: Color = Color(0.28, 0.67, 1) if i == 3 and style == 0 else Car.KIT_COLORS[style]
+			_skew(Rect2(r.position, Vector2(6, r.size.y)), tint)
+	_btn("tune_compare", "对比当前方案" if tune_factory else "对比原厂", Rect2(x + 2 * col_w, y + 407, col_w - 14, 46), false, font_size)
 	_draw_tuning_results(x, y + 490, width)
-	var step := (edge - x - 90.0) / 6.0
+	var save_w := minf(300.0, width * 0.26)
+	var preset_end := edge - save_w - 38.0
+	var step := (preset_end - x - 90.0) / 6.0
 	var fs := mini(20, int((step - 18) / 4.0))
 	_btn("tune_back", "取消返回", Rect2(x, y + 516, step - 12, 50), false, fs)
 	_btn("tune_undo", "撤销本组", Rect2(x + step, y + 516, step - 12, 50), false, fs)
 	_btn("tune_stock", "恢复原厂", Rect2(x + 2 * step, y + 516, step - 12, 50), false, fs)
 	_txt(f_body, "快速配点", Vector2(x + 3 * step + 41, y + 547), 17, faded, HORIZONTAL_ALIGNMENT_CENTER)
 	for i in CarTune.PRESET_NAMES.size():
-		_btn("tune_preset:%d" % i, CarTune.PRESET_NAMES[i], Rect2(edge - step * (3 - i) + 12, y + 516, step - 12, 50), false, 20)
-	_btn("tune_save", "全部保存 · 启用 %s" % CarTune.SLOTS[tune_slot], Rect2(kit_x, y + 512, kit_w, 58), ready_to_save, 23)
+		_btn("tune_preset:%d" % i, CarTune.PRESET_NAMES[i], Rect2(preset_end - step * (3 - i) + 12, y + 516, step - 12, 50), false, 20)
+	_btn("tune_save", "全部保存 · 启用 %s" % CarTune.SLOTS[tune_slot], Rect2(edge - save_w, y + 512, save_w, 58), ready_to_save, 23)
 
 func _draw_menu() -> void:
 	var w := size.x

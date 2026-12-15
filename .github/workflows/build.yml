@@ -271,7 +271,8 @@ jobs:
         run: |
           mkdir -p "$OUT/gfxshots_fp" "$OUT/gfxshots_q3"
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
-          timeout 900 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method forward_plus --rendering-driver vulkan \
+          # 2.21 的慢速软件渲染机在 900 秒内只截完 7/8 张，留出最后一个镜头和检查的时间。
+          timeout 1800 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method forward_plus --rendering-driver vulkan \
             --resolution 1334x616 --fixed-fps 60 -- --gfxshots="$OUT/gfxshots_fp" --gfxlite --gfxq=3 --gfxmaps=0,5 > "$OUT/gfxshots_fp.log" 2>&1 || true
           grep -E "SCRIPT ERROR|ERROR|\[GFX|GFXTEST|method=" "$OUT/gfxshots_fp.log" | grep -v "\[APEX\] shot" | head -60 || true
           timeout 600 xvfb-run -a -s "-screen 0 1440x900x24" ~/godot/godot --path game --rendering-method mobile --rendering-driver vulkan \

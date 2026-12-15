@@ -99,7 +99,7 @@ func _ready() -> void:
 	mk.sorting_offset = -5.0
 	add_child(mk)
 
-func clear() -> void:
+func clear_smoke() -> void:
 	_active_slots = 0
 	s_head = 0
 	alive = 0
@@ -107,11 +107,22 @@ func clear() -> void:
 	smoke.visible_instance_count = 0
 	for i in SMOKE_N:
 		s_age[i] = 99.0
+
+func clear() -> void:
+	clear_smoke()
 	for i in SKID_N:
 		skid.set_instance_color(i, Color(0, 0, 0, 0))
 	for i in 4:
 		last[i] = Vector3.INF
 		_spray_acc[i] = 0.0
+
+func preview_smoke() -> void:
+	var xf := car.visual_xf()
+	for i in [2, 3]:
+		var pos := xf * (car._wl[i] + Vector3(-0.15, 0.12, 0))
+		for j in 5:
+			var v := -xf.basis.x * (1.1 + 0.42 * j) + Vector3.UP * rng.randf_range(0.5, 1.25)
+			puff(pos, v, 0.76, 1.6, 0.6, Car.KIT_COLORS[car.kit >> 8])
 
 func puff(pos: Vector3, vel: Vector3, size: float, life: float, a: float, color := Color.WHITE) -> void:
 	_emit(pos, vel, size, size * 4.4, life, a, 1.6, 0.35, color, 0)
