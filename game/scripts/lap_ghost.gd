@@ -133,7 +133,7 @@ func _set_reference(parent: Node, info: Dictionary, data: PackedFloat32Array, ki
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glass.albedo_color = Color(0.2, 0.8, 1.0, 0.32)
 	glass.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_parts = Car.build_vis(model, info, {"Dark": glass})
+	_parts = Car.build_vis(model, info, {"Dark": glass}, false)
 	Car.style_wing(_parts.body, info.id, kit, {"Dark": glass})
 	_parts.body.position.y = Car.KIT_LIFT[(kit >> 4) & 3]
 	for mesh in model.find_children("*", "MeshInstance3D", true, false):

@@ -46,19 +46,29 @@ float cloud_shade(vec3 w) {
 vec3 cloud_mul(float d) { return vec3(1.0) - d * vec3(0.70, 0.67, 0.60); }
 """
 
-# LEAF / IMPOSTOR 的 alpha scissor 版（v214-perf，= v2.13 的画法）：用了 alpha-to-coverage 的材质引擎放进 alpha 队列
-#（从后往前画、开混合，叠在一起的树叶层层都要算），树多的图很费。按 mip 级放大 alpha（mip_k，v2.13 树叶 0.22、impostor 0.25），
-# 门槛 = 原来的 scissor + edge（树叶 0.42、impostor 0.38，和 alpha-to-coverage 的 50% 覆盖同一条边）。走不透明队列、照样投影
-static func scissor_code(code: String, mip_k: float) -> String:
-	var re := RegEx.new()
-	re.compile("ALPHA = t\\.a;\\s*ALPHA_SCISSOR_THRESHOLD = ([0-9.]+);\\s*ALPHA_ANTIALIASING_EDGE = ([0-9.]+);\\s*ALPHA_TEXTURE_COORDINATE = [^;]+;")
-	var m := re.search(code)
-	if m == null or not code.contains(", alpha_to_coverage"):
-		push_error("Mats.scissor_code：着色器里找不到 alpha-to-coverage 那几行")
-		return code
-	var th := float(m.get_string(1)) + float(m.get_string(2))
-	var a := "ALPHA = t.a * (1.0 + max(0.0, 0.5 * log2(max(dot(dFdx(UV) * vec2(textureSize(tex, 0)), dFdx(UV) * vec2(textureSize(tex, 0))), 0.0001))) * %.2f);\n\tALPHA_SCISSOR_THRESHOLD = %.2f;" % [mip_k, th]
-	return (code.substr(0, m.get_start()) + a + code.substr(m.get_end())).replace(", alpha_to_coverage", "")
+# 中远树和近景外圈走不透明队列，保留远处叶冠的覆盖率。
+const TREE_CUT := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+float mip_alpha(float a, vec2 coord, float gain) {
+	vec2 dx = dFdx(coord);
+	return a * (1.0 + gain * 0.5 * log2(max(1.0, dot(dx, dx))));
+}
+"""
+
+# 近景和灌木用 MSAA 覆盖率。先在 float 上求导，避开 Mobile 对 half 求 fwidth 的无效指令。
+# 保留深度写入及投影，阴影图仍按覆盖率门槛裁剪。
+const TREE_AA := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage, depth_prepass_alpha, depth_draw_always;
+float edge_alpha(float a, vec2 coord, float threshold) {
+	vec2 dx = dFdx(coord);
+	vec2 dy = dFdy(coord);
+	float mip = 0.5 * log2(max(1.0, max(dot(dx, dx), dot(dy, dy))));
+	float coverage = a * (1.0 + 0.25 * mip);
+	return clamp((coverage - threshold) / max(fwidth(coverage), 0.0001) + 0.5, 0.0, 1.0);
+}
+"""
 
 static func _shader(name: String, code: String) -> Shader:
 	if not cache.has("sh_" + name):
@@ -74,12 +84,14 @@ static func tex(name: String) -> Texture2D:
 
 # 俯视照度图（scripts/bake_light.py）。遮蔽随距离接替实时树影；湿路把观察射线
 # 镜像后与灯带高度相交，再采一次照度，避免全屏抓图。隧道不接收地上霓虹。
-const BAKED := """
+const LIGHT_MAP := """
 uniform sampler2D light_map : filter_linear_mipmap, repeat_disable;
 uniform bool baked = false;
 vec2 light_uv(vec2 xz) {
 	return vec2(0.5) + xz * (0.5 / vec2(textureSize(light_map, 0)));
 }
+"""
+const BAKED := LIGHT_MAP + """
 float sky_access(float occlusion, float dist) {
 	return 1.0 - occlusion * mix(0.24, 0.72, smoothstep(20.0, 70.0, dist));
 }
@@ -97,9 +109,107 @@ vec3 street_light(vec3 p, vec3 eye, vec3 tint, float water, float noise) {
 		vec2 reflected = p.xz + slope * (6.0 + 1.6 * (noise - 0.5));
 		vec3 lamp = textureLod(light_map, light_uv(reflected), 0.0).rgb;
 		float fade = 1.0 - smoothstep(18.0, 65.0, length(ray));
-		light += lamp * lamp * (0.55 + 0.60 * noise) * water * fade;
+		light += lamp * lamp * (0.31 + 0.54 * noise) * water * fade;
 	}
 	return light * power;
+}
+"""
+
+# 接触阴影和雨天近处车影共用车底的一个平面。沿反射射线找车侧或前后端，
+# 查 scripts/bake_car_reflections.py 烘好的遮罩。地面干燥时只画原来的小平面。
+const CONTACT := """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, shadows_disabled, blend_mix;
+uniform vec4 axles;
+uniform vec4 bounds;   // 车头、车尾、半宽、图集行号
+uniform vec3 shine;    // 地面反射率、前灯、尾灯
+uniform vec3 paint : source_color;
+uniform float opacity = 1.0;
+// 每辆车一行，只采原级，避免远级串到相邻车型，以及非整次幂图集的 ASTC 解压对齐错误。
+uniform sampler2D masks : filter_linear, repeat_disable;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+varying vec2 pos;
+varying vec2 ground;
+varying flat vec3 eye;
+void vertex() {
+	if (shine.x > 0.0) {
+		vec3 delta = CAMERA_POSITION_WORLD - MODEL_MATRIX[3].xyz;
+		mat3 basis = mat3(MODEL_MATRIX);
+		vec3 scale_sq = vec3(dot(basis[0], basis[0]), dot(basis[1], basis[1]), dot(basis[2], basis[2]));
+		eye = (delta * basis) / max(scale_sq, vec3(0.0001));
+		vec2 extend = max(abs(eye.xz) - abs(VERTEX.xz), vec2(0.0)) * (2.1 / (max(eye.y, 0.1) + 2.1));
+		VERTEX.xz += step(vec2(0.0), eye.xz * VERTEX.xz) * sign(eye.xz) * min(extend, vec2(5.0));
+		ground = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+	}
+	pos = VERTEX.xz;
+}
+void fragment() {
+	vec2 wheel = pos.x > 0.0 ? axles.xy : axles.zw;
+	float body = length(max(abs(pos) - vec2(1.64, bounds.z * 0.68), vec2(0.0)) / vec2(1.12, 0.86));
+	float tire = length((abs(pos) - wheel) / vec2(0.52, 0.31));
+	float shadow = 0.79 * (1.0 - smoothstep(0.0, 1.0, body)) + 0.34 * (1.0 - smoothstep(0.05, 1.0, tire));
+	vec3 color = vec3(0.0);
+	float alpha = min(1.0, shadow);
+	if (shine.x > 0.0 && eye.y > 0.12) {
+		vec2 half_size = vec2(eye.x > 0.0 ? bounds.x : -bounds.y, bounds.z);
+		vec2 slope = (eye.xz - pos) / eye.y;
+		vec2 plane = (pos * sign(eye.xz) - half_size) / max(vec2(0.001), slope * sign(eye.xz));
+		float height = max(plane.x, plane.y);
+		vec3 grit = textureLod(detail, ground * 0.23, 0.0).rgb - 0.5;
+		height += grit.g * 0.09;
+		vec2 hit = pos - slope * height;
+		bool end = plane.x > plane.y;
+		float center = end ? (eye.x > 0.0 ? 0.875 : 0.625) : 0.25;
+		float extent = end ? 0.12 : 0.245;
+		float offset = (end ? hit.y : hit.x) / 11.2 + 0.004 * grit.b;
+		float x = center + clamp(offset, -extent, extent);
+		float row = bounds.w + clamp(height / 2.8, 0.01, 0.99);
+		vec2 uv = vec2(x, row * 128.0 / float(textureSize(masks, 0).y));
+		vec4 mask = textureLod(masks, uv, 0.0);
+		float cover = smoothstep(0.0, 0.12, height) * (1.0 - smoothstep(1.2, 2.6, height));
+		cover *= 1.0 - smoothstep(extent - 0.01, extent, abs(offset));
+		float wet = clamp(0.62 + grit.r * 4.5, 0.1, 1.0) * shine.x;
+		float strength = mask.a * cover * wet;
+		vec3 lamps = hit.x < 0.0 ? vec3(1.0, 0.012, 0.008) * shine.z : vec3(0.9, 0.95, 1.0) * shine.y;
+		color = (vec3(mask.r * 0.067) + paint * mask.g * 0.13 + lamps * mask.b * 0.32) * strength;
+		alpha = mix(alpha, 1.0, strength * 0.78);
+	}
+	ALBEDO = color / max(alpha, 0.001);
+	ALPHA = alpha * opacity;
+}
+"""
+
+# 车灯的光斑来自实际发光三角形。四角的微小偏移用于在 GLB 里保留面，展开时先还原中心。
+const LAMP_GLOW := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, blend_add, depth_draw_never, shadows_disabled, fog_disabled;
+uniform vec2 lamps;
+varying vec2 disc;
+varying flat vec3 tint;
+void vertex() {
+	disc = COLOR.rg * 2.0 - 1.0;
+	vec3 p = VERTEX;
+	p.yz -= disc.yx * 0.006;
+	vec3 eye = MODELVIEW_MATRIX[3].xyz + mat3(MODELVIEW_MATRIX) * p;
+	float dist = length(eye);
+	vec3 axis = MODELVIEW_MATRIX[0].xyz;
+	float toward = -sign(p.x) * dot(eye, axis) / max(dist * length(axis), 0.0001);
+	float facing = smoothstep(0.03, 0.68, toward);
+	float fade = smoothstep(0.45, 1.6, dist) * (1.0 - smoothstep(14.0, 26.0, dist));
+	float radius = 0.146 * min(1.6, length(MODELVIEW_MATRIX[2].xyz));
+	float power = max(0.0, p.x < 0.0 ? 0.15 * (lamps.x - 1.28) : 0.086 * (lamps.y - 0.8));
+	eye.xy += disc * radius * step(0.0001, facing * fade * power);
+	eye.z += radius * 0.43;
+	POSITION = PROJECTION_MATRIX * vec4(eye, 1.0);
+	vec3 front = mix(vec3(0.84, 0.93, 1.0), vec3(1.0, 0.37, 0.03), COLOR.b);
+	vec3 rear = vec3(1.0, 0.024, 0.008);
+	tint = COLOR.a * facing * fade * power * (p.x < 0.0 ? rear : front);
+}
+void fragment() {
+	float d = dot(disc, disc);
+	float halo = (1.0 - smoothstep(0.0, 1.0, d)) / (1.0 + 13.0 * d);
+	ALBEDO = tint * halo;
+	ALPHA = 1.0;
 }
 """
 
@@ -108,63 +218,140 @@ shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
 """ + CLOUD + WET_LIGHT + """
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
-uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
+uniform sampler2D surface_map : filter_linear_mipmap, repeat_enable;
 uniform float wet = 0.0;
-uniform float center_dash = 1.0;
+uniform bool center_dash = true;
+uniform bool yellow = false;
+uniform bool winter = false;
+uniform bool bridge = false;
+uniform float road_gain = 1.0;
 uniform vec3 line_col = vec3(0.62, 0.62, 0.60);
 uniform float ice = 0.0;     // 随机效果“冰面”：路面泛蓝白、变亮滑（0 = 平时）
 // v2.14 新图（规格14 §5 / MAPS_v2.14_plan §6.6）：路灯光斑烘成俯视照度图（星汐湾 spots.png），夜里按天气的 spots 加到路面上；别的图 spots = 0
 uniform sampler2D spot_tex : hint_default_black, filter_linear_mipmap, repeat_disable;
 uniform vec4 spot_box = vec4(0.0);    // 光斑图铺的范围：x0, z0, 1/宽, 1/高（Godot x / z，米）
 uniform float spots = 0.0;
-uniform vec3 spot_col : source_color = vec3(1.0, 0.90, 0.74);
+// 两段高架按原图的 13 个采样点一盏灯，左右交替，桥头各取第一盏的里程。
+vec2 deck_lamp(float s, bool bridge_span) {
+	float start = bridge_span ? 3489.68 : 1596.31;
+	float k = clamp(round((s - start) / 39.0073), 0.0, 36.0);
+	float side = (1.0 - 2.0 * mod(k, 2.0)) * (bridge_span ? 1.0 : -1.0);
+	return vec2(side * 6.85, start + k * 39.0073);
+}
 varying vec3 wp;
 varying float cs;
-void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; cs = cloud_shade(wp); }
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	cs = cloud_shade(wp);
+	COLOR.r = pow(COLOR.r, 2.2);
+}
 void fragment() {
 	float lat = (UV.x - 0.5) * 15.0;
 	float s = UV.y * 15.0;
 	float al = abs(lat);
 	// 细节图（规格14 G6）：R = 沥青细节，G / B = 路面法线的 X / Y（同一次采样，采样器数量不变）
-	vec4 dt = texture(detail, UV * vec2(2.6, 2.6));
+	vec4 dt = texture(detail, UV * 3.0);
 	float d = dt.r;
-	// G3：顶点色是烘焙的 AO（树冠下、护栏脚；glTF 顶点色导入后是 sRGB 编码，先还原成线性）
-	float ao = pow(COLOR.r, 2.2);
-	float m = texture(macro_t, UV * vec2(0.31, 0.43)).r;
-	vec3 c = vec3(0.082, 0.083, 0.088) * (0.30 + d * 1.4) * (0.62 + m * 0.76);
-	float rut = exp(-pow((al - 1.9) / 0.6, 2.0)) + exp(-pow((al - 4.6) / 0.6, 2.0));
-	c *= 1.0 - rut * 0.10;
-	c *= mix(1.0, 0.86, smoothstep(5.8, 7.4, al));
+	// 遮蔽在顶点解码。scripts/bake_road.py 把修补、车辙和积水地形烘到原有大尺度采样里。
+	float ao = COLOR.r;
+	vec4 surface = texture(surface_map, vec2(UV.x, s / 72.0));
+	float grain = clamp((d - 0.5) * 4.10 + 1.0, 0.28, 1.85);
+	vec3 c = vec3(0.175, 0.169, 0.163) * (grain * road_gain * mix(0.65, surface.r, 0.78));
 	float w = fwidth(lat) + 0.012;
-	float edge = smoothstep(0.085 + w, 0.085, abs(al - 6.75));
-	float dash = step(fract(s / 10.0), 0.5) * smoothstep(0.07 + w, 0.07, al) * center_dash;
-	float yel = smoothstep(0.07 + w, 0.07, al) * (1.0 - center_dash);
-	float wear = clamp(0.35 + d * 1.1, 0.0, 1.0);
-	c = mix(c, line_col, clamp(edge + dash, 0.0, 1.0) * wear * 0.92);
-	c = mix(c, vec3(0.62, 0.36, 0.05), yel * wear * 0.9);
-	float pud = smoothstep(0.50, 0.62, m) * wet;
-	float ww = clamp(wet * 0.55 + pud, 0.0, 1.0);
-	ALBEDO = c * mix(1.0, 0.5, ww) * ao;
-	ROUGHNESS = mix(mix(0.82, 0.92, d), 0.10, pud);
-	ROUGHNESS = mix(ROUGHNESS, ROUGHNESS * 0.6, wet);
-	SPECULAR = mix(0.32, 0.5, ww) * mix(0.4, 1.0, ao);
-	// 路面法线：标线（漆把纹理填平）、积水、冰面处更平
-	float paint = clamp(edge + dash + yel, 0.0, 1.0) * wear;
+	float edge = 1.0 - smoothstep(0.085, 0.085 + w, abs(al - 6.75));
+	float center = 1.0 - smoothstep(0.07, 0.07 + w, abs(al - (winter ? 0.16 : 0.0)));
+	float dash = center_dash ? step(fract(s / 10.0), 0.5) * center : 0.0;
+	float yel = yellow ? center : 0.0;
+	float wear = clamp(0.90 + (d - 0.5) * 1.7, 0.0, 1.0);
+	c = mix(c, line_col, max(edge, dash) * wear);
+	c = mix(c, vec3(0.70, 0.46, 0.07), yel * wear);
+	float paint = max(max(edge, dash), yel) * wear;
+	// 星汐湾海底隧道里 AO 低于 0.3，进洞时积水和反射一起褪去。
+	float moisture = wet * (spots > 0.0 ? smoothstep(0.24, 0.78, ao) : 1.0);
+	float pud = smoothstep(0.77, 0.86, surface.a + moisture * 0.35) * min(moisture * 2.0, 1.0);
+	float ww = min(1.0, moisture * 0.58 + pud);
+	float rough = mix(0.82, 0.92, d) - 0.52 * surface.g;
+	rough = mix(rough, 0.55, paint) * (1.0 - 0.67 * moisture);
+	if (winter) {
+		float snow = clamp(surface.b * (grain * 1.7 - 1.16), 0.0, 1.0);
+		c = mix(c, vec3(0.42, 0.43, 0.45), snow);
+		rough = mix(max(rough - 0.12, 0.22), 0.67, snow);
+		ww *= 1.0 - snow;
+		pud = 0.0;
+	}
+	ALBEDO = c * (1.0 - 0.59 * ww) * ao;
+	ROUGHNESS = mix(rough, 0.035, pud);
+	SPECULAR = mix(0.265, 0.48, ww) * mix(0.28, 1.0, ao) * (1.0 - spots * 0.43);
 	NORMAL_MAP = vec3(dt.g, dt.b, 1.0);
-	NORMAL_MAP_DEPTH = mix(0.85, 0.2, clamp(paint + pud, 0.0, 1.0)) * (1.0 - 0.85 * ice);
+	NORMAL_MAP_DEPTH = mix(0.9 - 0.42 * moisture, 0.11, max(paint, pud)) * (1.0 - 0.85 * ice);
 	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
 	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
 	SPECULAR = mix(SPECULAR, 0.65, ice);
 	ALBEDO *= cloud_mul(cs);
+	// 赤岬红白护栏沿样条每 9 m 换色。在路面切线空间求倒影与高 1.05 m 的侧壁交点。
+	if (bridge && al > 3.5 && wet > 0.0) {
+		float side = -dot(VIEW, TANGENT) * sign(lat);
+		float travel = (7.9 - al) / max(side, 0.001);
+		float h = travel * dot(VIEW, NORMAL);
+		float stripe = fract((s + travel * dot(VIEW, BINORMAL) + (d - 0.5) * 0.75) / 18.0);
+		vec3 rail = mix(vec3(0.94, 0.11, 0.025), vec3(0.91, 0.91, 0.82), step(0.5, stripe));
+		float coverage = (1.0 - smoothstep(0.94, 1.16, h + (d - 0.5) * 0.5)) * step(0.0, side);
+		float weight = coverage * (0.44 * wet + 0.47 * pud);
+		ALBEDO = mix(ALBEDO, rail * 0.58, weight);
+		SPECULAR *= 1.0 - weight;
+	}
 	if (baked) {
 		vec4 local = texture(light_map, light_uv(wp.xz));
 		ALBEDO *= sky_access(local.a, length(VERTEX));
-		EMISSION += street_light(wp, CAMERA_POSITION_WORLD, local.rgb, ww * (0.38 + 0.62 * pud), d);
+		// 高架、引桥和海底隧道下方还有街道，反射不能把另一层的路灯投进来。
+		float same_level = spots > 0.0 ? 1.0 - smoothstep(0.12, 0.80, abs(wp.y - 3.0)) : 1.0;
+		if (same_level > 0.0) {
+			EMISSION += street_light(wp, CAMERA_POSITION_WORLD, local.rgb, ww * (0.14 + 0.86 * pud), d) * same_level;
+		}
+		// 地堑壁灯约在路面上方 3.35 m。沿反射光线查照度图，隧道内部的 AO 低于 0.3。
+		if (spots > 0.0 && ao > 0.30 && ao < 0.99 && wp.y < 3.0) {
+			vec3 eye = CAMERA_POSITION_WORLD;
+			float t = 3.35 / max(0.8, dot(VIEW, NORMAL) * length(VERTEX));
+			vec2 hit = wp.xz + (wp.xz - eye.xz) * (t + (d - 0.5) * 0.18);
+			float lamp = textureLod(light_map, light_uv(hit), 1.15).r;
+			float trench = smoothstep(0.30, 0.72, ao) * (1.0 - smoothstep(0.80, 0.99, ao));
+			float wall = smoothstep(1.0, 6.5, al);
+			EMISSION += vec3(1.0, 0.92, 0.80) * trench * (0.023 + 1.2 * local.r + (0.040 * wall + 13.0 * lamp * lamp) * ww);
+		}
+		if (winter) {
+			EMISSION += local.rgb * vec3(0.85, 0.74, 0.62) * smoothstep(0.35, 1.35, lights_on);
+		}
 	}
 	if (spots > 0.0) {
 		// 光斑图存的是（照度 / 参考照度）^(1/2.2)：平方近似回到照度，当作灯照在路面上的漫反射（反照率 × 照度）
-		float lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).r;
-		EMISSION += ALBEDO * spot_col * (lx * lx * 7.0 * spots);
+		vec3 lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).rgb;
+		EMISSION += ALBEDO * vec3(1.0, 0.86, 0.70) * (lx * lx * 7.0 * spots * ao) * (1.0 - smoothstep(0.12, 0.80, abs(wp.y - 3.0)));
+		// 斜拉桥和高架的光源高于市区照度图。路面切线空间里的反射射线与灯头平面相交。
+		float deck = smoothstep(0.12, 0.8, wp.y - 3.0);
+		if (deck > 0.0 && ((s > 1576.0 && s < 3045.0) || (s > 3469.0 && s < 4950.0))) {
+			bool span = s > 3300.0;
+			vec2 road = vec2(lat, s);
+			vec2 direct = road - deck_lamp(s, span);
+			float pool = max(0.0, 1.0 - dot(direct, direct) / 245.0);
+			ALBEDO *= 1.0 - 0.52 * deck;
+			EMISSION += vec3(0.85, 0.92, 1.0) * ALBEDO * (1.56 * pool * pool * deck * spots);
+			ROUGHNESS = max(ROUGHNESS, deck * 0.31);
+			SPECULAR *= 1.0 - deck * 0.47;
+			if (moisture > 0.42) {
+				vec2 ray = vec2(-dot(VIEW, TANGENT), dot(VIEW, BINORMAL));
+				float nv = max(dot(VIEW, NORMAL), 0.04);
+				vec2 hit = road + ray * (6.8 / nv);
+				vec2 offset = hit - deck_lamp(hit.y, span);
+				vec2 blur = offset - ray * dot(offset, ray) * (1.0 - nv * 0.50);
+				blur = blur * (nv * 1.06) + (dt.gb - 0.5) * 1.45 + (d - 0.5) * 1.38;
+				float r2 = dot(blur, blur);
+				float strength = (1.0 - smoothstep(0.01, 0.64, r2)) / (1.0 + 19.0 * r2);
+				EMISSION += vec3(0.85, 0.92, 1.0) * (strength * deck * smoothstep(0.13, 0.41, nv) * smoothstep(0.42, 0.9, moisture) * (1.0 + pud));
+			}
+		}
+		// 隧道里的顶灯沿行车方向照亮路面和两条边线。
+		float strip = 1.0 - smoothstep(0.12, 2.2, abs(al - 4.3));
+		EMISSION += vec3(0.062, 0.053, 0.043) * (0.52 + 0.72 * d + 0.48 * strip + 1.8 * edge) * (1.0 - smoothstep(0.23, 0.56, ao));
 	}
 }
 """
@@ -175,17 +362,33 @@ render_mode diffuse_lambert, specular_disabled;
 """ + CLOUD + """
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform vec3 tint : source_color = vec3(0.44, 0.55, 0.22);
+uniform bool curbs = false;
 varying float cs;
-void vertex() { cs = cloud_shade((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz); }
+void vertex() {
+	cs = cloud_shade((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz);
+	COLOR.rgb = pow(COLOR.rgb, vec3(2.2));
+}
 void fragment() {
 	float al = abs((UV.x - 0.5) * 15.0);
 	float d = texture(detail, UV * 5.0).r;
-	vec3 conc = vec3(0.30, 0.295, 0.285) * (0.55 + d * 0.9);
-	vec3 grav = vec3(0.23, 0.215, 0.185) * (0.45 + d * 1.1);
+	vec3 conc = vec3(0.24, 0.225, 0.205) * max(0.14, 1.0 + (d - 0.5) * 5.4);
+	vec3 grav = vec3(0.17, 0.15, 0.13) * max(0.18, 1.0 + (d - 0.5) * 4.2);
 	vec3 gr = tint * (0.45 + d * 1.1);
 	vec3 c = mix(conc, grav, smoothstep(8.3, 8.7, al));
 	c = mix(c, gr, smoothstep(9.2, 10.2, al + (d - 0.5) * 1.6));
-	ALBEDO = c * pow(COLOR.r, 2.2) * cloud_mul(cs);   // G3 顶点 AO（树冠下、护栏脚）
+	if (curbs) {
+		// 黑潮路肩沿用路面采样。G 标出有红白路缘的弯，B 是相对标准宽度的加宽量。
+		float edge = 8.05 * (1.0 + 0.14 * COLOR.b);
+		float lat = abs(al - edge);
+		float px = max(0.01, fwidth(al));
+		float span = UV.y * (15.0 / 4.0);
+		float aa = min(0.25, fwidth(span) + 0.005);
+		float white = smoothstep(0.25 - aa, 0.25 + aa, abs(fract(span) - 0.5));
+		vec3 stripe = mix(vec3(0.64, 0.025, 0.018), vec3(0.84, 0.82, 0.76), white);
+		float weight = smoothstep(0.22, 0.78, COLOR.g) * (1.0 - smoothstep(0.43, 0.46 + px, lat));
+		c = mix(c, stripe * (0.68 + 0.64 * d), weight);
+	}
+	ALBEDO = c * COLOR.r * cloud_mul(cs);   // G3 顶点 AO（树冠下、护栏脚）
 	ROUGHNESS = 1.0;
 }
 """
@@ -208,6 +411,8 @@ uniform vec2 fmax = vec2(1.0);       // 5 m 网格的最大下标（nx - 1, ny -
 uniform float skirt = 2.0;
 uniform vec4 gbox = vec4(0.0, 0.0, 1.0, 1.0);   // ground.jpg 铺的范围：x0, z0, 1/宽, 1/高
 uniform float gain = 1.0;
+uniform bool winter = false;
+varying float cliff;
 uniform float detail_k = 0.85;    // 近处细节图（草）的强度；雪地图调低（map.json terrain_detail）
 global uniform float lava;           // 随机效果“地板是岩浆”：0 平时、1 全是岩浆（见 Mats.ensure_globals）
 varying vec3 wp;
@@ -268,6 +473,9 @@ void vertex() {
 	VERTEX.y = hn - (VERTEX.y < -0.5 ? skirt : 0.0);
 	wp = vec3(p.x, VERTEX.y, p.y);
 	cs = cloud_shade(wp);
+	// 雪地和岩面复用一次采样。把高差投到纹理坐标，避免陡壁拉成竖条。
+	cliff = winter ? 1.0 - smoothstep(0.52, 0.84, NORMAL.y) : 0.0;
+	UV2 = winter ? (wp.xz + wp.y * vec2(0.52, 0.81)) / 7.5 : wp.xz * 0.23;
 	UV = (p - gbox.xy) * gbox.zw;
 	if (hole) {
 		VERTEX = vec3(uintBitsToFloat(uint(2143289344)));
@@ -275,9 +483,15 @@ void vertex() {
 }
 void fragment() {
 	vec3 g = texture(ground, UV).rgb;
-	float d = texture(detail, wp.xz * 0.23).r;
+	vec3 grain = texture(detail, UV2).rgb;
+	float d = grain.r;
 	float f = clamp(1.0 - length(VERTEX) / 140.0, 0.0, 1.0);
-	ALBEDO = g * gain * mix(1.0, 0.25 + d * 1.5, (f * 0.85 + 0.1) * (detail_k / 0.85)) * cloud_mul(cs);
+	ALBEDO = g * gain * max(0.2, 1.0 + (d - 0.5) * (f * 4.0 + 0.35) * detail_k) * cloud_mul(cs);
+	if (winter) {
+		float stone = clamp(grain.g * 0.73 + (grain.b - 0.5) * 0.43, 0.09, 0.62);
+		float rock = smoothstep(0.09, 0.95, cliff + grain.g * 0.85 - 0.43);
+		ALBEDO *= mix(0.88, stone, rock);
+	}
 	if (baked) {
 		ALBEDO *= sky_access(texture(light_map, light_uv(wp.xz)).a, length(VERTEX));
 	}
@@ -330,6 +544,24 @@ void fragment() {
 }
 """
 
+# 合掌造、町家和茶屋共用图集。A 是纸窗与提灯亮度，不参与透明混合。
+const MINKA := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+""" + CLOUD + """
+uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
+uniform float lights_on = 0.35;
+varying float cs;
+void vertex() { cs = cloud_shade((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz); }
+void fragment() {
+	vec4 wall = texture(atlas, UV);
+	ALBEDO = wall.rgb * cloud_mul(cs);
+	ROUGHNESS = 0.82;
+	SPECULAR = 0.22;
+	EMISSION = mix(vec3(1.5, 0.86, 0.35), wall.rgb * 1.36, smoothstep(0.48, 0.8, wall.a)) * wall.a * lights_on;
+}
+"""
+
 const VCOL := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
@@ -357,12 +589,25 @@ shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 """ + CLOUD + """
 global uniform float lava;
+uniform bool fuji = false;
 uniform vec3 haze_col : source_color = vec3(0.62, 0.72, 0.84);
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	// 远山上的云影最显眼（UE 云影淡出距离也放到 10 km）。远景环的顶点稀，这里逐像素算（几公里外一个像素约 10 m，和 2 级 mip 的格子差不多大，不闪）
-	ALBEDO = pow(COLOR.rgb, vec3(2.2)) * cloud_mul(cloud_shade(wp));
+	vec3 far_tint = pow(COLOR.rgb, vec3(2.2));
+	if (fuji) {
+		// 静止的山纹和移动的云影共用一张噪声图。雪线和林线按海拔分层。
+		vec2 slope_uv = vec2(dot(wp.xz, vec2(0.799, 0.602)), dot(wp.xz, vec2(-0.602, 0.799)));
+		float detail = textureLod(cloud_tex, fract(slope_uv * 0.00069), 1.0).r - 0.5;
+		float tree = 1.0 - smoothstep(1090.0, 1470.0, wp.y + detail * 320.0);
+		vec3 woodland = mix(vec3(0.050, 0.096, 0.047), far_tint, 0.57) * 1.21;
+		float snow_cap = smoothstep(1670.0, 2170.0, wp.y + detail * 325.0);
+		vec3 top = mix(vec3(0.205, 0.16, 0.14), vec3(0.83, 0.86, 0.92) * 0.9, snow_cap);
+		far_tint = mix(top, woodland, tree) * clamp(1.0 + 1.1 * detail, 0.14, 2.2);
+		EMISSION = far_tint * 0.078 + vec3(0.019, 0.020, 0.015) * tree + haze_col * (1.0 - smoothstep(0.0, 480.0, wp.y)) * 0.23;
+	}
+	ALBEDO = far_tint * cloud_mul(cloud_shade(wp));
 	// 远景环（v2.14 银岭峠）：顶点色 alpha < 1 的山脚往天气的雾色里混，下沿埋进雾里（world.set_weather 设 haze_col）；老图的远景 alpha 都是 1
 	ALBEDO = mix(haze_col * 0.8, ALBEDO, COLOR.a);
 	ROUGHNESS = 1.0;
@@ -383,9 +628,135 @@ const MARKS := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform float spots = 0.0;
+uniform float floor_value = 0.058;
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
-void fragment() { ALBEDO = max(pow(COLOR.rgb, vec3(2.2)), vec3(0.058)) * (0.62 + texture(detail, wp.xz * 0.25).r * 0.75); ROUGHNESS = 0.9; }
+void fragment() {
+	ALBEDO = max(pow(COLOR.rgb, vec3(2.2)), vec3(floor_value)) * (0.62 + texture(detail, wp.xz * 0.25).r * 0.75);
+	EMISSION = ALBEDO * (0.30 * spots);
+	ROUGHNESS = 0.9;
+}
+"""
+
+# 赤岬的海面在世界高度 0。沿反射射线把远山和风机压到水面上方的浅层，
+# 用原网格和顶点光照保留视差，桥面和护栏仍可按深度遮挡它们。
+const SEA_REFLECTION := """
+shader_type spatial;
+render_mode cull_front, vertex_lighting, diffuse_lambert, specular_disabled, shadows_disabled;
+uniform sampler2D waves : filter_linear_mipmap, repeat_enable;
+varying vec2 sea;
+void vertex() {
+	vec3 eye = CAMERA_POSITION_WORLD;
+	float coast = smoothstep(530.0, 680.0, distance(eye.xz, VERTEX.xz));
+	float h = max(0.0, VERTEX.y) * (1.0 - 0.10 * coast);
+	float height = max(0.1, eye.y);
+	float depth = min(0.35, height * 0.08) * height / (height + h);
+	float t = (height - depth) / (height + h);
+	VERTEX.xz = mix(eye.xz, VERTEX.xz, t);
+	VERTEX.y = depth;
+	sea = VERTEX.xz;
+	COLOR.rgb = mix(COLOR.rgb, vec3(0.23, 0.29, 0.37), mix(0.38, 0.69, coast));
+	NORMAL = mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.8 * coast);
+}
+void fragment() {
+	float noise = texture(waves, sea * vec2(0.077, 0.105) + TIME * vec2(0.012, 0.009)).r;
+	ALBEDO = COLOR.rgb * (0.92 + (noise - 0.5) * 1.80);
+}
+"""
+
+# 星汐湾城区的街道、步道同高。把原楼体和招牌沿镜面射线压到 3 m 街面与标线之间，
+# 用微小的高度差让近楼遮住远楼。原网格的 UV 按投影比例校正，避免窗户斜拉变形。
+const CITY_REFLECTION := """
+shader_type spatial;
+render_mode unshaded, cull_front, shadows_disabled;
+uniform sampler2D signs : source_color, filter_linear_mipmap, repeat_disable;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
+uniform bool board = false;
+uniform float wet = 0.0;
+varying vec3 ground;
+varying vec3 coord;
+void vertex() {
+	vec3 eye = CAMERA_POSITION_WORLD;
+	float dist = distance(eye.xz, VERTEX.xz);
+	float height = max(0.1, eye.y - 3.0);
+	float h = max(0.0, VERTEX.y - 3.0);
+	float offset = 0.002 + 0.016 * height / (height + h);
+	float t = (height - offset) / (height + h);
+	float fade = (1.0 - smoothstep(48.0, 88.0, dist)) * (1.0 - smoothstep(5.0, 11.0, height));
+	coord = vec3(UV, 1.0) * t;
+	VERTEX.xz = mix(eye.xz, VERTEX.xz, t);
+	VERTEX.y = 3.0 + offset;
+	ground = vec3(VERTEX.xz, fade);
+	// 只在反光已经完全淡出的远街区收拢顶点，始终留在街面，避免跨过镜头近裁剪面。
+	float active = (1.0 - smoothstep(112.0, 170.0, dist)) * step(3.10, eye.y) * step(eye.y, 14.0);
+	VERTEX.xz = mix(eye.xz, VERTEX.xz, active);
+}
+void fragment() {
+	vec3 d = texture(detail, ground.xy * 0.19).rgb - 0.5;
+	float m = texture(macro_t, ground.xy * 0.027).r;
+	vec2 uv = coord.xy / max(0.001, coord.z);
+	float cover = smoothstep(0.60, 0.70, m + 0.21 * wet + d.r * 0.11);
+	float w = cover * ground.z * smoothstep(0.52, 0.93, wet);
+	if (!board) { w *= smoothstep(3.5, 8.6, uv.y); }
+	if (w < 0.24) { discard; }
+	vec3 c;
+	if (board) {
+		c = textureLod(signs, uv + d.gb * 0.002, 1.6).rgb * 0.72;
+	} else {
+		vec2 cell = vec2(uv.x / mix(2.4, 3.6, fract(COLOR.a * 7.13)), (uv.y - 4.2) / 3.5) + d.gb * 0.042;
+		vec2 pane = 1.0 - smoothstep(vec2(0.20), vec2(0.37), abs(fract(cell) - 0.5));
+		float rnd = fract(sin(dot(vec3(floor(cell.yx), COLOR.a * 97.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+		float lit = step(rnd, mix(0.22, 0.62, fract(COLOR.a * 3.71)));
+		float light = pane.x * pane.y * lit * 0.32;
+		c = vec3(0.003, 0.004, 0.005) + vec3(1.0, 0.87, 0.72) * light;
+	}
+	ALBEDO = mix(vec3(0.026, 0.025, 0.024), c, w * 0.94) * (1.0 + d.r);
+}
+"""
+
+# 路灯头在灯杆的局部 (2.15, 6.8, 0)。平面的前两段是灯杆和横臂，最后一段为灯头高光。
+const LAMP_REFLECTION := """
+shader_type spatial;
+render_mode unshaded, world_vertex_coords, cull_disabled, depth_draw_never, shadows_disabled, fog_disabled;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform float wet = 0.0;
+varying vec2 ground;
+varying flat float power;
+void vertex() {
+	vec3 lamp = (MODEL_MATRIX * vec4(2.15, 6.8, 0.0, 1.0)).xyz;
+	vec3 eye = CAMERA_POSITION_WORLD;
+	vec2 ray = lamp.xz - eye.xz;
+	float dist = length(ray);
+	float height = max(0.0, eye.y - 3.0);
+	power = (1.0 - smoothstep(42.0, 82.0, dist)) * (1.0 - smoothstep(5.0, 11.0, height)) * smoothstep(0.1, 0.65, height);
+	ground = lamp.xz;
+	if (power > 0.0) {
+		float t = height / (height + lamp.y - 3.0);
+		vec2 axis = ray / max(dist, 0.01);
+		vec2 side = vec2(-axis.y, axis.x);
+		float span = UV.x * 2.0 - 1.0;
+		if (UV.y < 0.6) {
+			vec2 pole = UV.y < 0.4 ? MODEL_MATRIX[3].xz : lamp.xz;
+			float tilt = UV.y < 0.1 ? 1.0 : t;
+			ground = mix(eye.xz, pole + side * 0.12 * span, tilt);
+		} else {
+			ground = eye.xz + ray * t + t * (axis * (UV.y * 8.0 - 7.0) * (1.9 + dist * 0.33) + side * span * 2.0);
+		}
+	}
+	VERTEX = vec3(ground.x, 3.022, ground.y);
+}
+void fragment() {
+	vec3 grit = texture(detail, ground * 0.19).rgb - 0.5;
+	vec2 d = vec2(UV.x * 2.0 - 1.0, UV.y * 8.0 - 7.0) + grit.gb * 0.75;
+	float r = dot(d, d);
+	float glint = 1.0 - smoothstep(0.001, 0.014, r);
+	float blur = (1.0 - smoothstep(0.0, 0.94, r)) / (1.0 + 11.0 * r);
+	float pole = step(UV.y, 0.5);
+	ALBEDO = vec3(0.86, 0.92, 1.0) * (glint * 3.1 + blur * 0.66 + pole * 0.35);
+	ALPHA = clamp(glint + (blur + 0.68 * pole) * (0.56 + grit.r * 2.9), 0.0, 1.0) * power * smoothstep(0.52, 0.95, wet);
+}
 """
 
 const WATER := """
@@ -416,72 +787,119 @@ void fragment() {
 }
 """
 
-# 树叶 / 远景 impostor：alpha-to-coverage（规格14 §4.2 G5）。开着 MSAA 时叶子边缘按覆盖率抗锯齿，远处树冠不闪。
-# 引擎先按 mip 级把 alpha 放大（远处叶子不变稀），再以 scissor + edge（树叶 0.12 + 0.30 = 0.42、impostor 0.12 + 0.26 = 0.38，
-# 和 v2.13 的 alpha scissor 门槛一样）为 50% 覆盖；没开 MSAA 时等同同一门槛的 alpha scissor。
-# 用了 alpha-to-coverage 的材质引擎放进 alpha 队列（在不透明物体之后、照样写深度、照样投影）。
-# v214-perf：World 建树的 impostor 时用 scissor_code 换成 v2.13 的 alpha scissor（远处的树冠层层叠叠，alpha 队列太费），近处低模的树叶照旧用这里的
-const LEAF := """
-shader_type spatial;
-render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
-""" + CLOUD + """
+const LEAF_BODY := CLOUD + """
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float wind = 1.0;
+uniform float crown_y = 0.0;
 uniform float frost = 0.0;    // 积雪（银岭峠，map.json frost）：朝上的叶面盖雪
-varying vec3 tint;
-varying vec3 cl;
 void vertex() {
-	tint = INSTANCE_CUSTOM.r > 0.0 ? INSTANCE_CUSTOM.rgb : vec3(1.0);
+	vec3 tint = INSTANCE_CUSTOM.r > 0.0 ? INSTANCE_CUSTOM.rgb : vec3(1.0);
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	cl = cloud_mul(cloud_shade(w));
+	// 叶片顶点色已烘入冠层深浅。把染色和云影并到顶点色，省掉两组插值。
+	COLOR.rgb = max(vec3(0.44), COLOR.rgb * 1.43 - 0.22) * tint * cloud_mul(cloud_shade(w));
 	float s = sin(TIME * 1.7 + w.x * 0.35 + w.z * 0.27) + 0.5 * sin(TIME * 3.1 + w.z * 0.8);
 	VERTEX.xz += vec2(s, s * 0.6) * 0.055 * COLOR.a * wind;
+	COLOR.a = 1.0;
+	if (crown_y > 0.0) {
+		// 四角叶卡保留自身法线。掠视时淡出，避免大块色条，再用冠层法线受光。
+		vec3 dir = normalize((CAMERA_POSITION_WORLD - w) * mat3(MODEL_MATRIX));
+		COLOR.a = smoothstep(0.17, 0.53, abs(dot(dir, NORMAL)));
+		NORMAL = normalize(VERTEX - vec3(0.0, crown_y, 0.0));
+	}
 }
 void fragment() {
-	vec4 t = texture(tex, UV);
-	ALBEDO = t.rgb * tint * COLOR.rgb;
+	float quad = step(0.01, crown_y);
+	vec4 t = texture(tex, UV, -0.32 * quad);
+	t.a *= COLOR.a;
+	ALBEDO = t.rgb * COLOR.rgb;
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALPHA = t.a;
-	ALPHA_SCISSOR_THRESHOLD = 0.12;
-	ALPHA_ANTIALIASING_EDGE = 0.30;
-	ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(tex, 0));
 	ROUGHNESS = 1.0;
-	BACKLIGHT = t.rgb * tint * 0.25;
+	BACKLIGHT = ALBEDO * 0.31;
 	if (frost > 0.0) {
 		float up = clamp((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y * 0.8 + 0.35, 0.0, 1.0);
-		ALBEDO = mix(ALBEDO, vec3(0.80, 0.84, 0.90), frost * up * 0.8);
+		float cover = smoothstep(0.123, 0.226, t.g + 0.022 * up) * (0.47 + 0.46 * up);
+		ALBEDO = mix(ALBEDO * vec3(0.58, 0.64, 0.76), vec3(0.80, 0.84, 0.90), cover * frost);
 		BACKLIGHT *= 1.0 - frost * up * 0.7;
 	}
-	ALBEDO *= cl;
-	BACKLIGHT *= cl;
+"""
+
+const LEAF := TREE_AA + LEAF_BODY + """
+	vec2 coord = UV * vec2(textureSize(tex, 0)) * (1.0 - 0.70 * quad);
+	ALPHA = edge_alpha(t.a, coord, 0.42);
+	if (ALPHA < 0.01) discard;
 }
 """
 
-const IMPOSTOR := """
-shader_type spatial;
-render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, alpha_to_coverage;
-""" + CLOUD + """
+const LEAF_SCISSOR := TREE_CUT + LEAF_BODY + """
+	ALPHA = mip_alpha(t.a, UV * vec2(textureSize(tex, 0)), 0.22);
+	ALPHA_SCISSOR_THRESHOLD = 0.42;
+}
+"""
+
+# 两级共用一个着色器。远格传入 far_r，中格传入 near_c 和 near_r。
+const IMPOSTOR_BODY := CLOUD + """
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float gain = 1.18;
-uniform float frost = 0.0;    // 积雪（银岭峠）：远处的树整体偏白
+uniform float frost = 0.0;
+uniform vec3 near_c = vec3(1e9);
+uniform float near_r = 0.0;
+uniform float far_r = 0.0;
+uniform float mid_r = 0.0;
+uniform float mid_cell = 256.0;
+uniform float mid_y = 0.0;
 varying vec3 cl;
 void vertex() {
+	vec3 eye = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;
+	vec3 base = MODEL_MATRIX[3].xyz;
+	float width = 1.04;
+	if (IN_SHADOW_PASS) {
+		// 阳光越接近直射，竖直轮廓的投影越窄。按太阳仰角补偿树冠厚度。
+		VERTEX.y *= 1.0 + 0.42 * INV_VIEW_MATRIX[2].y * INV_VIEW_MATRIX[2].y;
+	} else if (far_r > 0.0) {
+		// 中格可见时把树交给中格。远格最后 16% 逐棵缩到树根。
+		vec2 cell = (floor(base.xz / mid_cell) + 0.5) * mid_cell;
+		if (distance(vec3(cell.x, mid_y, cell.y), eye) <= mid_r) VERTEX = vec3(0.0);
+		VERTEX *= 1.0 - smoothstep(far_r * 0.84, far_r, distance(base, eye));
+		width = 1.14;
+	} else if (distance(base + vec3(0.0, 0.05, 0.0), near_c) < near_r) {
+		VERTEX = vec3(0.0);
+	}
+	// 根据相机位置展开单片。原地转动相机时，树林不跟着旋转。
+	vec2 to_eye = IN_SHADOW_PASS ? INV_VIEW_MATRIX[2].xz : eye.xz - base.xz;
+	vec2 side = vec2(to_eye.y, -to_eye.x);
+	vec2 axis = vec2(dot(side, MODEL_MATRIX[0].xz), dot(side, MODEL_MATRIX[2].xz));
+	VERTEX.xz = axis * inversesqrt(max(dot(axis, axis), 0.000001)) * VERTEX.x * width;
 	vec4 r = INSTANCE_CUSTOM;
-	UV = r.xy + vec2((UV.x * 0.5 + UV2.x * 0.5) * r.z, UV.y * r.w);
-	cl = cloud_mul(cloud_shade((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz));
+	// 沿用每棵树离线的随机朝向选择图集的左右两面。
+	float view_id = step(0.0, MODEL_MATRIX[0].x);
+	UV = r.xy + vec2((UV.x + view_id) * 0.5 * r.z, UV.y * r.w);
+	cl = IN_SHADOW_PASS ? vec3(1.0) : cloud_mul(cloud_shade((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz));
 }
 void fragment() {
 	vec4 t = texture(tex, UV);
 	ALBEDO = t.rgb * gain * COLOR.rgb;
-	ALBEDO = mix(ALBEDO, vec3(0.78, 0.82, 0.88) * (0.8 + 0.3 * t.g), frost * 0.5) * cl;
+	if (frost > 0.0) {
+		float snow = smoothstep(0.013, 0.072, t.g);
+		ALBEDO = mix(ALBEDO * vec3(0.74, 0.87, 1.2), vec3(0.78, 0.82, 0.88), snow * frost * 0.77);
+	}
+	ALBEDO *= cl;
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALPHA = t.a;
-	ALPHA_SCISSOR_THRESHOLD = 0.12;
-	ALPHA_ANTIALIASING_EDGE = 0.26;
-	ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(tex, 0));
 	ROUGHNESS = 1.0;
+"""
+
+const IMPOSTOR := TREE_CUT + IMPOSTOR_BODY + """
+	ALPHA = IN_SHADOW_PASS ? t.a : mip_alpha(t.a, UV * vec2(textureSize(tex, 0)), 0.25);
+	ALPHA_SCISSOR_THRESHOLD = 0.38;
 }
 """
+
+# perf_test 的 r_imp_a2c 对照复用同一套分级和着色。
+const IMPOSTOR_AA := TREE_AA + IMPOSTOR_BODY + """
+	ALPHA = edge_alpha(t.a, UV * vec2(textureSize(tex, 0)), 0.38);
+	if (ALPHA < 0.01) discard;
+}
+"""
+
 
 const GRASS := """
 shader_type spatial;
@@ -498,11 +916,38 @@ void vertex() {
 	VERTEX.xz += vec2(sin(TIME * 2.1 + w.x * 0.8 + w.z * 0.6)) * 0.07 * h * h;
 	VERTEX *= 1.0 - clamp(lava, 0.0, 1.0);
 	NORMAL = vec3(0.0, 1.0, 0.0);
+	COLOR.rgb = mix(base, tip, h);
 }
 void fragment() {
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALBEDO = mix(base, tip, COLOR.r) * cl;
+	ALBEDO = COLOR.rgb * cl;
 	ROUGHNESS = 1.0;
+}
+"""
+
+# 银穗、叶片合并烘入同一张图，沿用不透明通道和草丛的风动、岩浆缩放。
+const SUSUKI := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+""" + CLOUD + """
+uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
+global uniform float lava;
+varying vec3 light;
+void vertex() {
+	vec3 o = MODEL_MATRIX[3].xyz;
+	light = cloud_mul(cloud_shade(o));
+	float wind = 0.046 * sin(2.1 * TIME + 0.8 * o.x + 0.6 * o.z);
+	VERTEX.xz += vec2(wind) * VERTEX.y;
+	VERTEX *= 1.0 - clamp(lava, 0.0, 1.0);
+	UV.x = (UV.x + UV2.x) * 0.5;
+}
+void fragment() {
+	vec4 stem = texture(tex, UV);
+	if (!FRONT_FACING) NORMAL = -NORMAL;
+	ALBEDO = stem.rgb * light * 1.32;
+	ROUGHNESS = 1.0;
+	ALPHA = stem.a;
+	ALPHA_SCISSOR_THRESHOLD = 0.17;
 }
 """
 
@@ -516,12 +961,11 @@ uniform vec3 base : source_color = vec3(0.30, 0.42, 0.14);
 uniform vec3 tip : source_color = vec3(0.55, 0.68, 0.28);
 uniform float fade_end = 50.0;
 global uniform float lava;     // 地板是岩浆：散布跟着缩没（见 Mats.ensure_globals）
-varying float vshade;
 varying vec3 cl;
 void vertex() {
 	vec3 o = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	vshade = 0.84 + 0.30 * fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
-	cl = cloud_mul(cloud_shade(o));
+	float vshade = 0.72 + 0.55 * fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	cl = cloud_mul(cloud_shade(o)) * vshade;
 	float k = 1.0 - smoothstep(fade_end - 8.0, fade_end, distance(o, CAMERA_POSITION_WORLD));
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float h = COLOR.r;
@@ -531,7 +975,7 @@ void vertex() {
 }
 void fragment() {
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALBEDO = mix(base, tip, COLOR.r) * vshade * cl;
+	ALBEDO = mix(base, tip, COLOR.r) * cl;
 	ROUGHNESS = 1.0;
 }
 """
@@ -649,14 +1093,14 @@ void fragment() {
 }
 """
 
-# 规格15 R1d 暗角 + 胶片颗粒（RealFx，HUD 下面的 CanvasLayer）：乘法叠加，中间不动、四角压暗 k；
-# grain > 0 时每像素每帧一个随机数往下压（只能压暗：乘法混合，帧缓冲是 0–1）。手机屏幕像素太密、颗粒看不出来，只给 Mac
+# R1d 暗角、Mac 胶片颗粒和夕照逆光共用 HUD 下的一次混合。预乘色控制光晕，1 - alpha 控制画面亮度。
 const VIGNETTE := """
 shader_type canvas_item;
-render_mode blend_mul, unshaded;
+render_mode blend_premul_alpha, unshaded;
 uniform float k = 0.25;
 uniform float aspect = 1.7778;
 uniform float grain = 0.0;
+uniform vec3 sunset = vec3(0.0);
 void fragment() {
 	vec2 p = (UV - 0.5) * vec2(aspect, 1.0);
 	float r2 = dot(p, p) / (0.25 * (aspect * aspect + 1.0));
@@ -667,7 +1111,15 @@ void fragment() {
 		p3 += dot(p3, p3.yzx + 33.33);
 		v *= 1.0 - grain * fract((p3.x + p3.y) * p3.z);
 	}
-	COLOR = vec4(v, v, v, 1.0);
+	float veil = 0.0;
+	if (sunset.z > 0.0) {
+		vec2 dx = p - sunset.xy;
+		veil = sunset.z / (1.0 + 10.0 * dot(dx, dx));
+		float axis = p.x - sunset.x * (0.88 - 0.56 * p.y);
+		float beam = 1.20 / (1.0 + 64.0 * axis * axis + 0.60 * p.y * p.y);
+		veil += beam * sunset.z * (1.0 - smoothstep(0.26, 0.88, abs(sunset.x)));
+	}
+	COLOR = vec4(vec3(1.0, 0.78, 0.47) * (veil * v), 1.0 - v * (1.0 - veil * 0.85));
 }
 """
 
@@ -696,7 +1148,7 @@ uniform sampler2D macro_t : filter_linear_mipmap, repeat_enable;
 uniform sampler2D spot_tex : hint_default_black, filter_linear_mipmap, repeat_disable;
 uniform vec4 spot_box = vec4(0.0);
 uniform float spots = 0.0;
-uniform vec3 spot_col : source_color = vec3(1.0, 0.90, 0.74);
+
 uniform float kind = 0.0;
 uniform float wet = 0.0;
 uniform float ice = 0.0;
@@ -731,24 +1183,75 @@ void fragment() {
 		rough = 0.9;
 	}
 	float ao = pow(COLOR.r, 2.2);
-	float pud = smoothstep(0.52, 0.64, m) * wet;
-	float ww = clamp(wet * 0.55 + pud, 0.0, 1.0);
-	ALBEDO = c * mix(1.0, 0.55, ww) * ao;
-	ROUGHNESS = mix(mix(rough, rough * 0.6, wet), 0.12, pud);
-	SPECULAR = mix(0.3, 0.5, ww);
+	float pud = smoothstep(0.72, 0.775, m + 0.21 * wet) * min(wet * 2.0, 1.0);
+	float ww = min(1.0, wet * 0.58 + pud);
+	float grain = max(0.16, 1.0 + (d - 0.5) * 3.2);
+	float city = min(1.0, spots * 2.0);
+	ALBEDO = c * (1.0 - 0.72 * ww) * ao * grain * (1.0 - city * (0.33 + 0.15 * wet));
+	ROUGHNESS = mix(rough * (1.0 - 0.56 * wet), 0.04, pud);
+	SPECULAR = mix(0.3, 0.42 + 0.1 * pud, ww) * (1.0 - 0.53 * city * wet);
 	NORMAL_MAP = vec3(dt.g, dt.b, 1.0);
-	NORMAL_MAP_DEPTH = 0.6 * (1.0 - pud) * (1.0 - 0.85 * ice);
+	NORMAL_MAP_DEPTH = (0.64 - 0.26 * wet) * (1.0 - pud * 0.95) * (1.0 - 0.85 * ice);
 	ALBEDO = mix(ALBEDO, vec3(0.58, 0.70, 0.82) * (0.75 + d * 0.5), ice * 0.65);
 	ROUGHNESS = mix(ROUGHNESS, 0.08, ice);
 	if (baked) {
 		vec4 local = texture(light_map, light_uv(wp.xz));
 		ALBEDO *= sky_access(local.a, length(VERTEX));
-		EMISSION += street_light(wp, CAMERA_POSITION_WORLD, local.rgb, ww * (0.38 + 0.62 * pud), d);
+		EMISSION += street_light(wp, CAMERA_POSITION_WORLD, local.rgb, ww * (0.38 + 0.62 * pud), d) * (1.0 - city * 0.68);
 	}
 	if (spots > 0.0) {
-		float lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).r;
-		EMISSION += ALBEDO * spot_col * (lx * lx * 7.0 * spots);
+		vec3 lx = texture(spot_tex, (wp.xz - spot_box.xy) * spot_box.zw).rgb;
+		vec3 tone = mix(vec3(0.35, 0.62, 1.0), vec3(1.0, 0.86, 0.70), smoothstep(0.45, 0.95, spots));
+		EMISSION += ALBEDO * tone * (lx * lx * 12.0 * spots);
+		ALBEDO *= mix(vec3(0.70, 0.85, 1.14), vec3(1.0), smoothstep(0.45, 0.95, spots));
 	}
+}
+"""
+
+# 海底隧道口的壁灯。复用地面照度图，墙体上的光晕随高度衰减。
+const TRENCH := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_disabled;
+""" + LIGHT_MAP + """
+uniform bool parapet = false;
+varying float stripe;
+varying vec3 wp;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// 两段短墙分别沿进出口方向投影，5 m 模板，墙顶高 3.85 m。
+	bool exit_side = wp.z < -500.0;
+	float along = exit_side ? dot(wp.xz - vec2(-218.2, -783.2), vec2(0.142, -0.990))
+			: dot(wp.xz - vec2(-452.3, -292.0), vec2(-0.724, 0.690));
+	UV = vec2(along, 3.85 - wp.y);
+}
+void fragment() {
+	ALBEDO = pow(COLOR.rgb, vec3(2.2));
+	if (parapet) {
+		ALBEDO = COLOR.rgb * 0.41;
+	} else if (baked) {
+		float lamp = textureLod(light_map, light_uv(wp.xz), 0.6).r;
+		float dy = wp.y + 0.22 - UV.x * 0.07;
+		float wall = smoothstep(0.25, 0.29, COLOR.r);
+		float w = max(fwidth(UV.x), 0.014);
+		float edge = abs(fract(UV.x / 5.0 + 0.5) - 0.5) * 5.0;
+		float seam = (1.0 - smoothstep(0.0, w * 1.5, edge)) * 0.014 / w;
+		float streak = fract(sin(floor(UV.x * 12.0) * 9.456) * 893.17);
+		float run = (1.0 - smoothstep(0.0, 0.16, w)) * (1.0 - smoothstep(0.0, 3.2 + streak, UV.y));
+		float tone = (1.0 - 0.55 * seam) * (1.0 - run * streak * 0.33);
+		ALBEDO = COLOR.rgb * (0.44 * tone);
+		EMISSION = tone * wall * (vec3(0.024, 0.026, 0.033) + vec3(1.0, 0.84, 0.62) * 31.0 * lamp * lamp / (0.75 + dy * dy * 0.32));
+	}
+	float road_height = wp.y + 4.52 - UV.x * 0.06;
+	stripe = parapet ? smoothstep(0.37, 0.42, COLOR.r) : 1.0 - smoothstep(0.46, 1.36, road_height);
+	ROUGHNESS = 0.87;
+}
+// 复用本车前灯已有的距离、方向与光锥衰减。桥栏和地堑下缘的湿水泥反光较强。
+void light() {
+	float k = max(dot(NORMAL, LIGHT), 0.0);
+	if (!LIGHT_IS_DIRECTIONAL) {
+		k *= 1.0 + (parapet ? 4.5 : 12.0) * stripe;
+	}
+	DIFFUSE_LIGHT += LIGHT_COLOR * (k * ATTENUATION / PI);
 }
 """
 
@@ -756,7 +1259,7 @@ void fragment() {
 const UNLIT := """
 shader_type spatial;
 render_mode unshaded, shadows_disabled;
-void fragment() { ALBEDO = pow(COLOR.rgb, vec3(2.2)); }
+void fragment() { ALBEDO = pow(COLOR.rgb, vec3(1.45)); }
 """
 
 # 发光的顶点色：COLOR.a = 1 常亮（隧道灯、起点门灯条），< 1 只在灯亮的天气亮（路灯头、LED、航空障碍灯），白天是灯罩的暗色
@@ -769,6 +1272,50 @@ void fragment() {
 	vec3 c = pow(COLOR.rgb, vec3(2.2));
 	float k = COLOR.a > 0.99 ? 1.0 : clamp((lights_on - 0.35) / 1.85, 0.0, 1.0);
 	ALBEDO = c * (0.22 + gain * k);
+}
+"""
+
+# 星汐湾起点门两面的灯条共用一组顶点，在横梁上画分格金属板和五盏起跑灯。
+const GANTRY := """
+shader_type spatial;
+render_mode unshaded, shadows_disabled;
+uniform vec3 center;
+varying vec2 panel;
+void vertex() {
+	vec2 tangent = vec2(-NORMAL.z, NORMAL.x);
+	panel = vec2(dot(VERTEX.xz - center.xz, tangent), (VERTEX.y - center.y) * 3.2 - 0.22);
+	VERTEX.y = center.y + panel.y;
+}
+void fragment() {
+	float x = panel.x;
+	float seam = smoothstep(0.02, 0.12, abs(fract(x / 1.4) - 0.5));
+	vec3 metal = vec3(0.053, 0.078, 0.11) * (0.10 + seam * 0.90);
+	float led = step(abs(x), 1.68) * step(abs(fract(x / 0.76 + 0.5) - 0.5), 0.21);
+	if (panel.y < -0.85) {
+		if (led == 0.0) { discard; }
+		metal = vec3(2.4, 0.17, 0.07);
+	}
+	ALBEDO = metal;
+}
+"""
+
+# 星汐湾树上的灯串是 10 段细带，沿带的切向分成灯珠。远处按屏幕覆盖率收光。
+const FAIRY := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, shadows_disabled;
+uniform float lights_on = 0.35;
+varying float phase;
+void vertex() {
+	vec2 axis = NORMAL.xz * 0.81 + vec2(-NORMAL.z, NORMAL.x) * 0.59;
+	phase = dot(VERTEX.xz, axis) * 3.4;
+}
+void fragment() {
+	float px = min(0.5, fwidth(phase) * 0.5);
+	float disk = 1.0 - smoothstep(0.04, 0.10 + px * 0.6, abs(fract(phase) - 0.5));
+	float power = smoothstep(0.35, 2.2, lights_on);
+	ALBEDO = vec3(1.0, 0.94, 0.82) * (1.65 * power);
+	ALPHA = disk * (1.0 - px) * power;
+	ALPHA_SCISSOR_THRESHOLD = 0.25;
 }
 """
 
@@ -808,7 +1355,8 @@ void fragment() {
 	win = mix(win, 0.37 * upper, far_k);
 	vec3 warm = mix(vec3(1.0, 0.76, 0.46), vec3(0.72, 0.86, 1.0), step(0.62, fract(h * 13.1 + rnd)));
 	warm = mix(warm, vec3(0.92, 0.84, 0.72), far_k);
-	float shop = step(0.3, y) * (1.0 - step(3.9, y)) * (1.0 - roof);
+	float shop = band(y, 0.55, 3.6, px + 0.01) * (1.0 - roof);
+	float display = band(cf.x, 0.05, 0.95, aa) * shop * step(0.44, fract(h * 3.45));
 	vec3 glass = vec3(0.045, 0.055, 0.07);
 	vec3 winE = warm;              // 亮窗的发光色（平涂）
 	vec3 winA = glass;             // 窗玻璃的反照率
@@ -876,7 +1424,7 @@ void fragment() {
 	ALBEDO = c;
 	ROUGHNESS = mix(mix(0.86, 0.22, win), 0.5, wet * (1.0 - roof) * 0.5);
 	SPECULAR = mix(0.3, 0.55, win);
-	EMISSION = (win * lit * winE * 1.5 + shop * vec3(1.0, 0.86, 0.62) * 0.8) * night;
+	EMISSION = (win * lit * winE * 1.2 + display * warm * (0.18 + 0.27 * h)) * night;
 }
 """
 
@@ -1078,6 +1626,21 @@ uniform vec3 horizon : source_color = vec3(0.6, 0.75, 0.95);
 uniform float haze = 0.10;
 uniform float haze_k = 0.75;
 uniform float warm = 0.0;
+uniform float city = 0.0;
+// 原树冠图集仅用于换天时的辐射度计算，车漆和玻璃仍采同一张环境图。
+uniform sampler2D trees : source_color, filter_linear_mipmap, repeat_disable;
+uniform vec4 tree_rect;
+uniform vec3 leaves;
+uniform float grove = 0.0;
+vec4 canopy(vec2 coord) {
+	float tree = floor(coord.x);
+	float height = 0.76 + 0.24 * cos(tree * 1.88495559);
+	vec2 uv = vec2(fract(coord.x) * 0.5, 1.0 - clamp(coord.y / height, 0.0, 1.0));
+	vec4 leaf = textureLod(trees, tree_rect.xy + uv * tree_rect.zw, 1.3);
+	leaf.a *= smoothstep(-0.025, 0.02, coord.y) * (1.0 - smoothstep(height * 0.93, height, coord.y));
+	return leaf;
+}
+uniform vec3 sky_tint = vec3(1.0);
 vec3 rgbe(ivec2 p) {
 	vec4 t = texelFetch(lo, p, 0);
 	return (t.rgb * 255.0 + 0.5) * exp2(t.a * 255.0 - 136.0);
@@ -1098,19 +1661,44 @@ void sky() {
 	float u = fract(0.5 + (az - sun_az) / 6.2831853);
 	float v = acos(clamp(EYEDIR.y, -1.0, 1.0)) / 3.14159265;
 	if (AT_CUBEMAP_PASS) {
-		vec3 reflection = lo_at(vec2(fract(u + 0.25), v)) * gain;
+		vec3 reflection = lo_at(vec2(fract(u + 0.25), v)) * gain * sky_tint;
+		// 车漆和玻璃的环境光。仅换天空时计算一次，路面、车身均复用原来的辐射度图。
+		reflection *= 0.19 + 0.81 * smoothstep(-0.24, 0.12, EYEDIR.y);
+		if (grove > 0.0 && EYEDIR.y > -0.25 && EYEDIR.y < 0.90) {
+			vec4 p = canopy(vec2(az * (10.0 / 6.2831853), (EYEDIR.y + 0.22) * 1.04));
+			vec4 q = canopy(vec2(az * (17.0 / 6.2831853) + 0.5, (EYEDIR.y + 0.08) * 1.56));
+			float weight = max(p.a, q.a);
+			vec3 tint = mix(q.rgb * 0.88, p.rgb, p.a) * leaves;
+			reflection = mix(reflection, tint, weight * grove);
+		}
+		if (city > 0.0) {
+			float angle = az * (48.0 / 6.2831853);
+			float height = EYEDIR.y;
+			float block = 0.20 + 0.36 * fract(sin(floor(angle) * 7.73) * 190.51);
+			float facade = smoothstep(-0.05, 0.02, height) * (1.0 - smoothstep(block, block + 0.02, height));
+			vec2 uv = vec2(angle * 4.0, height * 27.0);
+			vec2 pane = smoothstep(vec2(0.20, 0.25), vec2(0.34, 0.36), abs(fract(uv) - 0.5));
+			float seed = fract(sin(dot(floor(uv), vec2(5.62, 13.51))) * 417.0);
+			float windows = step(0.61, seed) * (1.0 - pane.x) * (1.0 - pane.y);
+			vec3 tint = mix(vec3(0.58, 0.76, 1.0), vec3(1.0, 0.83, 0.55), seed);
+			reflection += (vec3(0.055, 0.068, 0.090) + tint * windows * 0.63) * facade * city;
+			float lamp = smoothstep(0.86, 0.96, cos(az * 12.0)) * (1.0 - smoothstep(0.012, 0.036, abs(height - 0.58)));
+			reflection += lamp * vec3(1.6, 1.9, 2.3) * city;
+			reflection += vec3(0.205, 0.23, 0.29) * sqrt(city) * smoothstep(-0.78, 0.36, height);
+			reflection += vec3(0.020, 0.021, 0.026) * (1.0 - smoothstep(-0.42, 0.16, height));
+		}
 		// 让漆面与水面反射的地平线也带有天空里的雾色和夕照。
 		float belt = 1.0 - smoothstep(0.0, 0.19, abs(EYEDIR.y));
 		float sunset = warm * pow(max(0.0, cos(az - sun_az)), 4.0);
-		COLOR = mix(reflection, horizon, belt * haze_k * 0.28) + vec3(0.45, 0.20, 0.06) * belt * sunset;
+		COLOR = mix(reflection, horizon, belt * haze_k * 0.17) + vec3(0.45, 0.20, 0.06) * belt * sunset;
 	} else {
 		vec3 c = textureLod(hi, vec2(u, min(v / 0.56, 0.995)), 0.0).rgb;
-		c = pow(c, vec3(2.2)) * k * gain;
-		float g = (0.5 + 0.5 * cos(az - sun_az));
-		g = g * g * smoothstep(0.62, 0.0, EYEDIR.y) + 0.35 * smoothstep(0.25, 0.0, EYEDIR.y);
+		c = pow(c, vec3(2.2)) * k * gain * sky_tint * (1.0 - 0.38 * smoothstep(0.5, 1.0, city));
+		float g = 0.5 + 0.5 * cos(az - sun_az);
+		g = g * g * (1.0 - smoothstep(0.0, 0.62, EYEDIR.y));
 		float l = max(dot(c, vec3(0.3, 0.6, 0.1)), 0.30);
-		c = mix(c, vec3(1.55, 0.78, 0.36) * l, clamp(g * warm, 0.0, 0.85));
-		float h = smoothstep(haze, -0.02, EYEDIR.y);
+		c = mix(c, vec3(1.55, 0.86, 0.44) * l, g * warm * 0.48);
+		float h = 1.0 - smoothstep(-0.02, haze, EYEDIR.y);
 		COLOR = mix(c, horizon, h * haze_k);
 	}
 }
@@ -1127,6 +1715,9 @@ static func make(name: String, code: String, params: Dictionary = {}) -> ShaderM
 		m.set_shader_parameter(key, params[key])
 	return m
 
+static func tail_energy(braking: bool, lit: bool) -> float:
+	return 4.0 if braking else (2.05 if lit else 1.28)
+
 static func car_mats(paint: int, car_id: String) -> Dictionary:
 	var pt: Array = GameData.PAINTS[paint]
 	var d := {}
@@ -1135,12 +1726,21 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 		coat(d["Paint"], pt[3])
 	d["Accent"] = std(Color(0.018, 0.018, 0.020), 0.1, 0.3, 0.5)
 	d["Dark"] = std(Color(0.016, 0.016, 0.017), 0.0, 0.65, 0.3)
-	d["Carbon"] = std(Color(0.010, 0.010, 0.011), 0.1, 0.28, 0.5)
-	d["Metal"] = std(Color(0.55, 0.55, 0.57), 1.0, 0.28, 0.5)
-	d["Rim"] = std(Color(0.16, 0.165, 0.175), 0.9, 0.32, 0.5)
-	d["Glass"] = std(Color(0.006, 0.008, 0.010), 0.0, 0.04, 0.7)
-	d["Tire"] = std(Color(0.012, 0.012, 0.012), 0.0, 0.88, 0.25)
-	d["Caliper"] = std(Color(0.55, 0.03, 0.02), 0.2, 0.4, 0.5)
+	d["Carbon"] = std(Color(0.010, 0.010, 0.011), 0.1, 0.36, 0.36)
+	d["Metal"] = std(Color(0.32, 0.33, 0.35), 0.94, 0.36, 0.48)
+	if car_id == "Goblin":
+		d["Rim"] = std(Color(0.040, 0.040, 0.045), 0.90, 0.28, 0.5)
+	else:
+		d["Rim"] = std(Color(0.20, 0.205, 0.215), 0.95, 0.27, 0.5)
+	d.Rim.set_meta(&"stock_color", d.Rim.albedo_color)
+	d["Glass"] = car_window(car_id, false)
+	d["Tire"] = std(Color(0.016, 0.016, 0.0165), 0.0, 0.81, 0.27)
+	if car_id == "HeroCar":
+		d["Caliper"] = std(Color(0.62, 0.32, 0.015), 0.0, 0.28, 0.8)
+	elif car_id == "Goblin":
+		d["Caliper"] = std(Color(0.60, 0.42, 0.04), 0.1, 0.25, 0.5)
+	else:
+		d["Caliper"] = std(Color(0.55, 0.03, 0.02), 0.2, 0.4, 0.5)
 	d["Plate"] = std(Color(0.72, 0.72, 0.70), 0.0, 0.5, 0.4)
 	var h := std(Color(0.85, 0.88, 0.92), 0.0, 0.2, 0.5)
 	h.emission_enabled = true
@@ -1149,8 +1749,8 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 	d["Head"] = h
 	var t := std(Color(0.35, 0.01, 0.01), 0.0, 0.25, 0.5)
 	t.emission_enabled = true
-	t.emission = Color(1.0, 0.05, 0.03)
-	t.emission_energy_multiplier = 0.5
+	t.emission = Color(1.0, 0.19, 0.13)
+	t.emission_energy_multiplier = tail_energy(false, false)
 	d["Tail"] = t
 	if car_id == "M4Void":
 		d["Accent"] = std(Color(0.005, 0.69, 0.91), 0.26, 0.21, 0.5)
@@ -1188,6 +1788,12 @@ static func car_mats(paint: int, car_id: String) -> Dictionary:
 		d["Tex_toppaint"] = m2
 	return d
 
+# 只有确实装上了座舱的车才启用透光车窗。M4 的玻璃和灯罩由整车材质单独定义。
+static func car_window(car_id: String, cabin: bool) -> StandardMaterial3D:
+	if cabin:
+		return car_glass(Color(0.017, 0.023, 0.027), 0.33 if car_id == "HeroCar" else 0.72)
+	return std(Color(0.006, 0.008, 0.010), 0.0, 0.05, 0.70)
+
 static func car_glass(tint: Color, opacity: float) -> StandardMaterial3D:
 	var glass := std(tint, 0.0, 0.025, 0.65)
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1195,16 +1801,15 @@ static func car_glass(tint: Color, opacity: float) -> StandardMaterial3D:
 	glass.set_meta(&"base_opacity", opacity)
 	return glass
 
-# 车漆清漆（规格14 §4.2 G2）：清漆层很光滑（引擎把 clearcoat_roughness 0–1 映射到实际粗糙度 0.001–0.1，0.29 ≈ 0.030），
-# 清楚地反射天空辐射度图；底层粗糙度提到 0.28–0.43（金属漆的颗粒感），亮面交给清漆。只多一点车身像素上的计算，不加采样器
+# 清漆反射天空、树冠和城市灯窗，掠射角补一层轮廓光。
 static func coat(m: StandardMaterial3D, rough: float) -> void:
 	m.clearcoat_enabled = true
 	m.clearcoat = 1.0
-	m.clearcoat_roughness = 0.29
-	m.roughness = clampf(rough + 0.08, 0.28, 0.43)
+	m.clearcoat_roughness = 0.16
+	m.roughness = clampf(rough + 0.06, 0.26, 0.42)
 	m.rim_enabled = true
-	m.rim = 0.22
-	m.rim_tint = 0.18
+	m.rim = 0.08
+	m.rim_tint = 0.55
 
 static func std(c: Color, metal: float, rough: float, spec: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -1213,5 +1818,5 @@ static func std(c: Color, metal: float, rough: float, spec: float) -> StandardMa
 	m.roughness = rough
 	m.metallic_specular = spec
 	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
+	m.vertex_color_is_srgb = false
 	return m

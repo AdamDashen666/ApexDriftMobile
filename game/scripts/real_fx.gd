@@ -27,6 +27,7 @@ var _cam_vel := Vector3.ZERO
 var _vig: CanvasLayer
 var _vig_mat: ShaderMaterial
 var _aspect := 0.0
+var _sunset := Vector3.ZERO
 
 static var _rain_meshes: Dictionary = {}    # 条数 -> ArrayMesh（整个进程共用）
 
@@ -64,6 +65,30 @@ func _process(dt: float) -> void:
 		if absf(a - _aspect) > 0.001:
 			_aspect = a
 			_vig_mat.set_shader_parameter(&"aspect", a)
+		var spot := _sun_position(sz)
+		if not spot.is_equal_approx(_sunset):
+			_sunset = spot
+			_vig_mat.set_shader_parameter(&"sunset", spot)
+
+# 将平行光源投到现有暗角层。只算日落朝阳的机位，雾、黑夜和隧道里淡出。
+func _sun_position(size: Vector2) -> Vector3:
+	var warm := float(world.wx.warm) * world.cx_light * (1.0 - world.cx_fog_k)
+	if warm <= 0.0 or world.quality == 0 or world.lod_k < 1.0 or world.cheap or not Gfx.real:
+		return Vector3.ZERO
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or size.y <= 0.0:
+		return Vector3.ZERO
+	var dir := world.sun.global_basis.z
+	var facing := -cam.global_basis.z.dot(dir)
+	if facing < 0.3 or (world.track.cp != null and world.track.cp.in_dry(cam.global_position)):
+		return Vector3.ZERO
+	var center := (cam.unproject_position(cam.global_position + dir * 100.0) - 0.5 * size) / size.y
+	# 天空贴图在联机天气过渡的中点切换。强度只跟随插值过的 warm。
+	var power := 0.52 if world.map_id == "KuroshioCircuit" or world.map_id == "AkaneWind" else 0.22
+	if world.map_id == "MomijiTouge":
+		power = 0.062
+	var fade := 1.0 - smoothstep(0.78, 1.40, absf(center.y))
+	return Vector3(center.x, center.y, power * warm * fade * smoothstep(0.3, 0.86, facing))
 
 # ------------------------------------------------------------------ R2 雨丝
 func _rain_count(q: int) -> int:

@@ -311,13 +311,13 @@ func check_race_results() -> void:
 	check(Save.best[key] == previous_best[key] and Save.ghosts[MAP].samples[-ghost.STRIDE] == previous_ghost.samples[-ghost.STRIDE],
 		"后续存档仍可读取原始纪录")
 
-func check_fade(root_node: Node3D, materials: Dictionary, expected: float) -> void:
+func check_fade(root_node: Node3D, materials: Dictionary, expected: float, window_opacity := 1.0) -> void:
 	var meshes := root_node.find_children("*", "MeshInstance3D", true, false)
 	check(meshes.size() >= 6, "车身、轮胎和尾翼均存在")
 	for part in meshes:
 		check(is_equal_approx(part.transparency, expected), "车身、轮胎和尾翼透明度一致")
 	if not Gfx.fplus():
-		var glass := {"Glass": 0.43, "Lens": 0.16, "RearLens": 0.38} if materials.has("Lens") else {}
+		var glass := {"Glass": 0.43, "Lens": 0.16, "RearLens": 0.38} if materials.has("Lens") else {"Glass": window_opacity}
 		for key in materials:
 			var item: StandardMaterial3D = materials[key]
 			var opacity: float = glass.get(key, 1.0) * (1.0 - expected)
@@ -406,6 +406,9 @@ func check_ghost_visuals() -> void:
 	puppet.queue_free()
 	Save.ghosts = previous
 	car.set_car(0, 2)
+	var initial_details: bool = car._details_on
+	car.set_details(true)
+	check(car.body_mesh.has_node("Cabin") and car.body_mesh.has_node("LampGlow"), "精致档本车座舱和灯光")
 	car.apply_kit(341)
 	car.it_alpha(0.65)
 	car.apply_kit(0)
@@ -415,10 +418,20 @@ func check_ghost_visuals() -> void:
 	car.apply_kit(682)
 	check_wing(car.body_mesh, car.info.id, 682)
 	car.cx_paint(Color.GREEN)
+	check_fade(car.vis, car.mats, 0.65, 0.33)
+	check(not car._lamp_glow.visible, "隐身期间关闭局部光晕")
+	car.set_details(false)
+	check(not car._cabin.visible and not car._lamp_glow.visible, "降载时收起座舱和局部光晕")
 	check_fade(car.vis, car.mats, 0.65)
+	car.set_details(true)
+	check_fade(car.vis, car.mats, 0.65, 0.33)
 	car.cx_paint_reset()
 	car.it_alpha(0.0)
-	check_fade(car.vis, car.mats, 0.0)
+	car.set_paint(0)
+	check(is_equal_approx(car.mats.Glass.albedo_color.a, 0.33), "换漆保留座舱玻璃")
+	car.set_paint(2)
+	check_fade(car.vis, car.mats, 0.0, 0.33)
+	car.set_details(initial_details)
 	game.start_race(false)
 	var origin := car._cur
 	for frame in 430:

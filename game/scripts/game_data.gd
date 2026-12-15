@@ -32,14 +32,14 @@ const MAPS := [
 
 # 名称, 线性颜色, 金属感, 粗糙度, 色块
 const PAINTS := [
-	["富士蓝", Color(0.014, 0.085, 0.380), 0.45, 0.26, Color8(34, 92, 190)],
+	["富士蓝", Color(0.019, 0.094, 0.398), 0.45, 0.26, Color8(34, 92, 190)],
 	["樱霞粉", Color(0.620, 0.180, 0.270), 0.30, 0.28, Color8(232, 140, 168)],
 	["朱红", Color(0.520, 0.020, 0.012), 0.18, 0.28, Color8(206, 44, 34)],
 	["雪顶白", Color(0.780, 0.785, 0.790), 0.05, 0.30, Color8(238, 240, 242)],
-	["液态银", Color(0.480, 0.500, 0.540), 0.75, 0.28, Color8(170, 176, 186)],
-	["墨玉绿", Color(0.008, 0.080, 0.052), 0.42, 0.26, Color8(22, 92, 70)],
+	["液态银", Color(0.565, 0.589, 0.632), 0.82, 0.28, Color8(170, 176, 186)],
+	["墨玉绿", Color(0.021, 0.131, 0.095), 0.42, 0.26, Color8(22, 92, 70)],
 	["暮光金", Color(0.560, 0.230, 0.035), 0.60, 0.27, Color8(214, 146, 52)],
-	["夜幕黑", Color(0.008, 0.008, 0.010), 0.35, 0.22, Color8(24, 25, 30)],
+	["夜幕黑", Color(0.014, 0.014, 0.018), 0.35, 0.22, Color8(24, 25, 30)],
 ]
 
 const MODES := ["自由漂移", "三分钟挑战", "三圈竞速"]
@@ -119,52 +119,70 @@ static func weather(map_id: String, idx: int) -> Dictionary:
 	# spots：星汐湾路面 / 人行道里烘焙的路灯光斑亮度 0–1（素材那一路的着色器 uniform spots，world.set_weather 设）。
 	# 可选（不写按缺省）：glow = false 夜里也不开泛光（G10，缺省跟 night）；emit = 道具发光强度（缺省夜里 2.2、白天 0.35）
 	# 新图从 UE 的表换算（ApexWeatherGinrei.cpp、ApexWeatherManager.cpp 的 HoshishioBay 段）：pitch / yaw / 光色 = UE 的太阳，
-	# energy ≈ 1.6·√(UE 强度 / 10)，ambient 白天 1.0、黄昏 1.15、夜里 1.7–2.2（手机没有城市的两千盏点光，靠环境光托底），雾和曝光照老图的同类天气
-	var w := {"pitch": -47.0, "yaw": -80.0, "color": Color(1, 0.955, 0.885), "energy": 1.55, "sky": "FujiClear", "sky_gain": 1.0, "ambient": 1.0, "fog": Color(0.62, 0.78, 1.0), "fog_d": 0.00006, "exposure": 1.0, "wet": 0.0, "night": false, "petals": 1.0, "sat": 1.08, "haze": 0.10, "warm": 0.0, "snow": 0.0, "spots": 0.0}
+	# 太阳光色是线性值，交给 Light3D 时转 sRGB。能量、环境光、雾和曝光按同机位校准，城市夜里用天光和烘焙照度补路灯。
+	var w := {"pitch": -47.0, "yaw": -80.0, "color": Color(1, 0.955, 0.885), "energy": 1.82, "sky": "FujiClear", "sky_gain": 1.0, "ambient": 0.90, "fog": Color(0.62, 0.78, 1.0), "fog_d": 0.000026, "exposure": 1.0, "wet": 0.0, "night": false, "petals": 1.0, "sat": 1.08, "haze": 0.10, "warm": 0.0, "snow": 0.0, "spots": 0.0}
 	match map_id:
 		"MomijiTouge":
 			match idx:
 				1:
-					w.merge({"pitch": -20.0, "yaw": 40.0, "color": Color(1.0, 0.86, 0.68), "energy": 1.15, "sky": "MomijiMist", "fog": Color(0.80, 0.84, 0.90), "fog_d": 0.0030, "exposure": 1.0, "wet": 0.35, "petals": 0.4, "haze": 0.75}, true)
+					w.merge({"pitch": -20.0, "yaw": 40.0, "color": Color(1.0, 0.79, 0.49), "energy": 1.9, "ambient": 1.0, "sky": "MomijiMist", "fog": Color(0.85, 0.77, 0.68), "fog_d": 0.00155, "exposure": 1.08, "wet": 0.35, "petals": 0.4, "haze": 0.75}, true)
 				2:
-					w.merge({"pitch": -14.0, "yaw": -150.0, "color": Color(1.0, 0.62, 0.34), "energy": 1.5, "sky": "MomijiSunset", "fog": Color(0.62, 0.50, 0.46), "fog_d": 0.00010, "exposure": 1.15, "ambient": 1.15, "petals": 0.8, "warm": 0.7}, true)
+					w.merge({"pitch": -14.0, "yaw": -150.0, "color": Color(1.0, 0.62, 0.34), "energy": 2.26, "sky": "MomijiSunset", "fog": Color(0.64, 0.54, 0.53), "fog_d": 0.00024, "exposure": 1.76, "ambient": 2.70, "petals": 0.8, "warm": 0.7}, true)
 				_:
-					w.merge({"pitch": -36.0, "yaw": 30.0, "color": Color(1.0, 0.93, 0.82), "energy": 1.6, "sky": "MomijiClear", "fog": Color(0.56, 0.66, 0.82), "fog_d": 0.00007, "petals": 0.7}, true)
+					w.merge({"pitch": -36.0, "yaw": 30.0, "color": Color(1.0, 0.93, 0.82), "energy": 1.80, "exposure": 1.08, "sky": "MomijiClear", "fog": Color(0.56, 0.66, 0.82), "fog_d": 0.00007, "petals": 0.7}, true)
 		"KuroshioCircuit", "AkaneWind":
 			match idx:
 				1:
-					w.merge({"pitch": -32.0, "yaw": -45.0, "color": Color(0.45, 0.62, 1.0), "energy": 0.32, "sky": "KuroNight", "sky_gain": 1.0, "ambient": 2.2, "fog": Color(0.05, 0.09, 0.18), "fog_d": 0.0007, "exposure": 1.35, "wet": 0.7, "night": true, "petals": 0.0}, true)
+					w.merge({"pitch": -32.0, "yaw": -45.0, "color": Color(0.45, 0.62, 1.0), "energy": 0.61, "sky": "KuroNight", "sky_gain": 1.0, "ambient": 2.70, "fog": Color(0.16, 0.19, 0.24), "fog_d": 0.00072, "exposure": 1.42, "wet": 0.7, "night": true, "petals": 0.0}, true)
 				2:
-					w.merge({"pitch": -40.0, "yaw": -110.0, "color": Color(1.0, 0.96, 0.90), "energy": 1.6, "sky": "FujiClear", "fog": Color(0.50, 0.66, 0.88), "fog_d": 0.00008, "petals": 0.0}, true)
+					w.merge({"pitch": -40.0, "yaw": -110.0, "color": Color(1.0, 0.96, 0.87), "energy": 2.28, "exposure": 1.14, "sky": "FujiClear", "fog": Color(0.50, 0.66, 0.88), "fog_d": 0.00014, "petals": 0.0}, true)
 				_:
-					w.merge({"pitch": -16.0, "yaw": -135.0, "color": Color(1.0, 0.76, 0.50), "energy": 1.5, "sky": "KuroSunset", "fog": Color(0.66, 0.56, 0.54), "fog_d": 0.00009, "ambient": 1.15, "wet": 0.5, "petals": 0.0, "warm": 1.0, "sky_gain": 0.85}, true)
+					w.merge({"pitch": -16.0, "yaw": -135.0, "color": Color(1.0, 0.82, 0.61), "energy": 2.32, "sky": "KuroSunset", "fog": Color(0.74, 0.71, 0.66), "fog_d": 0.00014, "ambient": 0.71, "exposure": 1.17, "wet": 0.54, "petals": 0.0, "warm": 0.72, "sky_gain": 1.48}, true)
 		"GinreiPass":
-			# 银岭峠（UE Track/ApexWeatherGinrei.cpp）：0 晴空雪原 / 1 雪山黄昏 / 2 飘雪阴天。只有飘雪阴天下雪（UE Petals 1.0）；没有夜景（不开泛光、不放夜间点光）
+			# 银岭峠（UE Track/ApexWeatherGinrei.cpp）：雪山黄昏用村落照度图补光，飘雪阴天下雪。
 			match idx:
-				1:   # UE 太阳 (-11.4, 80)、(1, .60, .44)、5.5，天光 1.25，雾 (.50, .42, .58) + 朝太阳 (1, .55, .40)，曝光 +.45；村子和隧道的灯亮起来（UE 路灯 0.65 档）→ 道具发光 0.9
-					w.merge({"pitch": -13.0, "yaw": 80.0, "color": Color(1.0, 0.61, 0.45), "energy": 1.25, "sky": "GinreiDusk", "fog": Color(0.68, 0.53, 0.63), "fog_d": 0.00010, "exposure": 1.15, "ambient": 1.15, "petals": 0.0, "sat": 1.05, "warm": 0.5, "emit": 0.9}, true)
+				1:   # UE 太阳 (-11.4, 80)、(1, .60, .44)、5.5，天光 1.25，雾 (.50, .42, .58) + 朝太阳 (1, .55, .40)，曝光 +.45，村子和隧道亮灯。
+					w.merge({"pitch": -13.0, "yaw": 80.0, "color": Color(1.0, 0.61, 0.45), "energy": 1.64, "sky": "GinreiDusk", "fog": Color(0.68, 0.53, 0.63), "fog_d": 0.00037, "exposure": 1.81, "ambient": 2.14, "petals": 0.0, "sat": 1.05, "warm": 0.5, "emit": 1.6}, true)
 				2:   # UE 太阳 (-42, 20)、(.90, .93, 1)、1.8，天光 1.55，雾 (.72, .76, .83) 0.0048（远处被雪雾吞掉），湿 .35，曝光 +.35，饱和 .92
-					w.merge({"pitch": -42.0, "yaw": 20.0, "color": Color(0.90, 0.93, 1.0), "energy": 0.6, "sky": "GinreiSnowfall", "fog": Color(0.72, 0.76, 0.82), "fog_d": 0.0009, "exposure": 1.05, "ambient": 1.3, "wet": 0.35, "petals": 0.0, "sat": 0.94, "haze": 0.45, "snow": 1.0}, true)
+					w.merge({"pitch": -42.0, "yaw": 20.0, "color": Color(1.0, 0.92, 0.82), "energy": 0.73, "sky": "GinreiSnowfall", "fog": Color(0.82, 0.80, 0.82), "fog_d": 0.00096, "exposure": 1.32, "ambient": 1.65, "emit": 1.56, "wet": 0.35, "petals": 0.0, "sat": 0.94, "haze": 0.45, "snow": 1.0}, true)
 				_:   # UE 太阳 (-53.3, 35)、(1, .965, .92)、10，天光 1.05，雾 (.60, .74, .96) 0.0011
-					w.merge({"pitch": -53.0, "yaw": 35.0, "color": Color(1.0, 0.965, 0.92), "energy": 1.55, "sky": "GinreiClear", "fog": Color(0.62, 0.77, 1.0), "fog_d": 0.00006, "petals": 0.0, "sat": 1.04}, true)
+					w.merge({"pitch": -53.0, "yaw": 35.0, "color": Color(1.0, 0.94, 0.86), "energy": 1.69, "sky": "GinreiClear", "fog": Color(0.62, 0.77, 1.0), "fog_d": 0.00006, "petals": 0.0, "sat": 1.04}, true)
 		"HoshishioBay":
 			# 星汐湾（UE ApexWeatherManager.cpp 的 HoshishioBay 段）：0 星夜霓虹 / 1 雨夜 / 2 蓝调黄昏，UE 三档都是 bNight（车灯、路灯、楼灯亮）。
 			# 泛光（G10）只给真正的夜里：蓝调黄昏 glow = false；楼灯按 UE EmissiveBoost 1.2 / 1.8 减到 emit 1.5。spots：两档夜里 1.0（雨夜湿路反光更多由着色器的 wet 管），黄昏 0.45
 			match idx:
 				1:   # UE 太阳 (-40, 150)、(.55, .62, .78)、0.06，天空 .35、天光 .45，雾 (.055, .06, .075) 0.0035（雨雾让远处的灯晕开），湿 .95
-					w.merge({"pitch": -40.0, "yaw": 150.0, "color": Color(0.55, 0.62, 0.78), "energy": 0.15, "sky": "HoshiRain", "sky_gain": 0.9, "ambient": 1.8, "fog": Color(0.06, 0.065, 0.08), "fog_d": 0.0012, "exposure": 1.3, "wet": 0.9, "night": true, "petals": 0.0, "sat": 1.0, "haze": 0.2, "spots": 1.0}, true)
+					w.merge({"pitch": -40.0, "yaw": 150.0, "color": Color(0.55, 0.62, 0.78), "energy": 0.28, "sky": "HoshiRain", "sky_gain": 0.8, "ambient": 2.34, "fog": Color(0.06, 0.065, 0.08), "fog_d": 0.0012, "exposure": 1.3, "wet": 0.95, "night": true, "petals": 0.0, "sat": 1.0, "haze": 0.2, "spots": 1.0}, true)
 				2:   # UE 太阳 (-3, -70)（刚落山；手机的单级阴影太斜会拉出很长的影子，压到 -8）、(1, .55, .32)、0.25，天空 .7、天光 .6，雾 (.16, .22, .38) + 朝太阳 (.85, .48, .28)，湿 .15
-					w.merge({"pitch": -8.0, "yaw": -70.0, "color": Color(1.0, 0.55, 0.32), "energy": 0.3, "sky": "HoshiDusk", "ambient": 1.0, "fog": Color(0.20, 0.26, 0.42), "fog_d": 0.00025, "exposure": 1.05, "wet": 0.15, "night": true, "glow": false, "emit": 1.5, "petals": 0.0, "sat": 1.05, "warm": 0.4, "spots": 0.45}, true)
+					w.merge({"pitch": -8.0, "yaw": -70.0, "color": Color(1.0, 0.63, 0.72), "energy": 0.20, "sky": "HoshiDusk", "sky_gain": 0.61, "ambient": 1.50, "fog": Color(0.14, 0.21, 0.38), "fog_d": 0.00025, "exposure": 1.12, "wet": 0.15, "night": true, "glow": false, "emit": 1.5, "petals": 0.0, "sat": 1.05, "warm": 0.0, "spots": 0.45}, true)
 				_:   # UE 太阳（月光）(-34, 0)、(.55, .68, 1)、0.25，天空 .18、天光 .35，雾 (.035, .05, .09) 0.0015，湿 .25；
 					# 雾按晴夜放淡（手机的雾不随高度变薄，太浓会把远处发光的天际线吞掉），雾色不低于 0.4 × 天空地平线平均色（Gfx.fog_base 才不出负数）
-					w.merge({"pitch": -34.0, "yaw": 0.0, "color": Color(0.55, 0.68, 1.0), "energy": 0.28, "sky": "HoshiNight", "sky_gain": 0.85, "ambient": 1.7, "fog": Color(0.06, 0.07, 0.10), "fog_d": 0.0005, "exposure": 1.3, "wet": 0.3, "night": true, "petals": 0.0, "sat": 1.04, "spots": 1.0}, true)
+					w.merge({"pitch": -34.0, "yaw": 0.0, "color": Color(0.55, 0.68, 1.0), "energy": 0.48, "sky": "HoshiNight", "sky_gain": 0.88, "ambient": 2.6, "fog": Color(0.06, 0.07, 0.10), "fog_d": 0.0005, "exposure": 1.39, "wet": 0.3, "night": true, "petals": 0.0, "sat": 1.04, "spots": 1.0}, true)
 		_:
 			match idx:
 				1:
-					w.merge({"pitch": -11.0, "yaw": 82.0, "color": Color(1.0, 0.64, 0.38), "energy": 1.45, "sky": "FujiSunset", "fog": Color(0.62, 0.52, 0.58), "fog_d": 0.00009, "ambient": 1.15, "exposure": 1.1, "petals": 0.85, "warm": 0.6}, true)
+					w.merge({"pitch": -11.0, "yaw": 82.0, "color": Color(1.0, 0.64, 0.38), "energy": 1.76, "sky": "FujiSunset", "fog": Color(0.62, 0.52, 0.58), "fog_d": 0.000034, "ambient": 1.88, "exposure": 1.52, "petals": 0.85, "warm": 1.0}, true)
 				2:
 					if map_id == "TrainingPark":
-						w.merge({"pitch": -60.0, "yaw": -45.0, "color": Color(0.86, 0.92, 1.0), "energy": 0.75, "sky": "KuroNight", "ambient": 1.9, "fog": Color(0.05, 0.08, 0.16), "fog_d": 0.0009, "exposure": 1.25, "night": true, "petals": 0.0}, true)
+						w.merge({"pitch": -60.0, "yaw": -45.0, "color": Color(0.86, 0.92, 1.0), "energy": 0.75, "sky": "KuroNight", "ambient": 1.9, "fog": Color(0.21, 0.23, 0.26), "fog_d": 0.00041, "exposure": 1.25, "night": true, "petals": 0.0}, true)
 					else:
-						w.merge({"pitch": -46.0, "yaw": -68.0, "color": Color(1.0, 0.95, 0.87), "energy": 1.15, "sky": "FujiCloudy", "fog": Color(0.62, 0.70, 0.80), "fog_d": 0.00016, "wet": 0.8, "petals": 0.45}, true)
+						w.merge({"pitch": -46.0, "yaw": -68.0, "color": Color(1.0, 0.95, 0.87), "energy": 1.72, "exposure": 1.13, "sky": "FujiCloudy", "fog": Color(0.62, 0.70, 0.80), "fog_d": 0.000125, "wet": 0.8, "petals": 0.45}, true)
+	# 按线性空间补偿沥青和训练场标线的反照率，联机天气过渡同步插值。
+	w.road_gain = 1.0
+	w.floor_value = 0.058
+	match map_id:
+		"TrainingPark":
+			w.floor_value = [0.028, 0.044, 0.019][clampi(idx, 0, 2)]
+			if idx == 0:
+				w.merge({"fog": Color(0.735, 0.77, 0.815), "fog_d": 0.000075}, true)
+			elif idx == 1:
+				w.merge({"fog": Color(0.67, 0.565, 0.48), "fog_d": 0.000078, "exposure": 1.32, "warm": 0.6}, true)
+		"MomijiTouge":
+			w.road_gain = [0.93, 1.13, 1.79][clampi(idx, 0, 2)]
+		"GinreiPass":
+			w.road_gain = [1.06, 1.33, 1.32][clampi(idx, 0, 2)]
+		"HoshishioBay":
+			w.road_gain = 0.72
+		"KuroshioCircuit", "AkaneWind":
+			w.road_gain = [0.72, 0.77, 1.06][clampi(idx, 0, 2)]
 	return w

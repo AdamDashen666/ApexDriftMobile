@@ -277,7 +277,7 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 			if w.tree_root != null:
 				for c in w.tree_root.get_children():
 					var mmi := c as MultiMeshInstance3D
-					if mmi != null and mmi.material_override == want:
+					if mmi != null and mmi.multimesh != w._shadow_cards and mmi.material_override == want:
 						mmi.visible = on
 		"glb_far", "glb_rest":
 			for c in w.get_children():
@@ -362,11 +362,8 @@ static func _toggle(m, w: World, item: String, off: bool) -> void:
 				return
 			if _imp_prod.is_empty():
 				_imp_prod = [w.imp_mid.shader, w.imp_far.shader]
-				var s0 := Shader.new()
-				s0.code = World._imp_code(false)
-				var s1 := Shader.new()
-				s1.code = World._imp_code(true)
-				_imp_a2c = [s0, s1]
+				var aa := Mats._shader("tree_card_aa", Mats.IMPOSTOR_AA)
+				_imp_a2c = [aa, aa]
 			w.imp_mid.shader = _imp_a2c[0] if off else _imp_prod[0]
 			w.imp_far.shader = _imp_a2c[1] if off else _imp_prod[1]
 		"r_glow3":
@@ -493,12 +490,11 @@ static func _alt_code(kind: String, code: String) -> String:
 				return code
 			return code.replace("lava > 0.0", "false").replace("clamp(lava, 0.0, 1.0)", "0.0")
 		"a2c":
-			if not code.contains("alpha_to_coverage"):
-				return code
-			var c := code.replace(", alpha_to_coverage", "").replace("ALPHA_SCISSOR_THRESHOLD = 0.12;", "ALPHA_SCISSOR_THRESHOLD = 0.4;")
-			var re := RegEx.new()
-			re.compile("ALPHA_(ANTIALIASING_EDGE|TEXTURE_COORDINATE) = [^;]+;")
-			return re.sub(c, "", true)
+			if code == Mats.LEAF:
+				return Mats.LEAF_SCISSOR
+			if code == Mats.IMPOSTOR_AA:
+				return Mats.IMPOSTOR
+			return code
 		"v_refl600":
 			if not code.contains("smoothstep(900.0, 1800.0, dist)"):
 				return code
@@ -571,13 +567,13 @@ static func _census(m, w: World) -> void:
 	if w.tree_root != null:
 		for c in w.tree_root.get_children():
 			var mmi := c as MultiMeshInstance3D
-			if mmi == null:
+			if mmi == null or mmi.multimesh == w._shadow_cards:
 				continue
 			var tier := "mid" if mmi.material_override == w.imp_mid else ("far" if mmi.material_override == w.imp_far else "")
 			if tier != "":
 				var a: Array = cells[tier]
 				cells[tier] = [int(a[0]) + 1, int(a[1]) + mmi.multimesh.instance_count]
-	print("[PERFCENSUS] %s 树 %d 棵：近处低模 %d 个 MultiMesh、%d 棵在画（%.1fk 三角）| 中格 %d 格 %d 棵 | 远格 %d 格 %d 棵（impostor 每棵 4 三角）" % [id, nt, near_n, near_vis,
+	print("[PERFCENSUS] %s 树 %d 棵：近处低模 %d 个 MultiMesh、%d 棵在画（%.1fk 三角）| 中格 %d 格 %d 棵 | 远格 %d 格 %d 棵（impostor 每棵 2 三角）" % [id, nt, near_n, near_vis,
 		near_tri / 1000.0, int((cells["mid"] as Array)[0]), int((cells["mid"] as Array)[1]), int((cells["far"] as Array)[0]), int((cells["far"] as Array)[1])])
 	# 道具 / 障碍补画 / 路边草花
 	for g in ["props", "obs_vis", "clutter"]:

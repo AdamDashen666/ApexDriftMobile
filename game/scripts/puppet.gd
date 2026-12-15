@@ -16,6 +16,12 @@ var paint := -1
 var info: Dictionary = {}
 var mats: Dictionary = {}
 var body_mesh: MeshInstance3D
+var contact: Car.Contact
+var _floor_ray := PhysicsRayQueryParameters3D.new()
+var _floor_pos := Vector3.INF
+var _floor := Plane()
+var _on_road := false
+var _lamp_flags := -1
 var lean := BodyLean.new()    # v2.15 R9 车身侧倾 / 俯仰（lean.gd）：加速度从网络给的速度差出来
 var _lean_v := Vector3.ZERO
 var _lean_a := Vector3.ZERO
@@ -65,6 +71,7 @@ var it_alpha := 0.0:
 
 func _init() -> void:
 	top_level = true
+	_floor_ray.collision_mask = 1
 	vis = Node3D.new()
 	box = RigidBody3D.new()
 	box.top_level = true
@@ -95,17 +102,18 @@ var smoke_wait := 0.0
 
 func set_car(id: String, p: int, code := 0) -> void:
 	code = clampi(code, 0, 1023)
-	if id == car_id and p == paint and code == kit:
+	if id == car_id and p == paint and code == kit and not info.is_empty():
 		return
 	var idx := 0
 	for i in GameData.cars.size():
 		if GameData.cars[i]["id"] == id:
 			idx = i
-	if id != car_id:
+	if id != car_id or info.is_empty():
 		for c in vis.get_children():
 			c.queue_free()
 		info = GameData.cars[idx]
 		mats = Mats.car_mats(clampi(p, 0, GameData.PAINTS.size() - 1), info["id"])
+		_lamp_flags = -1
 		var v := Car.build_vis(vis, info, mats)
 		body_mesh = v["body"]
 		pivots = v["pivots"]
@@ -135,9 +143,39 @@ func set_car(id: String, p: int, code := 0) -> void:
 	kit = code
 	kit_lift = Car.KIT_LIFT[(kit >> 4) & 3]
 	Car.style_body(body_mesh, info.id, mats, kit)
+	for part in vis.find_children("*", "MeshInstance3D", true, false):
+		part.layers = Car.PEER_LAYER
+	if contact == null:
+		contact = Car.Contact.new()
+		add_child(contact)
+	contact.configure(idx, mats.Paint.albedo_color)
 	body_mesh.position.y = _body_lift + kit_lift
 	if _cx_alpha > 0.0 or it_alpha > 0.0:
 		_alpha_apply()
+
+# 只给镜头附近、已经落地的对手画贴地阴影和湿地倒影。网络只带着地标志，
+# 每走 2 米重新采样一次坡面，防止车底的平面在跳台或高架处浮空。
+func update_contact(world: World, camera: Camera3D, flags: int) -> void:
+	var pos := global_position
+	if not Gfx.real or world.quality < 2 or world.cheap or world.lod_k < 1.0 \
+			or (flags & Net.F_GROUNDED) == 0 or not vis.visible or vis.position.y != 0.0 \
+			or camera.global_position.distance_squared_to(pos) >= 36.0 * 36.0 or camera.is_position_behind(pos):
+		contact.visible = false
+		_floor_pos = Vector3.INF
+		return
+	if pos.distance_squared_to(_floor_pos) >= 4.0:
+		var up := global_basis.y
+		_floor_ray.from = pos + up * 0.6
+		_floor_ray.to = pos - up * 0.8
+		var hit := get_world_3d().direct_space_state.intersect_ray(_floor_ray)
+		_floor_pos = pos
+		_on_road = Car.is_road_hit(hit)
+		if _on_road:
+			_floor = Plane(hit.normal, hit.position)
+	if not _on_road or absf(_floor.distance_to(pos)) > 0.45:
+		contact.visible = false
+		return
+	contact.place(_floor.project(pos), _floor.normal, global_basis.x, vis.scale, world.car_reflection(pos), mats)
 
 # 每帧（物理帧）：s = Net.sample() 的结果
 func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
@@ -150,6 +188,7 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 	var jump := false
 	if not inited or s["tele"] or global_position.distance_to(target.origin) > 15.0:
 		global_transform = target
+		_floor_pos = Vector3.INF
 		inited = true
 		jump = true
 	else:
@@ -183,12 +222,15 @@ func apply(s: Dictionary, dt: float, can_collide: bool) -> void:
 			if i < 2:
 				(pivots[i] as Node3D).rotation.y = -deg_to_rad(float(rec["steer"]))
 			(wheels[i] as Node3D).rotation.z = -_rot[0 if i < 2 else 1]
-	# 灯
-	var fl := int(rec["flags"])
-	if mats.has("Tail"):
-		mats["Tail"].emission_energy_multiplier = 2.6 if (fl & Net.F_BRAKE) != 0 else 0.55
-	if mats.has("Head"):
-		mats["Head"].emission_energy_multiplier = 3.5 if ((fl & Net.F_LIGHTS) != 0 or cx_lights) else 0.8
+	# 刹车或开关灯时才更新材质。换车会新建材质，需要重新应用一次。
+	var lamps := int(rec["flags"]) & (Net.F_LIGHTS | Net.F_BRAKE)
+	if cx_lights:
+		lamps |= Net.F_LIGHTS
+	if lamps != _lamp_flags:
+		_lamp_flags = lamps
+		var lit := (lamps & Net.F_LIGHTS) != 0
+		mats.Tail.emission_energy_multiplier = Mats.tail_energy((lamps & Net.F_BRAKE) != 0, lit)
+		mats.Head.emission_energy_multiplier = 3.5 if lit else 0.8
 	# 碰撞盒
 	if can_collide != collide:
 		collide = can_collide
@@ -264,14 +306,21 @@ func it_wheels(k: float) -> void:
 
 # 半透明：随机效果的和道具幽灵的取大的
 func _alpha_apply() -> void:
-	Car.fade_visuals(vis.find_children("*", "MeshInstance3D", true, false), mats, maxf(_cx_alpha, it_alpha))
+	var fade := maxf(_cx_alpha, it_alpha)
+	Car.fade_visuals(vis.find_children("*", "MeshInstance3D", true, false), mats, fade)
+	if contact != null:
+		contact.mat.set_shader_parameter("opacity", 1.0 - fade)
 
 # 彩虹车：直接改这辆车的车漆材质颜色；cx_paint_reset 按它的漆色还原
 func cx_paint(c: Color) -> void:
 	Car.tint_body(mats, c, c)
+	if contact != null:
+		contact.mat.set_shader_parameter("paint", mats.Paint.albedo_color)
 	cx_painted = true
 
 func cx_paint_reset() -> void:
 	cx_painted = false
 	cx_dark = false
 	Car.restore_body_color(mats, paint)
+	if contact != null:
+		contact.mat.set_shader_parameter("paint", mats.Paint.albedo_color)

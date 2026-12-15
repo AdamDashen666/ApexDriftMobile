@@ -17,6 +17,7 @@ var quality := 1            # 0 流畅 1 均衡 2 精致 3 极致（v2.15）
 var cheap := false           # Mac 掉帧兜底的便宜阴影（cheap_shadows，perf.cheap 经 main._perf_step 传进来）
 var petals: GPUParticles3D
 var tree_lod0: Array[MultiMeshInstance3D] = []
+const GRASS_CELL := 48.0
 var grass_nodes: Array[MultiMeshInstance3D] = []
 var _qm: Dictionary = {}
 var dist_mul := 1.0          # 可见距离倍数：手机 1；Mac 按画质加大（Desk.dist_mul，载入地图时定）
@@ -44,10 +45,14 @@ var tree_idx := {}                      # Vector2i(32 m 格) -> Array[int]
 var tree_near := {}                     # (树种 × 4 + 象限) × 2 + 外圈 -> MultiMeshInstance3D（近处低模；外圈 = leaf_a2c_r 以外、树叶 alpha scissor）
 var tree_c := Vector3(INF, INF, INF)    # 上次选近处低模时的镜头位置
 var tree_lod := 60.0                    # 低模距离（米，载入时乘 dist_mul；G8 掉帧时可以用 set_tree_lod 缩短）
-const LEAF_A2C_R := 0.0
+const LEAF_A2C_R := 6.0
 var leaf_a2c_r := LEAF_A2C_R            # v214-perf：> 0 时近处低模只有这个距离以内的树叶用 alpha-to-coverage，外圈用 alpha scissor（不透明队列，便宜）；0 = 全用
 var _tree_shadow := false
+var _shadow_cards: MultiMesh
 var _baked_materials: Array[ShaderMaterial] = []
+var _wind_farm: MeshInstance3D
+var _sea_mirror: MeshInstance3D
+var _city_mirrors: Node3D
 var _tree_lod_used := 0.0
 var _near_instances := {}  # 只保留上次近景里的静态变换和颜色，按树的序号复用
 var tree_hidden := {}                   # 规格15 §5 撞断了藏起来的树（tree_data 序号 -> true；tree_break.gd 管）：近处低模不画、中格 impostor 里缩成 0
@@ -58,6 +63,7 @@ var ff_far := true                      # 补种的树在远格里画不画（�
 var _imp_rect: Array = []
 var imp_mid: ShaderMaterial
 var imp_far: ShaderMaterial
+var _park_forest: Array[MultiMeshInstance3D] = []
 # 地形块和树的节点各放在一个容器下面（不是 World 的直接子节点）：按子节点遍历、改可见距离的代码（掉帧兜底等）不会把分级的互补关系改乱
 var terrain_root: Node3D
 var tree_root: Node3D
@@ -74,6 +80,7 @@ func _init() -> void:
 	sun.directional_shadow_fade_start = 0.75
 	sun.shadow_bias = 0.04
 	sun.shadow_normal_bias = 1.2
+	sun.shadow_blur = 0.72
 	sun.light_angular_distance = 0.0
 	add_child(sun)
 
@@ -102,8 +109,38 @@ func load_map(id: String) -> void:
 		for s in mi.mesh.get_surface_count():
 			var m: Material = mi.mesh.surface_get_material(s)
 			var key := (m.resource_name if m else "X_Prop").replace("X_", "")
+			if nm.begins_with("Fairy_"):
+				key = "Fairy"
+			elif nm.begins_with("Trench__") and key == "Paint":
+				key = "Trench"
+			elif map_id == "HoshishioBay" and (nm.begins_with("Bridge_") or nm.begins_with("Elevated_")):
+				key = "Parapet"
+			elif nm.begins_with("StartGantry__") and key == "Glow":
+				var center := mi.mesh.get_aabb().get_center()
+				center.y = mi.mesh.get_aabb().end.y - 0.65
+				mi.set_surface_override_material(s, Mats.make("gantry", Mats.GANTRY, {"center": center}))
+				mi.extra_cull_margin = 1.0
+				continue
 			mi.set_surface_override_material(s, mats.get(key, mats["Prop"]))
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if nm.begins_with("Bld_") and _city_mirrors != null:
+			var mirror := MeshInstance3D.new()
+			mirror.mesh = mi.mesh
+			mirror.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mirror.extra_cull_margin = 45.0
+			mirror.visibility_range_end = mi.mesh.get_aabb().size.length() * 0.5 + 108.0
+			for surface in mi.mesh.get_surface_count():
+				var original := mi.mesh.surface_get_material(surface)
+				var board := original != null and original.resource_name == "X_Sign"
+				mirror.set_surface_override_material(surface, mats["BoardReflection" if board else "CityReflection"])
+			_city_mirrors.add_child(mirror)
+		if map_id == "AkaneWind" and nm == "Horizon":
+			_wind_farm = mi
+			_sea_mirror = MeshInstance3D.new()
+			_sea_mirror.mesh = mi.mesh
+			_sea_mirror.material_override = Mats.make("sea_reflection", Mats.SEA_REFLECTION, {"waves": Mats.tex("macro.jpg")})
+			_sea_mirror.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(_sea_mirror)
 		if nm.begins_with("Road_"):
 			road_faces.append_array(mi.mesh.get_faces())
 		elif nm.begins_with("Ice_"):
@@ -174,14 +211,26 @@ func _make_mats(_dir: String) -> void:
 		tint = Color(0.42, 0.46, 0.24)
 	# Mac（Apple GPU）路面、路肩、平场用各向异性过滤：远处路面不糊（手机不能开，见 important.md）
 	var an := Desk.aniso()
-	# 路面中线：红枫、银岭峠是黄色实线（UE 的 M_GinreiRoad 同红枫），其余白色虚线
-	mats["Road"] = Mats.make("road_a" if an else "road", Mats.aniso(Mats.ROAD) if an else Mats.ROAD, {"detail": det, "macro_t": mac, "center_dash": 0.0 if map_id in ["MomijiTouge", "GinreiPass"] else 1.0})
-	mats["Shoulder"] = Mats.make("shoulder_a" if an else "shoulder", Mats.aniso(Mats.SHOULDER) if an else Mats.SHOULDER, {"detail": gr, "tint": tint})
+	# 银岭峠是残雪覆盖的双黄线，红枫是单黄线，黑潮港湾只画边线。
+	var winter := map_id == "GinreiPass"
+	var yellow := winter or map_id == "MomijiTouge"
+	mats["Road"] = Mats.make("road_a" if an else "road", Mats.aniso(Mats.ROAD) if an else Mats.ROAD, {
+		"detail": det, "surface_map": Mats.tex("road_surface.png"), "winter": winter,
+		"yellow": yellow, "center_dash": not yellow and map_id != "KuroshioCircuit", "bridge": map_id == "AkaneWind",
+	})
+	mats["Shoulder"] = Mats.make("shoulder_a" if an else "shoulder", Mats.aniso(Mats.SHOULDER) if an else Mats.SHOULDER, {"detail": gr, "tint": tint, "curbs": map_id == "KuroshioCircuit"})
 	mats["Pad"] = Mats.make("pad_a" if an else "pad", Mats.aniso(Mats.PAD) if an else Mats.PAD, {"detail": det, "macro_t": mac})
 	mats["Paint"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.5, "spec": 0.45})
 	mats["Marks"] = Mats.make("marks", Mats.MARKS, {"detail": det})
 	mats["Prop"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.8, "spec": 0.25, "emit": 0.0})
-	mats["Far"] = Mats.make("vcolf", Mats.VCOL_FLAT)
+	# 赤岬护栏按线性值导出。雪景提亮背光的房顶和路肩，保留木料和岩石的明暗。
+	if map_id == "AkaneWind":
+		mats["Prop"].set_shader_parameter("raw", 1.0)
+	elif map_id == "KuroshioCircuit":
+		mats["Concrete"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.86, "spec": 0.23, "raw": 1.0})
+	elif winter:
+		mats["Prop"].set_shader_parameter("raw", 0.75)
+	mats["Far"] = Mats.make("vcolf", Mats.VCOL_FLAT, {"fuji": map_id in ["FujiSakura", "TrainingPark"]})
 	mats["Rail"] = Mats.make("rail", Mats.RAIL)
 	mats["Water"] = Mats.make("water", Mats.WATER)
 	# ---- v2.14 两张新图（规格14 §5、MAPS_v2.14_plan §6.6）用的材质；老图的 map.glb 里没有这些键，建了也不用
@@ -198,9 +247,20 @@ func _make_mats(_dir: String) -> void:
 		var prm := {"detail": det, "macro_t": mac, "kind": kk[1]}
 		prm.merge(spot)
 		mats[kk[0]] = Mats.make("paved_a" if an else "paved", pv, prm)
-	mats["Snow"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.75, "spec": 0.3})
+	mats["Snow"] = Mats.make("vcol", Mats.VCOL, {"rough": 0.75, "spec": 0.3, "raw": 0.78})
 	mats["Unlit"] = Mats.make("unlit", Mats.UNLIT)
 	mats["Glow"] = Mats.make("glow", Mats.GLOW)
+	if map_id == "HoshishioBay":
+		_city_mirrors = Node3D.new()
+		add_child(_city_mirrors)
+		mats["Fairy"] = Mats.make("fairy", Mats.FAIRY)
+		mats["Trench"] = Mats.make("trench", Mats.TRENCH)
+		_baked_materials.append(mats["Trench"])
+		mats["Parapet"] = Mats.make("trench", Mats.TRENCH, {"parapet": true})
+		mats["LampReflection"] = Mats.make("lamp_refl", Mats.LAMP_REFLECTION, {"detail": det})
+		mats["LampReflection"].render_priority = -1
+		for mat in ["CityReflection", "BoardReflection"]:
+			mats[mat] = Mats.make("city_refl", Mats.CITY_REFLECTION, {"board": mat == "BoardReflection", "signs": load(_dir + "signs.png"), "detail": det, "macro_t": mac})
 	mats["Facade"] = Mats.make("facade", Mats.FACADE)
 	mats["Ice"] = Mats.make("ice", Mats.ICE, {"detail": det})
 	# 银岭峠的雪墙（压实的雪）：三平面投影的雪细节 + 法线 + 顺着路坡度的雪层线（mats.gd SNOWWALL；alpha = 离路面多高 / 16 m）
@@ -374,13 +434,14 @@ func _terrain(dir: String) -> void:
 		fs.append(int(l["f"]))
 	var gb: Array = meta.get("ground", [hg_x0, hg_z0, 5.0 * (hg_nx - 1)])
 	var gtex: Texture2D = load(dir + "ground.jpg")
-	# 近处细节图：默认草；银岭峠用雪的细节（snow_n.png 的 R，map.json terrain_detail_tex）
-	var gr: Texture2D = Mats.tex(String(meta.get("terrain_detail_tex", "grass.jpg")))
+	# 近处细节图：默认草；银岭峠用雪和岩石共用的细节图
+	var terrain_detail := String(meta.get("terrain_detail_tex", "grass.jpg"))
+	var gr: Texture2D = Mats.tex(terrain_detail)
 	var ch := int(tm["chunk"])
 	var lmats: Array = []
 	for k in texs.size():
 		var cm := 5.0 * float(fs[k])
-		lmats.append(Mats.make("terrain", Mats.TERRAIN, {"ground": gtex, "detail": gr, "hmap": texs[k], "org": Vector2(hg_x0, hg_z0), "cell": cm, "fstep": float(fs[k]),
+		lmats.append(Mats.make("terrain", Mats.TERRAIN, {"ground": gtex, "detail": gr, "winter": terrain_detail == "winter_surface.png", "hmap": texs[k], "org": Vector2(hg_x0, hg_z0), "cell": cm, "fstep": float(fs[k]),
 			"csize": sizes[k], "fmax": Vector2(hg_nx - 1, hg_ny - 1), "skirt": 1.0 + 0.32 * cm,
 			"gbox": Vector4(float(gb[0]), float(gb[1]), 1.0 / float(gb[2]), 1.0 / float(gb[2])), "detail_k": float(meta.get("terrain_detail", 0.85))}))
 	_baked_materials.append_array(lmats)
@@ -562,13 +623,13 @@ func _bin(path: String) -> PackedFloat32Array:
 		return PackedFloat32Array()
 	return f.get_buffer(f.get_length()).to_float32_array()
 
-static func _cross_mesh() -> ArrayMesh:
+static func _tree_cards(single: bool) -> ArrayMesh:
 	var v := PackedVector3Array()
 	var nrm := PackedVector3Array()
 	var uv := PackedVector2Array()
 	var uv2 := PackedVector2Array()
 	var idx := PackedInt32Array()
-	for q in 2:
+	for q in (1 if single else 2):
 		var b := v.size()
 		var ax := Vector3(0.5, 0, 0) if q == 0 else Vector3(0, 0, 0.5)
 		for c in [[-1, 0], [1, 0], [1, 1], [-1, 1]]:
@@ -603,10 +664,12 @@ static func _tint(sp: int, variant: int, hash_v: float) -> Color:
 	var c := Color(1, 1, 1)
 	var sp_name: String = GameData.TREE_ORDER[sp]
 	if sp_name.contains("Sakura"):
-		c = Color(1.22, 0.98, 1.06)
+		c = Color(1.335, 1.235, 1.08)
 	elif sp_name.contains("Maple"):
-		# 原贴图是红叶；橙、金靠抬绿通道
-		c = [Color(1.0, 1.0, 1.0), Color(1.15, 2.1, 1.0), Color(1.25, 3.6, 1.2)][variant]
+		# 红叶的原图在线性空间里绿色、蓝色很低。按同一变种同步染近叶和远景。
+		c = [Color(0.90, 1.12, 2.35), Color(1.06, 3.6, 3.4), Color(1.28, 10.4, 8.1)][variant]
+	elif sp_name.contains("Cedar"):
+		c = Color(1.77, 1.71, 1.57)
 	var l := 0.88 + 0.24 * hash_v
 	return Color(c.r * l, c.g * l, c.b * l)
 
@@ -615,12 +678,14 @@ func _tree_mesh(sp: String, scissor := false) -> Mesh:
 	if _qm.has(key):
 		return _qm[key]
 	if scissor:
-		# 同一个网格、树叶换成 alpha scissor 版（Mats.scissor_code，v214-perf；树皮材质共用）：近处低模的外圈用（leaf_a2c_r）
+		# 外圈树叶使用不透明裁剪，和近景共用树皮。
 		var m2: Mesh = _tree_mesh(sp).duplicate()
 		for s in m2.get_surface_count():
 			var lm := m2.surface_get_material(s) as ShaderMaterial
 			if lm != null:
-				m2.surface_set_material(s, Mats.make("leaf_s", Mats.scissor_code(Mats.LEAF, 0.22), {"tex": lm.get_shader_parameter("tex"), "frost": lm.get_shader_parameter("frost")}))
+				var scissor_mat := lm.duplicate() as ShaderMaterial
+				scissor_mat.shader = Mats._shader("leaf_s", Mats.LEAF_SCISSOR)
+				m2.surface_set_material(s, scissor_mat)
 		_qm[key] = m2
 		return m2
 	var scn: PackedScene = load("res://assets/flora/%s.glb" % sp)
@@ -643,7 +708,11 @@ func _tree_mesh(sp: String, scissor := false) -> Mesh:
 			sm.metallic_specular = 0.1
 			m.surface_set_material(s, sm)
 		else:
-			m.surface_set_material(s, Mats.make("leaf", Mats.LEAF, {"tex": Mats.tex(_leaf_tex(sp)), "frost": float(meta.get("frost", 0.0))}))
+			var quad := sp.contains("Maple") or sp.contains("Sakura") or sp.contains("Cedar")
+			m.surface_set_material(s, Mats.make("leaf", Mats.LEAF, {
+				"tex": Mats.tex(_leaf_tex(sp)), "frost": float(meta.get("frost", 0.0)),
+				"crown_y": m.get_aabb().size.y * 0.37 if quad else 0.0,
+			}))
 	_qm[sp] = m
 	return m
 
@@ -659,7 +728,8 @@ func _trees(dir: String) -> void:
 	ff_far = quality >= 2
 	tree_lod = 60.0 * dist_mul
 	var mid_r := 500.0 * dist_mul      # 中格（全部树）中心离镜头多远以内画
-	var far_r := 1500.0 * dist_mul     # 远格（一部分树）逐棵画到多远
+	var park := map_id == "TrainingPark"
+	var far_r := _forest_range()
 	var tm: Dictionary = meta.get("terrain", {})
 	var hlo := float(tm.get("hmin", -50.0))
 	var hhi := float(tm.get("hmax", 500.0))
@@ -671,13 +741,19 @@ func _trees(dir: String) -> void:
 	add_child(tree_root)
 	var atlas: Texture2D = Mats.tex("trees_atlas.png")
 	var fr := float(meta.get("frost", 0.0))    # 银岭峠：树上有雪
-	# impostor（60 m 外的树）用 alpha scissor（v214-perf，= v2.13 的画法）：alpha-to-coverage 的材质进 alpha 队列、开混合，
-	# 一片片叠着的树冠层层都要算（CI 47261819300 的 --perfbench：训练场 −1.8 ms、红枫 −0.9 ms）；远处的树冠边缘看不出差别。近处低模的树叶照旧 alpha-to-coverage
-	imp_mid = Mats.make("imp_mid", Mats.scissor_code(_imp_code(false), 0.25), {"tex": atlas, "frost": fr})
-	# 远格的积雪淡一些：远处的林子在雾里本来就发白，雪再加一层就成了一片浅色的影子
-	imp_far = Mats.make("imp_far", Mats.scissor_code(_imp_code(true), 0.25), {"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y, "far_r": far_r, "frost": fr * 0.55})
+	# 先画房屋和近景，利用深度缓冲跳过被挡住的树冠。中、远格共用单片网格。
+	var gain := 1.52 if map_id in ["FujiSakura", "MomijiTouge"] else 1.18
+	imp_mid = Mats.make("tree_card", Mats.IMPOSTOR, {"tex": atlas, "frost": fr, "gain": gain})
+	imp_far = Mats.make("tree_card", Mats.IMPOSTOR, {
+		"tex": atlas, "mid_r": mid_r, "mid_cell": TREE_MID, "mid_y": mid_y,
+		"far_r": far_r, "frost": fr * 0.55, "gain": 1.54 if park else gain,
+	})
+	imp_mid.render_priority = 1
+	imp_far.render_priority = 2
 	mats["Impostor"] = imp_mid
-	var cross := _cross_mesh()
+	var single := _tree_cards(true)
+	_shadow_cards = _tree_batch(single, imp_mid, true).multimesh
+
 	var rect: Array = []
 	for a in GameData.atlas:
 		rect.append([float(a["w"]), float(a["h"]), Color(a["uv"][0], a["uv"][1], a["uv"][2], a["uv"][3])])
@@ -705,30 +781,62 @@ func _trees(dir: String) -> void:
 			mids[k2].append(t)
 		# 补种的树进远格的一定也在中格里（远格着色器在中格可见时把树交给中格画，不在中格的会凭空冒出来）
 		if tree_data[b + 7] > 0.5 and (t < ff_from or (ff_far and in_mid)):
+			if park and _ff_hash(t) >= 0.48:
+				continue
 			var k3 := Vector2i(floori(x / TREE_FAR), floori(y / TREE_FAR))
 			if not fars.has(k3):
 				fars[k3] = []
 			fars[k3].append(t)
 	for k in mids:
-		var mi := _imp_cell(mids[k], k, TREE_MID, false, cross, rect)
+		var mi := _imp_cell(mids[k], k, TREE_MID, false, single, rect)
 		mi.custom_aabb = AABB(Vector3(-TREE_MID * 0.5, mid_y - mid_h, -TREE_MID * 0.5), Vector3(TREE_MID, 2.0 * mid_h, TREE_MID))
 		mi.visibility_range_end = mid_r
 		_mid_cells[k] = [mi, mids[k]]
 	for k in fars:
-		var mi := _imp_cell(fars[k], k, TREE_FAR, true, cross, rect)
+		var mi := _imp_cell(fars[k], k, TREE_FAR, true, single, rect)
 		mi.visibility_range_end = far_r + TREE_FAR * 0.75
+		if park:
+			_park_forest.append(mi)
 	# 近处低模外圈用 alpha scissor 时（leaf_a2c_r > 0），两种树叶的网格载图时就建好：建的时候要从显存读回网格（Mesh.duplicate），比赛中第一次用到才建会卡一下
 	if leaf_a2c_r > 0.0:
 		for sp in sps:
 			_tree_mesh(GameData.TREE_ORDER[int(sp)], true)
 
-func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, rect: Array) -> MultiMeshInstance3D:
-	var ctr := Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size)
+# 游乐场的树林主要在场外的山坡上。降载时同步缩短整格剔除和逐棵渐隐的距离。
+func _forest_range() -> float:
+	var base := 1500.0 * dist_mul
+	if map_id == "TrainingPark" and quality >= 3 and lod_k >= 1.0 and not cheap:
+		return maxf(base, 3340.0)
+	return base
+
+func _update_park_forest() -> void:
+	if _park_forest.is_empty():
+		return
+	var radius := _forest_range()
+	imp_far.set_shader_parameter("far_r", radius)
+	for cell in _park_forest:
+		cell.visibility_range_end = radius + TREE_FAR * 0.75
+
+func _tree_batch(mesh: Mesh, mat: ShaderMaterial, shadow_only := false) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
+	mm.use_colors = not shadow_only
 	mm.use_custom_data = true
 	mm.mesh = mesh
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if shadow_only else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if shadow_only:
+		mi.extra_cull_margin = 12.0
+	tree_root.add_child(mi)
+	return mi
+
+func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, rect: Array) -> MultiMeshInstance3D:
+	var ctr := Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size)
+	var mi := _tree_batch(mesh, imp_far if far else imp_mid)
+	mi.position = ctr
+	var mm := mi.multimesh
 	mm.instance_count = ids.size()
 	for q in ids.size():
 		var b: int = ids[q] * 8
@@ -737,20 +845,35 @@ func _imp_cell(ids: Array, key: Vector2i, size: float, far: bool, mesh: Mesh, re
 		mm.set_instance_transform(q, _imp_xf(ids[q], far, ctr, rect))
 		mm.set_instance_color(q, _tint(sp, int(tree_data[b + 6]), fposmod(tree_data[b] * 0.37 + tree_data[b + 1] * 0.71, 1.0)))
 		mm.set_instance_custom_data(q, r[2])
-	var mi := MultiMeshInstance3D.new()
-	mi.multimesh = mm
-	mi.material_override = imp_far if far else imp_mid
-	mi.position = ctr
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
-	tree_root.add_child(mi)
 	return mi
+
+# 流畅和均衡档用近景树的轮廓投影。共用图集与一批实例，重选近树时同步撞断和恢复。
+func _update_shadow_cards() -> void:
+	if _shadow_cards == null:
+		return
+	if _tree_shadow or not Gfx.real or cheap or lod_k < 1.0:
+		if _shadow_cards.visible_instance_count != 0:
+			_shadow_cards.visible_instance_count = 0
+		return
+	var count := _near_instances.size()
+	if _shadow_cards.instance_count < count:
+		_shadow_cards.instance_count = maxi(64, nearest_po2(count))
+	var q := 0
+	for t in _near_instances:
+		var rect: Array = _imp_rect[int(tree_data[t * 8 + 5])]
+		var xf: Transform3D = _near_instances[t][0]
+		_shadow_cards.set_instance_transform(q, xf.scaled_local(Vector3(rect[0], rect[1], rect[0])))
+		_shadow_cards.set_instance_custom_data(q, rect[2])
+		q += 1
+	_shadow_cards.visible_instance_count = count
 
 # 第 t 棵树在 impostor 格子里的变换（格子中心 ctr）
 func _imp_xf(t: int, far: bool, ctr: Vector3, rect: Array) -> Transform3D:
 	var b := t * 8
 	var r: Array = rect[int(tree_data[b + 5])]
 	var sc := tree_data[b + 4] * (1.12 if far else 1.0)     # 远格只画一部分，单棵放大一点补密度
+	if far and map_id == "TrainingPark":
+		sc *= 1.18
 	if t >= ff_from:
 		sc *= 1.0 + 0.15 * (1.0 - ff_mid_keep)              # 补种的树按画质档少画时也放大一点（均衡 ×1.10）
 	var pos := Vector3(tree_data[b], tree_data[b + 2] - 0.05, tree_data[b + 1]) - ctr
@@ -780,29 +903,6 @@ func hide_tree(t: int, on: bool, refresh := true) -> void:
 			mi.multimesh.set_instance_transform(q, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)) if on else _imp_xf(t, false, mi.position, _imp_rect))
 	if refresh and tree_c.is_finite():
 		_tree_update(tree_c, true)
-
-# impostor 着色器加上“把交给别的一级画的实例收掉”（顶点全收到原点 = 退化三角形，不画）。在 Mats.IMPOSTOR 的 vertex() 开头插入，
-# 不改 mats.gd 里的原文（树叶 / impostor 的画面归 gfx 那一路）。镜头位置用 MAIN_CAM_INV_VIEW_MATRIX：和渲染器判断可见距离用的是同一个主镜头
-static func _imp_code(far: bool) -> String:
-	var code: String = Mats.IMPOSTOR
-	var head := "void vertex() {"
-	var at := code.find(head)
-	if at < 0:
-		push_error("Mats.IMPOSTOR 里找不到 vertex()，树的近 / 远分级会重叠")
-		return code
-	var u := "uniform vec3 near_c = vec3(1e9);\nuniform float near_r = 0.0;\nuniform float far_r = 1e9;\nuniform float mid_r = 0.0;\nuniform float mid_cell = 256.0;\nuniform float mid_y = 0.0;\n"
-	var body := ""
-	if far:
-		# 远格：所在中格可见（中格包围盒中心离主镜头 ≤ mid_r）时由中格画；离镜头超过 far_r 不画。
-		# 快到 far_r 的最后 16% 按距离把树缩到没有（贴着树底缩）：远处那一排树不再齐刷刷地断开（银岭峠的雾里能看出一道边）
-		body = "\tvec3 cw_ = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;\n\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n" \
-			+ "\tvec2 mc_ = (floor(ow_.xz / mid_cell) + 0.5) * mid_cell;\n" \
-			+ "\tif (distance(vec3(mc_.x, mid_y, mc_.y), cw_) <= mid_r || distance(ow_, cw_) > far_r) { VERTEX = vec3(0.0); }\n" \
-			+ "\tVERTEX *= 1.0 - smoothstep(far_r * 0.84, far_r, distance(ow_, cw_));\n"
-	else:
-		# 中格：离上次选近处低模的镜头位置 near_r 以内的树由低模画
-		body = "\tvec3 ow_ = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz + vec3(0.0, 0.05, 0.0);\n\tif (distance(ow_, near_c) < near_r) { VERTEX = vec3(0.0); }\n"
-	return code.substr(0, at) + u + head + "\n" + body + code.substr(at + head.length())
 
 # 近处低模：镜头离上次重选的位置超过 TREE_STEP 米（或低模距离变了）就重选 低模距离 + TREE_STEP 米内的树（保证低模距离内一直是低模），
 # 每种树按相对重选位置的四个象限各一个 MultiMesh（包围盒只有四分之一圆，镜头背后的象限被视锥剔掉，离线估算少画三成多三角形），
@@ -875,6 +975,7 @@ func _tree_update(cam: Vector3, force := false) -> void:
 			mm.set_instance_custom_data(q, instance[1])
 		mm.visible_instance_count = l.size()
 	_near_instances = next_instances
+	_update_shadow_cards()
 	if imp_mid != null:
 		imp_mid.set_shader_parameter("near_c", cam)
 		imp_mid.set_shader_parameter("near_r", r)
@@ -903,7 +1004,8 @@ static func _tuft(blades: int, h: float, spread: float) -> ArrayMesh:
 		var w := Vector3(cos(d), 0, sin(d)) * 0.035
 		var lean := Vector3(cos(a), 0, sin(a)) * 0.16 * rng.randf_range(0.3, 1.2)
 		var hh := h * rng.randf_range(0.6, 1.1)
-		for p in [o - w, o + w, o + lean + Vector3(0, hh, 0)]:
+		var tip := o + lean + Vector3(0, hh, 0)
+		for p in [o - w, o + w, tip]:
 			v.append(p)
 			nrm.append(Vector3.UP)
 		col.append_array(PackedColorArray([Color(0, 0, 0), Color(0, 0, 0), Color(1, 1, 1)]))
@@ -923,23 +1025,29 @@ func _clutter(dir: String) -> void:
 			continue
 		var mesh: Mesh
 		var grass: bool = key.begins_with("SM_Grass")
+		var tall: bool = key == "SM_Grass_Tall"
 		var rng_end := 46.0
-		if grass:
-			mesh = _tuft(9, 0.34 if key == "SM_Grass_Clump" else 1.1, 0.34 if key == "SM_Grass_Clump" else 0.4)
+		if tall:
+			# 芒草沿用两片交叉面，每面显示原模型的一个正交视图。
+			mesh = _tree_cards(false)
+			mesh.surface_set_material(0, Mats.make("susuki", Mats.SUSUKI, {"tex": Mats.tex("susuki.png")}))
+			rng_end = 70.0
+		elif grass:
+			mesh = _tuft(9, 0.34, 0.34)
 			var b := Color(0.30, 0.42, 0.14)
 			var t := Color(0.56, 0.68, 0.30)
 			if map_id == "MomijiTouge":
 				b = Color(0.42, 0.36, 0.14)
 				t = Color(0.78, 0.66, 0.34)
-			if key == "SM_Grass_Tall":
-				t = Color(0.86, 0.78, 0.55)
-				rng_end = 70.0
+			elif map_id == "KuroshioCircuit":
+				b = Color(0.23, 0.24, 0.09)
+				t = Color(0.65, 0.64, 0.30)
 			mesh.surface_set_material(0, Mats.make("grass", Mats.GRASS, {"base": b, "tip": t}))
 		else:
 			var sp: String = key if key.begins_with("SM_Flower") else key + "_01"
 			mesh = _tree_mesh(sp)
 			rng_end = 130.0 if key.begins_with("SM_Flower") else 100.0
-		var cell := 48.0 if grass else 64.0
+		var cell := GRASS_CELL if grass else 64.0
 		var cells := {}
 		for i in range(0, d.size(), 5):
 			var k2 := Vector2i(floori(d[i] / cell), floori(d[i + 1] / cell))
@@ -956,7 +1064,13 @@ func _clutter(dir: String) -> void:
 			for q in ids.size():
 				var i: int = ids[q]
 				var sc := d[i + 4]
-				mm.set_instance_transform(q, Transform3D(Basis(Vector3.UP, -d[i + 3]).scaled(Vector3(sc, sc, sc)), Vector3(d[i], d[i + 2], d[i + 1]) - ctr))
+				var pos := Vector3(d[i], d[i + 2], d[i + 1]) - ctr
+				var size := Vector3.ONE * sc
+				if tall:
+					# build_flora_props.py 正交烘焙的宽、高、根部偏移，实例的包围盒随之更新。
+					size *= Vector3(2.338, 1.987, 2.338)
+					pos.y -= 0.05 * sc
+				mm.set_instance_transform(q, Transform3D(Basis(Vector3.UP, -d[i + 3]) * Basis.from_scale(size), pos))
 			var mi := MultiMeshInstance3D.new()
 			mi.multimesh = mm
 			mi.position = ctr
@@ -976,8 +1090,14 @@ func _prop_mesh(name: String) -> Mesh:
 	var mi: MeshInstance3D = root.find_children("*", "MeshInstance3D", true, false)[0]
 	var m: Mesh = mi.mesh
 	root.free()
+	var material: Material = mats["Concrete"] if name in ["SM_PitBarrier", "SM_CurveBarrier"] else mats["Prop"]
+	if name.begins_with("SM_Minka_"):
+		if not mats.has("Minka"):
+			mats["Minka"] = Mats.make("minka", Mats.MINKA, {"atlas": Mats.tex("minka.png")})
+			mats["Minka"].render_priority = -1
+		material = mats["Minka"]
 	for s in m.get_surface_count():
-		m.surface_set_material(s, mats["Prop"])
+		m.surface_set_material(s, material)
 	return m
 
 func _multi(mesh: Mesh, xfs: Array, cell: float, end: float, shadow := false, colors: Array = []) -> void:
@@ -1014,6 +1134,27 @@ func _tag_kids(c0: int, grp: StringName) -> void:
 	for i in range(c0, get_child_count()):
 		get_child(i).add_to_group(grp)
 
+# 路灯只投到城区街面。高架和山路的灯杆离地高度不同，使用路面本身的烘焙照度。
+func _lamp_reflections(xfs: Array) -> void:
+	var lamps_on_street: Array[Transform3D] = []
+	for xf: Transform3D in xfs:
+		if absf(xf.origin.y - 2.95) < 0.01:
+			lamps_on_street.append(xf)
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	var strip := PlaneMesh.new()
+	strip.subdivide_depth = 3
+	batch.mesh = strip
+	batch.instance_count = lamps_on_street.size()
+	for i in lamps_on_street.size():
+		batch.set_instance_transform(i, lamps_on_street[i])
+	var lights := MultiMeshInstance3D.new()
+	lights.multimesh = batch
+	lights.material_override = mats["LampReflection"]
+	lights.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lights.extra_cull_margin = 86.0
+	_city_mirrors.add_child(lights)
+
 func _props() -> void:
 	var c0 := get_child_count()
 	var pr: Dictionary = meta.get("props", {})
@@ -1032,7 +1173,10 @@ func _props() -> void:
 			xfs.append(Transform3D(Basis(Vector3.UP, -float(r[3])).scaled(Vector3.ONE * float(r[4])), Vector3(r[0], r[1], r[2])))
 		var big: bool = name.contains("Pagoda") or name.contains("Torii_L") or name.contains("StartArch") or name.contains("Minka") or name.contains("Shrine") or name.contains("Grandstand")
 		var end_m := float(pdist.get(name, bend if big else pend))
-		_multi(m, xfs, 4000.0 if pr[name].size() < 3 else pcell, end_m, big or end_m >= 1500.0)
+		var shadow: bool = big or end_m >= 1500.0 or name in ["SM_TunnelGalleryArch", "SM_PitBarrier", "SM_CurveBarrier"]
+		_multi(m, xfs, 4000.0 if pr[name].size() < 3 else pcell, end_m, shadow)
+		if name == "SM_Hoshi_StreetLamp" and _city_mirrors != null:
+			_lamp_reflections(xfs)
 	# 弯道导向牌
 	var sg: Array = meta.get("signs", [])
 	if sg.size() > 0:
@@ -1043,6 +1187,9 @@ func _props() -> void:
 			var b := Basis(Vector3.UP, -yaw)
 			if float(r[4]) < 0.0:
 				b = b * Basis.from_scale(Vector3(1, 1, -1))
+			if map_id == "KuroshioCircuit":
+				# 黑潮 LED 牌宽 3.10 m、顶高 2.60 m。
+				b = b * Basis.from_scale(Vector3(1.0, 2.08, 3.69))
 			xfs2.append(Transform3D(b, Vector3(r[0], r[1], r[2])))
 		_multi(m2, xfs2, 160.0, 260.0)
 	# 集装箱
@@ -1204,17 +1351,31 @@ func _sign_mesh() -> Mesh:
 	var y1 := 1.25
 	var w := 0.42
 	var n := Vector3(-1, 0, 0)
-	_quad(st, Vector3(0, y0, -w), Vector3(0, y0, w), Vector3(0, y1, w), Vector3(0, y1, -w), n, Color(0.72, 0.04, 0.03))
+	var circuit := map_id == "KuroshioCircuit"
+	var panel := Color(0.018, 0.019, 0.021) if circuit else Color(0.72, 0.04, 0.03)
+	var arrow := Color(1.0, 0.64, 0.035) if circuit else Color(0.95, 0.95, 0.93)
+	_quad(st, Vector3(0, y0, -w), Vector3(0, y0, w), Vector3(0, y1, w), Vector3(0, y1, -w), n, panel)
 	_quad(st, Vector3(0.02, y0, -w), Vector3(0.02, y0, w), Vector3(0.02, y1, w), Vector3(0.02, y1, -w), -n, Color(0.4, 0.4, 0.4))
 	var ym := (y0 + y1) * 0.5
-	for k in 2:
-		var z := -0.28 + 0.34 * k
+	var scale_z := 0.72 if circuit else 1.0
+	for k in (3 if circuit else 2):
+		var z := -0.325 + 0.245 * k if circuit else -0.28 + 0.34 * k
 		for sg in [-1.0, 1.0]:
-			_quad(st, Vector3(-0.012, ym, z + 0.26), Vector3(-0.012, ym, z + 0.10), Vector3(-0.012, ym + sg * 0.27, z - 0.08), Vector3(-0.012, ym + sg * 0.27, z + 0.08), n, Color(0.95, 0.95, 0.93))
+			_quad(st, Vector3(-0.012, ym, z + 0.26 * scale_z), Vector3(-0.012, ym, z + 0.10 * scale_z),
+				Vector3(-0.012, ym + sg * 0.27, z - 0.08 * scale_z), Vector3(-0.012, ym + sg * 0.27, z + 0.08 * scale_z), n, arrow)
 	for z in [-0.3, 0.3]:
 		_quad(st, Vector3(0.01, -0.3, z - 0.03), Vector3(0.01, -0.3, z + 0.03), Vector3(0.01, y0, z + 0.03), Vector3(0.01, y0, z - 0.03), n, Color(0.4, 0.4, 0.4))
 	var m := st.commit()
-	var mt := Mats.make("signs", "shader_type spatial;\nrender_mode cull_disabled, diffuse_lambert, specular_disabled;\nvoid fragment(){ ALBEDO=COLOR.rgb; ROUGHNESS=1.0; EMISSION=COLOR.rgb*0.12; }")
+	var mt := Mats.make("signs", """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert, specular_disabled;
+uniform float glow;
+void fragment() {
+	ALBEDO = COLOR.rgb;
+	ROUGHNESS = 1.0;
+	EMISSION = COLOR.rgb * glow;
+}
+""", {"glow": 0.65 if circuit else 0.12})
 	m.surface_set_material(0, mt)
 	return m
 
@@ -1355,12 +1516,12 @@ func room_weather(base: int, elapsed: float) -> bool:
 	var last := (first + 1) % 3
 	var a := GameData.weather(map_id, first)
 	var b := GameData.weather(map_id, last)
-	for key in ["color", "energy", "ambient", "fog", "fog_d", "wet", "snow", "spots", "exposure", "petals"]:
+	for key in ["color", "energy", "ambient", "fog", "fog_d", "wet", "snow", "spots", "exposure", "petals", "road_gain", "floor_value", "warm"]:
 		wx[key] = lerp(a[key], b[key], t)
 	var p := deg_to_rad(lerpf(a.pitch, b.pitch, t))
 	var y := lerp_angle(deg_to_rad(a.yaw), deg_to_rad(b.yaw), t)
 	sun.look_at_from_position(Vector3.ZERO, Vector3(cos(p) * cos(y), sin(p), cos(p) * sin(y)), Vector3.UP)
-	sun.light_color = wx.color
+	sun.light_color = wx.color.linear_to_srgb()
 	_chaos_env()
 	env.fog_sky_affect = maxf(cx_fog_k, 4.0 * t * (1.0 - t))
 	env.tonemap_exposure = float(wx.exposure) * (1.0 if Gfx.on and Gfx.tone == Gfx.TONE_AGX else 0.8)
@@ -1387,7 +1548,7 @@ func set_weather(idx: int) -> void:
 	var y := deg_to_rad(wx["yaw"])
 	var dir := Vector3(cos(p) * cos(y), sin(p), cos(p) * sin(y))
 	sun.look_at_from_position(Vector3.ZERO, dir, Vector3.UP)
-	sun.light_color = wx["color"]
+	sun.light_color = wx["color"].linear_to_srgb()
 	sun.light_energy = 0.92 * float(wx["energy"])
 	var si: Dictionary = GameData.sky_info[wx["sky"]]
 	var sm := ShaderMaterial.new()
@@ -1401,6 +1562,26 @@ func set_weather(idx: int) -> void:
 	sm.set_shader_parameter("haze", float(wx["haze"]))
 	sm.set_shader_parameter("haze_k", 0.96 if float(wx["haze"]) > 0.3 else 0.75)
 	sm.set_shader_parameter("warm", float(wx["warm"]))
+	if map_id in ["FujiSakura", "MomijiTouge", "KuroshioCircuit"]:
+		var crown := {"FujiSakura": "SM_Sakura_01", "MomijiTouge": "SM_Maple_01", "KuroshioCircuit": "SM_Pine_01"}
+		var tree: Array = GameData.atlas[GameData.TREE_ORDER.find(crown[map_id])].uv
+		var tint := Vector3(4.55, 5.15, 5.5)
+		if map_id == "MomijiTouge":
+			tint = Vector3(2.2, 8.4, 11.2)
+		elif map_id == "KuroshioCircuit":
+			tint = Vector3(2.5, 2.7, 2.7)
+		sm.set_shader_parameter("tree_rect", Vector4(tree[0], tree[1], tree[2], tree[3]))
+		sm.set_shader_parameter("trees", Mats.tex("trees_atlas.png"))
+		sm.set_shader_parameter("leaves", tint * (0.14 if wx.night else 1.0))
+		sm.set_shader_parameter("grove", 0.73 if map_id == "FujiSakura" else 0.28)
+	if wx.sky == "KuroSunset":
+		sm.set_shader_parameter("sky_tint", Vector3(1.14, 1.21, 1.09))
+	if wx.sky == "KuroNight" and map_id != "TrainingPark":
+		sm.set_shader_parameter("sky_tint", Vector3(1.53, 1.46, 1.38))
+	if map_id == "HoshishioBay":
+		sm.set_shader_parameter("city", float(wx["spots"]))
+		if wx.sky == "HoshiDusk":
+			sm.set_shader_parameter("sky_tint", Vector3(0.38, 0.53, 0.84))
 	var sky := Sky.new()
 	sky.sky_material = sm
 	# 车漆清漆、水面上的天空反射：手机 256、Mac 好画质档 512（规格14 §4.2 G2；每次换天气只算一次）
@@ -1417,7 +1598,7 @@ func set_weather(idx: int) -> void:
 		_scatter_setup()    # 地表散布（§2.5）在第一次设天气时建（载图后 main 马上设天气）
 	# 按天气的 uniform：wet 路面湿、snow 降雪量、spots 星汐湾烘焙的路灯光斑亮度（GameData.weather）。
 	# world.mats 里哪个材质的着色器声明了就设给哪个，没声明的不设（老图只有路面声明了 wet，和以前一样）
-	for key in ["wet", "snow", "spots"]:
+	for key in ["wet", "snow", "spots", "road_gain", "floor_value"]:
 		_mat_param(StringName(key), float(wx.get(key, 0.0)))
 	mats["Prop"].set_shader_parameter("emit", float(wx.get("emit", 2.2 if wx["night"] else 0.35)))
 	# v2.14 新图的楼窗、招牌、大屏、发光件、海面倒影：按同一个“灯多亮”（白天 0.35、黄昏 0.9–1.5、夜里 2.2）
@@ -1444,7 +1625,7 @@ func _mat_param(param: StringName, v: float) -> void:
 		for u in sm.shader.get_shader_uniform_list():
 			if StringName(String((u as Dictionary).get("name", ""))) == param:
 				sm.set_shader_parameter(param, v)
-				if param in [&"wet", &"snow", &"spots", &"lights_on"]:
+				if param in [&"wet", &"snow", &"spots", &"lights_on", &"road_gain", &"floor_value"]:
 					if not _weather_materials.has(param):
 						_weather_materials[param] = []
 					_weather_materials[param].append(sm)
@@ -1475,11 +1656,11 @@ func _post() -> void:
 	if wx.is_empty():
 		return
 	if on:
-		env.glow_intensity = 0.75 if night else 0.45
-		env.glow_strength = 0.9
-		env.glow_bloom = 0.06 if night else 0.02
-		env.glow_hdr_threshold = 0.9 if night else 1.15
-		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+		env.glow_intensity = 0.62 if night else 0.45
+		env.glow_strength = 1.05 if night else 0.9
+		env.glow_bloom = 0.0 if night else 0.02
+		env.glow_hdr_threshold = 0.78 if night else 1.15
+		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN if night else Environment.GLOW_BLEND_MODE_SOFTLIGHT
 		if not Desk.active:
 			# 手机极致档：开 2、3 级（5 个 pass；Mac 用引擎默认的 3、5 级）。夜里泛光那套改过级数，这里每次重设
 			for i in 7:
@@ -1528,6 +1709,14 @@ func fplus_load(level: int) -> void:
 func fplus_fx() -> bool:
 	return Gfx.on and Gfx.fplus() and quality >= 3
 
+func car_reflection(pos: Vector3) -> float:
+	if quality < 1 or not Gfx.real or env.ssr_enabled or lod_k < 1.0 or cheap or wx.is_empty():
+		return 0.0
+	var wet := smoothstep(0.61, 0.98, float(wx.wet))
+	if wet > 0.0 and track.cp != null and track.cp.in_dry(pos):
+		wet = 0.0
+	return maxf(wet, cx_ice * 0.45) * cx_light
+
 func _fplus_env() -> void:
 	var on := fplus_fx()
 	var heavy := on and Gfx.fplus_heavy() and fp_load < 1
@@ -1543,6 +1732,7 @@ func _fplus_env() -> void:
 		env.ssao_light_affect = 0.05
 		env.ssao_ao_channel_affect = 0.0
 	env.ssr_enabled = on and fp_load < 2
+	_mirrors()
 	if env.ssr_enabled:
 		env.ssr_max_steps = 32 if fp_load > 0 else 56
 		env.ssr_fade_in = 0.12
@@ -1570,6 +1760,15 @@ func _fplus_env() -> void:
 		env.volumetric_fog_temporal_reprojection_enabled = true
 	# 太阳软阴影（PCSS）：太阳视直径约 0.5°
 	sun.light_angular_distance = 0.5 if on else 0.0
+
+func _mirrors() -> void:
+	var high := Gfx.real and quality >= 2 and lod_k >= 1.0 and not cheap
+	var on := high and not env.ssr_enabled
+	if _sea_mirror != null:
+		_sea_mirror.visible = on
+		_wind_farm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if high else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if _city_mirrors != null:
+		_city_mirrors.visible = on and float(wx.get("wet", 0.0)) > 0.52 and cx_light > 0.25
 
 # ------------------------------------------------------------------ 随机效果（chaos.gd）
 # 在当前天气上叠加：大雾 / 黑夜 / 去色（k = 0 关、1 全开，chaos.gd 开关时给 0.4 秒过渡）、冰面路面。
@@ -1601,6 +1800,7 @@ func chaos_ice(k: float) -> void:
 func _chaos_env() -> void:
 	if wx.is_empty():
 		return
+	_mirrors()
 	var lk := cx_light
 	sun.light_energy = 0.92 * float(wx["energy"]) * lk
 	env.ambient_light_energy = 0.78 * float(wx["ambient"]) * lk
@@ -1806,6 +2006,7 @@ func follow(pos: Vector3) -> void:
 
 func set_quality(q: int) -> void:
 	quality = q
+	_update_park_forest()
 	for mat in _baked_materials:
 		mat.set_shader_parameter("baked", Gfx.real and q >= 1)
 	var lite := cheap and Gfx.hq(q)
@@ -1820,7 +2021,8 @@ func set_quality(q: int) -> void:
 		var far: float = float([50.0, 120.0, 180.0, 240.0][clampi(q, 0, 3)]) if Desk.active else 110.0
 		sun.directional_shadow_max_distance = far * (0.6 if lite else 1.0)
 		RenderingServer.directional_shadow_atlas_set_size(4096 if two and lod_k >= 1.0 else 2048, true)
-		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if hq else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+		var soft := hq and Gfx.fplus()
+		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM if soft else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	else:
 		# 手机流畅 / 均衡 / 精致：单级正交阴影、2048 阴影图、最柔和的那档最便宜（project.godot 的手机默认；从极致换回来时还原）
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -1832,6 +2034,7 @@ func set_quality(q: int) -> void:
 		g.visible = q >= 1
 	var tree_shadow := q >= 1 if Desk.active else q >= 2
 	_tree_shadow = tree_shadow     # 之后才建的近处低模也照这个设
+	_update_shadow_cards()
 	for tnode in tree_lod0:
 		tnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if tree_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if scatter != null:
@@ -1931,6 +2134,13 @@ func lod_trim(level: int) -> void:
 	if is_equal_approx(k, lod_k):
 		return
 	lod_k = k
+	_update_park_forest()
+	_update_shadow_cards()
+	# 路边草按方格裁剪。保留半格余量，以原距离为基准恢复。
+	for g in grass_nodes:
+		if not g.has_meta(&"grass_end"):
+			g.set_meta(&"grass_end", g.visibility_range_end)
+		g.visibility_range_end = lerpf(GRASS_CELL * 0.5, float(g.get_meta(&"grass_end")), k)
 	if Gfx.hq(quality) and not cheap:
 		RenderingServer.directional_shadow_atlas_set_size(2048 if level > 0 else 4096, true)
 	for t in tree_lod0:

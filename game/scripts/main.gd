@@ -258,6 +258,7 @@ func _perf_step() -> void:
 		fx.amount = 0.50 if perf.step > 0 else (0.75 if perf.trim > 0 else 1.0)
 		# 规格14 §4.2 G8：掉帧先减负（树的低模距离、散布半径、手机夜里的泛光；MSAA 在 perf.apply 里），分辨率不动
 		world.lod_trim(perf.trim)
+		car.set_details(Gfx.real and world.quality >= 2 and perf.trim == 0 and perf.step == 0 and not perf.cheap)
 		# v2.15 极致档 Forward+：减负先关 SSIL / 体积雾，兜底档再关反射 / 遮蔽
 		world.fplus_load(2 if perf.step >= 1 else (1 if perf.trim > 0 else 0))
 
@@ -300,6 +301,7 @@ func load_map(i: int) -> void:
 	lights_on = bool(world.wx["night"])
 	cam.world = world
 	car.track = world.track
+	car.reflection_world = world
 	# 规格14 §1.1：去掉空气墙，竞速图 wall_lat = 0、游乐场 bounds 清空（car._walls 不再夹车）；出界 / 落水 / 掉落按检查点数据判（§1.7，_area_tick）
 	car.wall_lat = 0.0
 	car.free_roam = free_map()
@@ -334,9 +336,11 @@ func _apply_lights() -> void:
 	var n: bool = world.wx["night"]
 	if car.head_l:
 		car.head_l.visible = lights_on
-		car.head_l.light_energy = 24.0 if n else 6.0
+		car.head_l.light_energy = 16.0 if n else 6.0
+		car.peer_light.light_energy = 3.1 if n else 1.5
 	if car.mats.has("Head"):
 		car.mats["Head"].emission_energy_multiplier = (3.5 if n else 2.2) if lights_on else 0.8
+		car.update_lamp_glow()
 
 func place_at_start() -> void:
 	if car.auto != null:
@@ -884,6 +888,8 @@ func _process(_dt: float) -> void:
 	perf.racing = st == St.PLAY
 	if world != null and car != null:
 		world.follow(car.visual_xf().origin)
+		if car.peer_light != null:
+			car.peer_light.visible = not puppets.is_empty()
 		# 下一个门的三维标记（竞速中才有，规格14 §1.13）
 		if gate_marks != null:
 			gate_marks.show_for(score.race if (st == St.PLAY or st == St.COUNT or st == St.PAUSE) else null)
@@ -2078,6 +2084,7 @@ func _update_puppets(dt: float, show: bool, local_ghost: bool) -> void:
 		# 对方带联机幽灵位（第 1 字节 bit0）或幽灵道具位（第 59 字节 bit5）：关掉和他的碰撞
 		var rec: Dictionary = smp["rec"]
 		pz.apply(smp, dt, net.rules().solid and not local_ghost and (int(rec["flags"]) & Net.F_GHOST) == 0 and (int(rec.get("fx", 0)) & 32) == 0)
+		pz.update_contact(world, cam, int(rec.flags))
 
 		pz.smoke_wait -= dt
 		if (int(rec.flags) & Net.F_SMOKE) and pz.smoke_wait <= 0.0 and fx.amount > 0.0:

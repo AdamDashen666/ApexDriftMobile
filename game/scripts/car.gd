@@ -385,8 +385,12 @@ var lean := BodyLean.new()    # v2.15 R9 车身侧倾 / 俯仰（lean.gd）
 var wheels: Array[Node3D] = []
 var wheel_pivots: Array[Node3D] = []
 var mats: Dictionary = {}
-var blob: MeshInstance3D
+var blob: Contact
+var reflection_world: World
+# 对手单独用第二个可见层，跟车时限制车身受光，不影响前方路面和护栏。
+const PEER_LAYER := 1 << 1
 var head_l: SpotLight3D
+var peer_light: SpotLight3D
 var _rp := PhysicsRayQueryParameters3D.new()
 var _wl: Array[Vector3] = [Vector3(1.45, 0, -0.8), Vector3(1.45, 0, 0.8), Vector3(-1.45, 0, -0.8), Vector3(-1.45, 0, 0.8)]
 
@@ -519,6 +523,49 @@ func apply_kit(code: int) -> void:
 	if _alpha_cx > 0.0 or _alpha_it > 0.0:
 		_alpha_apply()
 
+# 本车和附近的联机车辆共用一个平面网格。每辆车独立传入车漆、灯光和图集行号。
+class Contact extends MeshInstance3D:
+	static var plane: PlaneMesh
+	var mat: ShaderMaterial
+	var shine := Vector3.ZERO
+
+	func _init() -> void:
+		if plane == null:
+			plane = PlaneMesh.new()
+			plane.size = Vector2(5.6, 3.1)
+		mesh = plane
+		mat = Mats.make("blob", Mats.CONTACT, {
+			"masks": Mats.tex("car_reflections.png"), "detail": Mats.tex("asphalt_n.png"),
+		})
+		material_override = mat
+		extra_cull_margin = 5.0
+		cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		top_level = true
+		visible = false
+
+	func configure(index: int, color: Color) -> void:
+		var data: Dictionary = GameData.cars[index]
+		var front: Array = data.wheels[0]
+		var rear: Array = data.wheels[2]
+		mat.set_shader_parameter("axles", Vector4(absf(front[0]), absf(front[2]), absf(rear[0]), absf(rear[2])))
+		mat.set_shader_parameter("bounds", Vector4(data.head[0], data.tail[0], data.width * 0.47, index))
+		mat.set_shader_parameter("paint", color)
+
+	func place(origin: Vector3, up: Vector3, forward: Vector3, size: Vector3, wet: float, lights: Dictionary) -> void:
+		var side := forward.cross(up)
+		visible = side.length_squared() > 0.001
+		if not visible:
+			return
+		side = side.normalized()
+		var surface := Basis(up.cross(side), up, side)
+		global_transform = Transform3D(surface * Basis.from_scale(size), origin + up * 0.03)
+		var value := Vector3.ZERO
+		if wet > 0.0:
+			value = Vector3(wet, lights.Head.emission_energy_multiplier, lights.Tail.emission_energy_multiplier)
+		if not value.is_equal_approx(shine):
+			shine = value
+			mat.set_shader_parameter("shine", shine)
+
 func set_car(i: int, paint: int) -> void:
 	repair_body()
 	info = GameData.cars[i]
@@ -531,6 +578,9 @@ func set_car(i: int, paint: int) -> void:
 	mats = Mats.car_mats(paint, info["id"])
 	var v := build_vis(vis, info, mats)
 	body_mesh = v["body"]
+	_cabin = null
+	_lamp_glow = null
+	set_details(_details_on)
 	apply_kit(Save.kit_for(info.id))
 	wheel_pivots.assign(v["pivots"])
 	wheels.assign(v["wheels"])
@@ -538,49 +588,123 @@ func set_car(i: int, paint: int) -> void:
 		var pos: Vector3 = wheel_pivots[w].position
 		_wl[w] = Vector3(pos.x, 0.0, pos.z)
 	if blob == null:
-		blob = MeshInstance3D.new()
-		var q := PlaneMesh.new()
-		q.size = Vector2(5.6, 3.1)
-		blob.mesh = q
-		var m := ShaderMaterial.new()
-		m.shader = Mats._shader("blob", """
-shader_type spatial;
-render_mode unshaded, depth_draw_never, shadows_disabled, blend_mix;
-uniform vec4 axles;
-void fragment() {
-	vec2 p = (UV - 0.5) * vec2(5.6, 3.1);
-	float body = length(max(abs(p) - vec2(1.43, 0.50), vec2(0.0)) / vec2(1.30, 1.00));
-	vec2 wheel = p.x > 0.0 ? axles.xy : axles.zw;
-	float tire = length((abs(p) - wheel) / vec2(0.52, 0.31));
-	ALBEDO = vec3(0.0);
-	ALPHA = 0.62 * (1.0 - smoothstep(0.0, 1.0, body)) + 0.35 * (1.0 - smoothstep(0.05, 1.0, tire));
-}
-""")
-		blob.material_override = m
-		blob.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		blob.top_level = true
+		blob = Contact.new()
 		add_child(blob)
-	var axles := Vector4(absf(_wl[0].x), absf(_wl[0].z), absf(_wl[2].x), absf(_wl[2].z))
-	(blob.material_override as ShaderMaterial).set_shader_parameter("axles", axles)
+	blob.configure(i, mats.Paint.albedo_color)
+	blob.mat.set_shader_parameter("opacity", 1.0 - maxf(_alpha_cx, _alpha_it))
 	if head_l == null:
 		head_l = SpotLight3D.new()
 		head_l.spot_range = 95.0
 		head_l.spot_angle = 36.0
 		head_l.spot_attenuation = 0.5
-		head_l.light_energy = 24.0
-		head_l.light_color = Color(1.0, 0.95, 0.86)
+		head_l.light_energy = 16.0
+		head_l.light_color = Color(0.94, 0.97, 1.0)
 		head_l.shadow_enabled = false
-		head_l.top_level = true
+		head_l.light_cull_mask &= ~PEER_LAYER
 		head_l.visible = false
+		peer_light = head_l.duplicate() as SpotLight3D
+		peer_light.light_cull_mask = PEER_LAYER
+		peer_light.light_energy = 3.1
+		peer_light.light_specular = 0.15
+		head_l.add_child(peer_light)
+		head_l.top_level = true
 		add_child(head_l)
 
-# 车的外观（车身 + 四个轮子），本地车和联机傀儡车共用。返回 {body, pivots, wheels}
-static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Dictionary:
+# 本车的座舱和车灯光晕各用一个批次。对手、幽灵、回放复用基础车模。
+static var _cabins := {}
+static var _emitters := {}
+var _cabin: MeshInstance3D
+var _lamp_glow: MeshInstance3D
+var _details_on := false
+
+func _detail_mesh(part_name: String, mesh: Mesh, mat: Material) -> MeshInstance3D:
+	var part := MeshInstance3D.new()
+	part.name = part_name
+	part.mesh = mesh
+	part.material_override = mat
+	part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body_mesh.add_child(part)
+	return part
+
+func set_details(on: bool) -> void:
+	if _details_on == on and (not on or _lamp_glow != null):
+		return
+	_details_on = on
+	if body_mesh == null:
+		return
+	if on and _lamp_glow == null:
+		if _emitters.is_empty():
+			_emitters = _read_parts("res://assets/cars/details/lamps.glb")
+			_cabins = _read_parts("res://assets/cars/details/cabins.glb")
+		if _cabins.has(info.id):
+			var interior := Mats.std(Color.WHITE, 0.0, 0.73, 0.14)
+			interior.vertex_color_is_srgb = true
+			interior.albedo_color = Color(1.5, 1.45, 1.45)
+			interior.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
+			interior.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mats.Cabin = interior
+			_cabin = _detail_mesh("Cabin", _cabins[info.id], interior)
+		if _emitters.has(info.id):
+			var lamp := Mats.make("lamp_glow", Mats.LAMP_GLOW, {})
+			lamp.render_priority = 2
+			_lamp_glow = _detail_mesh("LampGlow", _emitters[info.id], lamp)
+			_lamp_glow.extra_cull_margin = 0.24
+	if _cabin != null:
+		_cabin.visible = on
+		mats.Glass = Mats.car_window(info.id, on)
+		apply_mats(body_mesh, mats)
+	if _alpha_cx > 0.0 or _alpha_it > 0.0:
+		_alpha_apply()
+	else:
+		update_lamp_glow()
+
+func update_lamp_glow() -> void:
+	if _lamp_glow == null:
+		return
+	var tail: float = mats.Tail.emission_energy_multiplier
+	var head: float = mats.Head.emission_energy_multiplier
+	_lamp_glow.visible = _details_on and maxf(_alpha_cx, _alpha_it) == 0.0 and (tail > 1.29 or head > 0.81)
+	if _lamp_glow.visible:
+		var lamp := _lamp_glow.material_override as ShaderMaterial
+		lamp.set_shader_parameter("lamps", Vector2(tail, head))
+
+# 阴影通道只画烘好的车壳和共用的圆柱。尾翼仍用当前套件，随车身一起升降。
+static var _shadow_bodies := {}
+static var _shadow_tire: CylinderMesh
+
+static func _shadow(parent: Node3D, mesh: Mesh) -> MeshInstance3D:
+	var part := MeshInstance3D.new()
+	part.name = "Shadow"
+	part.mesh = mesh
+	part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	parent.add_child(part)
+	return part
+
+static func _tire_shadow(pivot: Node3D, radius: float, width: float) -> void:
+	if _shadow_tire == null:
+		_shadow_tire = CylinderMesh.new()
+		_shadow_tire.top_radius = 1.0
+		_shadow_tire.bottom_radius = 1.0
+		_shadow_tire.height = 1.0
+		_shadow_tire.radial_segments = 20
+		_shadow_tire.rings = 0
+	var tire := _shadow(pivot, _shadow_tire)
+	tire.rotation.x = PI * 0.5
+	tire.scale = Vector3(radius, width, radius)
+
+# 计时幽灵和分身会关闭全部投影，建模时跳过投影专用网格，避免它们被切成可见。
+static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary, shadows := true) -> Dictionary:
 	var src := _read_parts("res://assets/cars/%s.glb" % inf["id"])
 	var body := MeshInstance3D.new()
 	body.mesh = src["Body"]
 	apply_mats(body, m)
 	parent.add_child(body)
+	if shadows:
+		if _shadow_bodies.is_empty():
+			_shadow_bodies = _read_parts("res://assets/cars/shadows/bodies.glb")
+		if _shadow_bodies.has(inf.id):
+			body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_shadow(body, _shadow_bodies[inf.id])
 	# 独立的原厂尾翼随车身升降、侧倾和淡出。其他车型可只提供车身。
 	if src.has("GTWing"):
 		var stock := MeshInstance3D.new()
@@ -604,12 +728,16 @@ static func build_vis(parent: Node3D, inf: Dictionary, m: Dictionary) -> Diction
 		if w % 2 == 0:
 			mi.rotation.y = PI
 		spin.add_child(mi)
+		if shadows:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_tire_shadow(pivot, inf.rf if w < 2 else inf.rr, inf.wf if w < 2 else inf.wr)
 		# 卡钳随转向和悬挂运动，车轮的滚动单独作用在 spin 上。
 		var clamp_name: String = ["CaliperF_L", "CaliperF_R", "CaliperR_L", "CaliperR_R"][w]
 		if src.has(clamp_name):
 			var caliper := MeshInstance3D.new()
 			caliper.name = clamp_name
 			caliper.mesh = src[clamp_name]
+			caliper.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			apply_mats(caliper, m)
 			pivot.add_child(caliper)
 		pivots.append(pivot)
@@ -654,13 +782,14 @@ func set_paint(paint: int) -> void:
 	paint_i = paint
 	var nm := Mats.car_mats(paint, info["id"])
 	for key in nm:
-		if mats.has(key):
+		if key != "Glass" and mats.has(key):
 			var a: StandardMaterial3D = mats[key]
 			var b: StandardMaterial3D = nm[key]
 			a.albedo_color = b.albedo_color
 			a.metallic = b.metallic
 			a.roughness = b.roughness
 	apply_kit(kit)
+	_sync_reflection_paint()
 
 # ------------------------------------------------------------------ 位置
 func teleport(pos: Vector3, yaw: float, vel := Vector3.ZERO, w := Vector3.ZERO) -> void:
@@ -1131,7 +1260,10 @@ func chaos_slide(rate: float, sec: float) -> void:
 # 随机效果和道具幽灵取更高的透明度。Mobile 渲染器需要在车辆自己的材质上设置透明通道。
 static func fade_visuals(meshes: Array, materials: Dictionary, fade: float) -> void:
 	for mesh in meshes:
-		(mesh as MeshInstance3D).transparency = fade
+		var part := mesh as MeshInstance3D
+		part.transparency = fade
+		if part.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY:
+			part.visible = fade == 0.0
 	if Gfx.fplus():
 		return
 	for key in materials:
@@ -1153,7 +1285,11 @@ func it_alpha(a: float) -> void:
 func _alpha_apply() -> void:
 	if vis == null:
 		return
-	fade_visuals(vis.find_children("*", "MeshInstance3D", true, false), mats, maxf(_alpha_cx, _alpha_it))
+	var fade := maxf(_alpha_cx, _alpha_it)
+	fade_visuals(vis.find_children("*", "MeshInstance3D", true, false), mats, fade)
+	update_lamp_glow()
+	if blob != null:
+		blob.mat.set_shader_parameter("opacity", 1.0 - fade)
 
 # 彩虹车：直接改车漆材质的颜色（不建新材质）；cx_paint_reset 按当前漆色还原
 static func tint_body(materials: Dictionary, color: Color, top: Color) -> void:
@@ -1172,9 +1308,15 @@ static func restore_body_color(materials: Dictionary, index: int) -> void:
 
 func cx_paint(c: Color) -> void:
 	tint_body(mats, c, c)
+	_sync_reflection_paint()
 
 func cx_paint_reset() -> void:
 	restore_body_color(mats, paint_i)
+	_sync_reflection_paint()
+
+func _sync_reflection_paint() -> void:
+	if blob != null:
+		blob.mat.set_shader_parameter("paint", mats.Paint.albedo_color)
 
 # ------------------------------------------------------------------ 物理
 static func accel_at(v_kmh: float, a: float, top: float) -> float:
@@ -2677,18 +2819,18 @@ func _process(dt: float) -> void:
 	if _crush != Vector4.ZERO:
 		body_mesh.scale = Vector3(1.0 - _crush.x - _crush.y, 1.0, 1.0 - _crush.z - _crush.w)
 		body_mesh.position += _crush_shift
+	var tail := Mats.tail_energy(in_brake > 0.1 and not locked, head_l.visible)
+	var current: float = mats.Tail.emission_energy_multiplier
+	if not is_equal_approx(current, tail):
+		mats.Tail.emission_energy_multiplier = tail if absf(current - tail) < 0.001 else lerpf(current, tail, 1.0 - exp(-20.0 * dt))
+		update_lamp_glow()
 	# 贴地阴影片
-	var g := xf.origin
-	if grounded > 0:
-		blob.visible = true
-		var bb := Basis(xf.basis.x, ground_up, xf.basis.x.cross(ground_up)).orthonormalized()
-		if look_scale != 1.0:
-			bb = bb * Basis.from_scale(Vector3(look_scale, 1.0, look_scale))
-		blob.global_transform = Transform3D(bb, g + ground_up * 0.03)
+	if grounded > 0 and vis.visible:
+		var wet := 0.0
+		if road_wheels >= 2 and reflection_world != null and cx_lift == 0.0:
+			wet = reflection_world.car_reflection(xf.origin)
+		blob.place(xf.origin, ground_up, xf.basis.x, sv, wet, mats)
 	else:
 		blob.visible = false
 	if head_l and head_l.visible:
 		head_l.global_transform = Transform3D(xf.basis * Basis(Vector3.UP, -PI * 0.5), xf * Vector3(-0.8, 5.6, 0)) * Transform3D(Basis(Vector3.RIGHT, -0.25), Vector3.ZERO)
-	if mats.has("Tail"):
-		var e := 2.6 if in_brake > 0.1 and not locked else 0.55
-		mats["Tail"].emission_energy_multiplier = lerpf(mats["Tail"].emission_energy_multiplier, e, 1.0 - exp(-20.0 * dt))

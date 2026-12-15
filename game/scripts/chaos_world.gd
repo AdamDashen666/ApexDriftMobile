@@ -2091,7 +2091,7 @@ func _cv_build(model: String) -> Dictionary:
 	root.top_level = true
 	root.visible = false
 	add_child(root)
-	var v := Car.build_vis(root, info, mats)
+	var v := Car.build_vis(root, info, mats, false)
 	var meshes: Array = []
 	for mi in root.find_children("*", "MeshInstance3D", true, false):
 		var m3 := mi as MeshInstance3D
